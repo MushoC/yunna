@@ -1,0 +1,75 @@
+{
+  "name": "yunna",
+  "version": "0.1.0",
+  "description": "Local-first, read-only multi-AI observability board with Tailscale cross-device topic continuity, live event trace stream, and spend & prompt cache analytics.",
+  "license": "MIT",
+  "author": "MushoC",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MushoC/yunna.git"
+  },
+  "homepage": "https://github.com/MushoC/yunna#readme",
+  "bugs": {
+    "url": "https://github.com/MushoC/yunna/issues"
+  },
+  "keywords": [
+    "ai",
+    "observability",
+    "claude-code",
+    "codex",
+    "mcp",
+    "opentelemetry",
+    "otlp",
+    "tailscale",
+    "prompt-cache",
+    "sqlite"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "bin": {
+    "yunna": "./bin/yunna.mjs",
+    "yunna-recall-mcp": "./bin/yunna-recall-mcp.mjs"
+  },
+  "files": [
+    "bin/",
+    "server/",
+    "dist/",
+    "docs/",
+    "src/assets/fonts/jetbrains-mono/LICENSE.txt",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "prepare": "node -e \"const fs=require('node:fs'),cp=require('node:child_process');if(fs.existsSync('.git'))cp.spawnSync('git',['config','core.hooksPath','.githooks'],{stdio:'ignore'})\"",
+    "prepack": "npm run build",
+    "start": "node ./bin/yunna.mjs",
+    "start:hub": "node ./bin/yunna.mjs --headless --hub",
+    "dev:server": "node ./bin/yunna.mjs --no-open",
+    "dev:web": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json",
+    "check:guards": "node ./scripts/check-ast-guards.mjs",
+    "verify:pipelines": "node ./scripts/verify-pipelines.mjs",
+    "test": "node --test \"tests/*.test.mjs\"",
+    "check:privacy": "node ./scripts/check-privacy.mjs",
+    "check": "npm run check:privacy && npm run check:guards && npm run typecheck && npm run test && npm run verify:pipelines && vite build",
+    "verify": "npm run check"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "@types/react": "^19.2.5",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.1.1",
+    "autoprefixer": "^10.4.23",
+    "lucide-react": "^0.562.0",
+    "postcss": "^8.5.6",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "tailwindcss": "^3.4.19",
+    "typescript": "~5.9.3",
+    "vite": "^7.2.4"
+  }
+}

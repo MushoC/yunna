@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+set -eu
+
+# Local pre-push gate — 100% identical to CI and manual verification.
+npm run check

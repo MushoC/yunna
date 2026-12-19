@@ -1,0 +1,3 @@
+{
+  "_comment": "Strictly shrinking legacy waiver counts per (rule, file). Baseline is now zero; never add new waivers."
+}

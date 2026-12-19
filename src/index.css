@@ -1,0 +1,139 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("./assets/fonts/jetbrains-mono/JetBrainsMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("./assets/fonts/jetbrains-mono/JetBrainsMono-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-display: swap;
+}
+
+@layer base {
+  :root {
+    /* Light theme · Bone Post */
+    --background: 67 50% 96.9%;
+    --foreground: 40 10% 11.8%;
+    --card: 42 25% 92.2%;
+    --card-foreground: 40 10% 11.8%;
+    --primary: 35 66.7% 47.1%;
+    --primary-foreground: 40 10% 11.8%;
+    --secondary: 42 21.3% 88%;
+    --secondary-foreground: 40 10% 11.8%;
+    --muted: 42 25% 92.2%;
+    --muted-foreground: 38 8.6% 36.5%;
+    --accent: 42 21.3% 88%;
+    --accent-foreground: 40 10% 11.8%;
+    --destructive: 13 51.7% 41.4%;
+    --destructive-foreground: 67 50% 96.9%;
+    --border: 44 22.4% 84%;
+    --input: 41 9.6% 45.1%;
+    --ring: 35 66.7% 47.1%;
+    --ok: 132 18.7% 35.7%;
+    --info: 208 28.7% 39.6%;
+    --quota-warn: 43 85% 38%;
+    --radius: 0.5rem;
+    --sidebar-background: 42 25% 92.2%;
+    --sidebar-foreground: 40 10% 11.8%;
+    --sidebar-border: 44 22.4% 84%;
+
+    /* Two-ledger colors (strictly separated: API Paid vs Subscription Equivalent) */
+    --ledger-api: 208 32% 36%;
+    --ledger-sub: 28 32% 34%;
+
+    /* 12-color transit route palette for multi-tool timelines & waveforms */
+    --route-1: #037D75;
+    --route-2: #2959A2;
+    --route-3: #8B4486;
+    --route-4: #60821E;
+    --route-5: #634495;
+    --route-6: #0283AC;
+    --route-7: #04764C;
+    --route-8: #6068BC;
+    --route-9: #9A5FAC;
+    --route-10: #266C20;
+    --route-11: #036169;
+    --route-12: #56616E;
+
+    --fs-10: 0.625rem;
+    --fs-11: 0.6875rem;
+    --fs-12: 0.75rem;
+    --fs-13: 0.8125rem;
+    --fs-14: 0.875rem;
+    --fs-20: 1.25rem;
+  }
+
+  .dark {
+    /* Dark theme · Night Desk */
+    --background: 36 9.8% 10%;
+    --foreground: 37 33.3% 90.6%;
+    --card: 34 10.8% 12.7%;
+    --card-foreground: 37 33.3% 90.6%;
+    --primary: 36 75% 56.1%;
+    --primary-foreground: 36 9.8% 10%;
+    --secondary: 34 8.6% 16.5%;
+    --secondary-foreground: 37 33.3% 90.6%;
+    --muted: 34 10.8% 12.7%;
+    --muted-foreground: 35 12.1% 61.2%;
+    --accent: 34 8.6% 16.5%;
+    --accent-foreground: 37 33.3% 90.6%;
+    --destructive: 11 55% 60%;
+    --destructive-foreground: 40 10% 11.8%;
+    --border: 34 6.7% 22%;
+    --input: 39 10.1% 53.3%;
+    --ring: 36 75% 56.1%;
+    --ok: 136 18% 58%;
+    --info: 209 28% 60%;
+    --quota-warn: 46 90% 56%;
+    --sidebar-background: 34 10.8% 12.2%;
+    --sidebar-foreground: 37 33.3% 90.6%;
+    --sidebar-border: 34 6.7% 20.6%;
+
+    --ledger-api: 208 42% 70%;
+    --ledger-sub: 30 38% 68%;
+
+    --route-1: #34B7AE;
+    --route-2: #699CE8;
+    --route-3: #C982C4;
+    --route-4: #99BF4B;
+    --route-5: #A386DC;
+    --route-6: #44BBE0;
+    --route-7: #48BC8E;
+    --route-8: #98A0ED;
+    --route-9: #CF97DE;
+    --route-10: #6EC064;
+    --route-11: #45B0B8;
+    --route-12: #9AA5B1;
+  }
+
+  * {
+    border-color: hsl(var(--border));
+  }
+
+  body {
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans SC", sans-serif;
+    font-feature-settings: "tnum" on;
+  }
+}
+
+.text-ledger-api {
+  color: hsl(var(--ledger-api));
+}
+
+.bg-ledger-api {
+  background-color: hsl(var(--ledger-api));
+}
+
+.text-ledger-sub {
+  color: hsl(var(--ledger-sub));
+}
+
+.border-ledger-sub {
+  border-color: hsl(var(--ledger-sub));
+}

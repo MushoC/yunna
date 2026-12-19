@@ -1,0 +1,357 @@
+// SQLite schema & versioned migrations for Yunna host.db.
+// Preserves legacy tables (tickets_view, deliveries, session_leases) for zero-downtime compatibility with existing host.db files.
+
+export const CLAUDE_USAGE_PREDICATE = `source_app = 'claude_cli' AND kind = 'llm.call'
+  AND billing_source IS NOT 'proxied_dedup' AND json_valid(attrs_json)`
+export const CLAUDE_MESSAGE = "json_extract(attrs_json, '$.message_id')"
+export const CLAUDE_REQUEST = "json_extract(attrs_json, '$.request_id')"
+
+const LEGACY_CHAT_USAGE = `source_app = 'desk-chat' AND kind = 'chat.assistant'
+  AND billing_source = 'subscription' AND duration_ms > 0`
+const NATIVE_CHAT_BODIES = new Map([['claude_cli', 'claude-cli'], ['codex_cli', 'codex-cli'], ['kimi_cli', 'kimi-cli']])
+// 用量投影补到了哪条事件。投影多出一张表（或口径变了）就换一个键名：老库打开时找不到新键，按全部历史事件重算一遍
+const USAGE_SEQ_KEY = 'projected_seq_v3'
+
+// Secondary indexes for core-emitted events by kind (shared by fresh schema and v1 -> v2 migration).
+const DESK_CORE_INDEX_SQL = `
+CREATE INDEX IF NOT EXISTS idx_te_desk_kind_ts  ON trace_events(kind, ts_ms DESC) WHERE source_kind = 'desk_core';
+CREATE INDEX IF NOT EXISTS idx_te_run ON trace_events(json_extract(attrs_json, '$.run_id'), kind, ts_ms DESC, seq DESC)
+  WHERE source_kind = 'desk_core' AND json_valid(attrs_json);
+CREATE INDEX IF NOT EXISTS idx_te_request ON trace_events(json_extract(attrs_json, '$.request_id'), kind, ts_ms DESC, seq DESC)
+  WHERE source_kind = 'desk_core' AND json_valid(attrs_json);
+`
+
+// readTopicRelations() 三个查询缺失索引（span_id 关联 trace_links、session.topic.linked / session.created 按 kind 扫）。
+// 单独成段以便新库 SCHEMA_SQL 与 v3 → v4 升级复用，避免全表扫描 trace_events。
+const TOPIC_RELATION_INDEX_SQL = `
+CREATE INDEX IF NOT EXISTS idx_trace_events_span_id ON trace_events(span_id, session_id) WHERE span_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_te_topic_relation_kind ON trace_events(kind, ts_ms ASC, lamport_ts ASC, origin_host ASC, origin_seq ASC)
+  WHERE kind = 'session.topic.linked' OR kind = 'session.created';
+`
+
+// Per-session model usage rollup (aggregated alongside usage_daily_rollup with identical dedup/reversal rules).
+const SESSION_MODEL_USAGE_SQL = `
+CREATE TABLE IF NOT EXISTS session_model_usage (
+  session_id       TEXT NOT NULL,
+  source_app       TEXT NOT NULL DEFAULT '',
+  provider         TEXT NOT NULL DEFAULT '',
+  model            TEXT NOT NULL DEFAULT '',
+  billing_source   TEXT NOT NULL DEFAULT '',
+  calls            INTEGER NOT NULL DEFAULT 0,
+  tokens_in        INTEGER NOT NULL DEFAULT 0,
+  tokens_out       INTEGER NOT NULL DEFAULT 0,
+  tokens_cache_rd  INTEGER NOT NULL DEFAULT 0,
+  tokens_cache_wr  INTEGER NOT NULL DEFAULT 0,
+  tokens_reasoning INTEGER NOT NULL DEFAULT 0,
+  cost_usd         REAL NOT NULL DEFAULT 0,
+  duration_ms      INTEGER NOT NULL DEFAULT 0,
+  duration_calls   INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (session_id, source_app, provider, model, billing_source)
+) WITHOUT ROWID;
+`
+const SESSION_USAGE_COLUMNS = ['calls', 'tokens_in', 'tokens_out', 'tokens_cache_rd', 'tokens_cache_wr', 'tokens_reasoning', 'cost_usd', 'duration_ms', 'duration_calls']
+// 会话在干活的事件：gov.*（挂在会话上的监控）不算；session.* 里只有开场（start、created）算，归档、删除、改名这类管理动作不算
+const SESSION_ACTIVITY_SQL = "kind NOT LIKE 'gov.%' AND (kind NOT LIKE 'session.%' OR kind IN ('session.start', 'session.created'))"
+
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS trace_events (
+  seq              INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id         TEXT NOT NULL UNIQUE,
+  trace_id         TEXT NOT NULL,
+  span_id          TEXT NOT NULL,
+  parent_span_id   TEXT,
+  link_confidence  TEXT NOT NULL DEFAULT 'exact',
+  source_kind      TEXT NOT NULL,
+  source_app       TEXT NOT NULL,
+  origin_host      TEXT NOT NULL,
+  origin_seq       INTEGER NOT NULL,
+  lamport_ts       INTEGER NOT NULL DEFAULT 0,
+  project_id       TEXT,
+  session_id       TEXT,
+  ticket_id        TEXT,
+  group_id         TEXT,
+  kind             TEXT NOT NULL,
+  actor            TEXT NOT NULL,
+  provider         TEXT,
+  model            TEXT,
+  status           TEXT NOT NULL DEFAULT 'ok',
+  ts_ms            INTEGER NOT NULL,
+  duration_ms      INTEGER,
+  billing_source   TEXT,
+  tokens_in        INTEGER,
+  tokens_out       INTEGER,
+  tokens_cache_rd  INTEGER,
+  tokens_cache_wr  INTEGER,
+  tokens_reasoning INTEGER,
+  cost_usd         REAL,
+  summary_text     TEXT,
+  attrs_json       TEXT NOT NULL DEFAULT '{}',
+  raw_ref_json     TEXT,
+  content_hash     TEXT,
+  prev_hash        TEXT,
+  UNIQUE(origin_host, origin_seq)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_te_ts_desc       ON trace_events(ts_ms DESC, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_te_trace_span    ON trace_events(trace_id, ts_ms ASC, seq ASC);
+CREATE INDEX IF NOT EXISTS idx_te_parent_span   ON trace_events(parent_span_id) WHERE parent_span_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_te_origin_cursor ON trace_events(origin_host, origin_seq);
+CREATE INDEX IF NOT EXISTS idx_te_project_seq   ON trace_events(project_id, seq DESC) WHERE project_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_te_project_ts    ON trace_events(project_id, ts_ms DESC) WHERE project_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_te_ticket_seq    ON trace_events(ticket_id, seq ASC) WHERE ticket_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_te_session_ts    ON trace_events(session_id, ts_ms ASC) WHERE session_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_te_source_seq    ON trace_events(source_kind, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_te_source_ts     ON trace_events(source_kind, source_app, ts_ms DESC);
+${DESK_CORE_INDEX_SQL}
+${TOPIC_RELATION_INDEX_SQL}
+CREATE INDEX IF NOT EXISTS idx_te_cost_cover    ON trace_events(
+  ts_ms, provider, model, billing_source,
+  tokens_in, tokens_out, tokens_cache_rd, tokens_cache_wr, cost_usd
+) WHERE tokens_in IS NOT NULL OR tokens_out IS NOT NULL OR cost_usd IS NOT NULL;
+
+CREATE TRIGGER IF NOT EXISTS te_immutable_update
+BEFORE UPDATE ON trace_events
+BEGIN
+  SELECT RAISE(ABORT, 'DESK_TRACE_IMMUTABLE: trace_events is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS te_immutable_delete
+BEFORE DELETE ON trace_events
+BEGIN
+  SELECT RAISE(ABORT, 'DESK_TRACE_IMMUTABLE: trace_events is append-only');
+END;
+
+CREATE VIRTUAL TABLE IF NOT EXISTS trace_events_fts USING fts5(
+  summary_text,
+  kind,
+  source_app,
+  model,
+  actor,
+  content='trace_events',
+  content_rowid='seq',
+  tokenize='unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS te_fts_after_insert
+AFTER INSERT ON trace_events
+BEGIN
+  INSERT INTO trace_events_fts(rowid, summary_text, kind, source_app, model, actor)
+  VALUES (
+    NEW.seq,
+    COALESCE(NEW.summary_text, ''),
+    NEW.kind,
+    NEW.source_app,
+    COALESCE(NEW.model, ''),
+    NEW.actor
+  );
+END;
+
+CREATE TABLE IF NOT EXISTS trace_links (
+  link_id       TEXT PRIMARY KEY,
+  from_span_id  TEXT NOT NULL,
+  to_span_id    TEXT NOT NULL,
+  trace_id      TEXT NOT NULL,
+  relation      TEXT NOT NULL,
+  confidence    TEXT NOT NULL CHECK (confidence IN ('exact', 'inferred')),
+  evidence_json TEXT NOT NULL DEFAULT '{}',
+  created_ms    INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_tl_trace ON trace_links(trace_id);
+CREATE INDEX IF NOT EXISTS idx_tl_from  ON trace_links(from_span_id);
+CREATE INDEX IF NOT EXISTS idx_tl_to    ON trace_links(to_span_id);
+
+CREATE TABLE IF NOT EXISTS collector_cursors (
+  collector_id      TEXT NOT NULL,
+  source_path       TEXT NOT NULL,
+  file_identity     TEXT NOT NULL,
+  byte_offset       INTEGER NOT NULL DEFAULT 0,
+  row_watermark     TEXT,
+  line_no           INTEGER NOT NULL DEFAULT 0,
+  mtime_ms          INTEGER NOT NULL DEFAULT 0,
+  file_size         INTEGER NOT NULL DEFAULT 0,
+  head_hash         TEXT,
+  parser_state_json TEXT NOT NULL DEFAULT '{}',
+  updated_ms        INTEGER NOT NULL,
+  PRIMARY KEY (collector_id, source_path)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS tickets_view (
+  ticket_id        TEXT PRIMARY KEY,
+  project_id       TEXT,
+  status           TEXT NOT NULL,
+  role             TEXT,
+  title            TEXT,
+  short_title      TEXT,
+  goal_id          TEXT,
+  group_id         TEXT,
+  from_chat        TEXT,
+  assigned_runtime TEXT,
+  actual_runtime   TEXT,
+  session_id       TEXT,
+  session_ids_json TEXT NOT NULL DEFAULT '[]',
+  needs_verdict    INTEGER NOT NULL DEFAULT 0,
+  stalled          INTEGER NOT NULL DEFAULT 0,
+  blocked_by_json  TEXT NOT NULL DEFAULT '[]',
+  waiting_on_json  TEXT NOT NULL DEFAULT '[]',
+  last_event_seq   INTEGER NOT NULL DEFAULT 0,
+  created_ms       INTEGER NOT NULL,
+  updated_ms       INTEGER NOT NULL,
+  card_json        TEXT NOT NULL DEFAULT '{}'
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_tickets_status_updated  ON tickets_view(status, updated_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_tickets_project_updated ON tickets_view(project_id, updated_ms DESC) WHERE project_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_tickets_goal            ON tickets_view(goal_id) WHERE goal_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS deliveries (
+  reader_key     TEXT NOT NULL,
+  event_id       TEXT NOT NULL,
+  status         TEXT NOT NULL,
+  attempts       INTEGER NOT NULL DEFAULT 0,
+  instance_id    TEXT,
+  lease_until_ms INTEGER,
+  updated_ms     INTEGER NOT NULL,
+  meta_json      TEXT,
+  PRIMARY KEY (reader_key, event_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_deliveries_active ON deliveries(status, lease_until_ms) WHERE status = 'claimed';
+
+CREATE TABLE IF NOT EXISTS sessions_view (
+  session_id        TEXT PRIMARY KEY,
+  source_kind       TEXT NOT NULL,
+  source_app        TEXT NOT NULL,
+  origin_host       TEXT NOT NULL,
+  trace_id          TEXT NOT NULL,
+  parent_session_id TEXT,
+  project_id        TEXT,
+  cwd               TEXT,
+  entry             TEXT,
+  title             TEXT NOT NULL DEFAULT '',
+  first_preview     TEXT,
+  last_preview      TEXT,
+  last_model        TEXT,
+  turn_count        INTEGER NOT NULL DEFAULT 0,
+  tool_count        INTEGER NOT NULL DEFAULT 0,
+  tokens_in         INTEGER NOT NULL DEFAULT 0,
+  tokens_out        INTEGER NOT NULL DEFAULT 0,
+  tokens_cache_rd   INTEGER NOT NULL DEFAULT 0,
+  tokens_cache_wr   INTEGER NOT NULL DEFAULT 0,
+  cost_usd          REAL NOT NULL DEFAULT 0,
+  started_ms        INTEGER NOT NULL,
+  last_ms           INTEGER NOT NULL,
+  source_path       TEXT,
+  state             TEXT NOT NULL DEFAULT 'active'
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_sv_last_ms   ON sessions_view(last_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_sv_source_ms ON sessions_view(source_app, last_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_sv_trace     ON sessions_view(trace_id);
+CREATE INDEX IF NOT EXISTS idx_sv_project   ON sessions_view(project_id, last_ms DESC) WHERE project_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS session_leases (
+  session_id          TEXT PRIMARY KEY,
+  active_host         TEXT NOT NULL,
+  active_product      TEXT,
+  lease_epoch         INTEGER NOT NULL DEFAULT 1,
+  lease_expires_ms    INTEGER NOT NULL,
+  head_event_id       TEXT,
+  checkpoint_event_id TEXT,
+  draft_json          TEXT NOT NULL DEFAULT '{}',
+  wip_git_ref         TEXT,
+  wip_base_commit     TEXT,
+  read_cursors_json   TEXT NOT NULL DEFAULT '{}',
+  external_ref_json   TEXT,
+  updated_ms          INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_sl_host ON session_leases(active_host, lease_expires_ms);
+
+CREATE TABLE IF NOT EXISTS usage_daily_rollup (
+  local_day        TEXT NOT NULL,
+  project_id       TEXT NOT NULL DEFAULT '',
+  source_kind      TEXT NOT NULL DEFAULT '',
+  source_app       TEXT NOT NULL DEFAULT '',
+  provider         TEXT NOT NULL DEFAULT '',
+  model            TEXT NOT NULL DEFAULT '',
+  billing_source   TEXT NOT NULL DEFAULT '',
+  calls            INTEGER NOT NULL DEFAULT 0,
+  tokens_in        INTEGER NOT NULL DEFAULT 0,
+  tokens_out       INTEGER NOT NULL DEFAULT 0,
+  tokens_cache_rd  INTEGER NOT NULL DEFAULT 0,
+  tokens_cache_wr  INTEGER NOT NULL DEFAULT 0,
+  tokens_reasoning INTEGER NOT NULL DEFAULT 0,
+  cost_usd         REAL NOT NULL DEFAULT 0,
+  updated_ms       INTEGER NOT NULL,
+  PRIMARY KEY (local_day, project_id, source_kind, source_app, provider, model, billing_source)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_udr_day_provider ON usage_daily_rollup(local_day, provider, model);
+${SESSION_MODEL_USAGE_SQL}
+CREATE TABLE IF NOT EXISTS plugin_kv (
+  plugin_id  TEXT NOT NULL,
+  ns_key     TEXT NOT NULL,
+  val_json   TEXT NOT NULL,
+  updated_ms INTEGER NOT NULL,
+  PRIMARY KEY (plugin_id, ns_key)
+) WITHOUT ROWID;
+`
+
+// 老库的升级步骤：下标 i 把库从版本 i + 1 升到 i + 2。新库按 SCHEMA_SQL 一次建到最新，不走这里。
+// 只许往后加，已经发出去的步骤不改：改了的话，升过的库和没升过的库会长得不一样。
+const SCHEMA_MIGRATIONS = [
+  DESK_CORE_INDEX_SQL, // 1 → 2
+  // 2 → 3：表是空的，历史由用量投影重算补齐；进度键一并清掉，退回版本 2 再升上来也会重算
+  `${SESSION_MODEL_USAGE_SQL}\nDELETE FROM plugin_kv WHERE plugin_id = '_system.usage' AND ns_key = '${USAGE_SEQ_KEY}';`,
+  TOPIC_RELATION_INDEX_SQL, // 3 → 4：补齐 span_id 与主题关联 kind 局部索引，消除 readTopicRelations 全表扫描
+]
+export const HOST_DB_SCHEMA_VERSION = SCHEMA_MIGRATIONS.length + 1 // 存原始事件与状态表，用 PRAGMA user_version 管版本迁移
+
+function readUserVersion(db) {
+  return Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0)
+}
+
+// 把库升到当前版本：空库整份建表，老库按版本号一步一步补，每步一个事务（版本号和这一步的改动一起提交或一起回滚）。
+function migrateSchema(db) {
+  for (;;) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      // 拿到写锁之后再读版本号：两个进程同时启动时，后到的那个看到的是前一个升完的结果
+      const version = readUserVersion(db)
+      if (version >= HOST_DB_SCHEMA_VERSION) {
+        db.exec('COMMIT')
+        return
+      }
+      db.exec(version === 0 ? SCHEMA_SQL : SCHEMA_MIGRATIONS[version - 1])
+      db.exec(`PRAGMA user_version = ${version === 0 ? HOST_DB_SCHEMA_VERSION : version + 1}`)
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
+}
+
+const INSERT_EVENT_TAIL = `INTO trace_events (
+  event_id, trace_id, span_id, parent_span_id, link_confidence,
+  source_kind, source_app, origin_host, origin_seq, lamport_ts,
+  project_id, session_id, ticket_id, group_id,
+  kind, actor, provider, model, status,
+  ts_ms, duration_ms, billing_source,
+  tokens_in, tokens_out, tokens_cache_rd, tokens_cache_wr, tokens_reasoning, cost_usd,
+  summary_text, attrs_json, raw_ref_json, content_hash, prev_hash
+) VALUES (
+  ?, ?, ?, ?, ?,
+  ?, ?, ?, ?, ?,
+  ?, ?, ?, ?,
+  ?, ?, ?, ?, ?,
+  ?, ?, ?,
+  ?, ?, ?, ?, ?, ?,
+  ?, ?, ?, ?, ?
+)`
+
+export {
+  INSERT_EVENT_TAIL,
+  LEGACY_CHAT_USAGE,
+  USAGE_SEQ_KEY,
+  SESSION_USAGE_COLUMNS,
+  SESSION_ACTIVITY_SQL,
+  SCHEMA_SQL,
+  readUserVersion,
+  migrateSchema,
+}

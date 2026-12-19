@@ -1,0 +1,401 @@
+// Lightweight REST + SSE client for Yunna.
+// Consumes the shared route & boundary contract from server/contracts/api-contract.mjs.
+
+import {
+  API_PATHS,
+  SSE_TRACE_EVENT_NAME,
+  assertRouteResponse,
+  isRecord,
+  isTraceEventEnvelope,
+  sessionTopicCandidatesPath,
+  sessionTopicLinkPath,
+} from '../../server/contracts/api-contract.mjs'
+
+export type PageId = 'board' | 'events' | 'usage' | 'sync'
+
+export interface CollectorRootInfo {
+  path: string
+  label: string
+  exists: boolean
+  recentFiles: number
+}
+
+export interface CollectorInfo {
+  id: string
+  name: string
+  vendor: string
+  kind: 'jsonl' | 'custom'
+  source_app: string
+  description: string
+  found: boolean
+  enabled: boolean
+  roots: CollectorRootInfo[]
+}
+
+export interface YunnaConfigResponse {
+  host_id: string
+  config: {
+    schema_version: number
+    onboarding_completed: boolean
+    enabled_collectors: Record<string, boolean> | null
+    sync: {
+      role: 'standalone' | 'hub' | 'spoke'
+      hub_url: string | null
+      has_token: boolean
+      token_preview: string | null
+      interval_ms: number
+    }
+    api_proxy: {
+      enabled: boolean
+    }
+  }
+  collectors: CollectorInfo[]
+}
+
+export interface HealthResponse {
+  ok: boolean
+  service: string
+  version: string
+  host_id: string
+  role: 'standalone' | 'hub' | 'spoke'
+  uptime_ms: number
+  events_count: number
+  sessions_count: number
+}
+
+export interface WaveformBucket {
+  index: number
+  start_ms: number
+  end_ms: number
+  total: number
+  by_tool: Record<string, number>
+}
+
+export interface TopicSlice {
+  session_id: string
+  title: string
+  source_app: string
+  origin_host: string
+  state: 'active' | 'idle' | 'error' | 'archived'
+  first_event_ms: number
+  last_event_ms: number
+  tokens_in?: number
+  tokens_out?: number
+  tokens_cache_rd?: number
+  tokens_cache_wr?: number
+  api_cost_usd: number
+  sub_cost_usd: number
+  cache_hit_rate: number | null
+  manually_linked: boolean
+}
+
+export interface BoardTopic {
+  topic_id: string
+  title: string
+  project_id: string | null
+  cwd: string | null
+  state: 'active' | 'idle' | 'error' | 'archived'
+  session_count: number
+  cross_device: boolean
+  cross_tool: boolean
+  hosts: string[]
+  tools: string[]
+  first_event_ms: number
+  last_event_ms: number
+  api_cost_usd: number
+  sub_cost_usd: number
+  tokens_in: number
+  tokens_out: number
+  tokens_cache_rd: number
+  tokens_cache_wr: number
+  cache_hit_rate: number | null
+  slices: TopicSlice[]
+}
+
+export interface BoardProject {
+  project_id: string | null
+  name: string
+  session_count: number
+  active_count: number
+  hosts: string[]
+  tools: string[]
+  api_cost_usd: number
+  sub_cost_usd: number
+  last_event_ms: number
+}
+
+export interface BoardSummary {
+  generated_ms: number
+  host_id: string
+  known_hosts: string[]
+  window_hours: number
+  totals: {
+    topics: number
+    sessions: number
+    active_sessions: number
+    cross_device_topics: number
+    api_cost_usd: number
+    sub_cost_usd: number
+    cache_hit_rate: number | null
+    net_savings_usd: number | null
+  }
+  waveform: WaveformBucket[]
+  projects: BoardProject[]
+  topics: BoardTopic[]
+}
+
+export interface TopicCandidate {
+  session_id: string
+  title: string
+  source_app: string
+  origin_host: string
+  location: 'cwd' | 'repo' | 'project' | 'none'
+  gap_ms: number | null
+  title_similarity: number
+  score: number
+  is_strong: boolean
+}
+
+export interface TraceEventRow {
+  id: number
+  event_id: string
+  trace_id: string
+  span_id: string
+  parent_span_id: string | null
+  origin_host: string | null
+  source_kind: string
+  source_app: string
+  project_id: string | null
+  session_id: string | null
+  kind: string
+  actor: string
+  provider: string | null
+  model: string | null
+  status: string
+  ts_ms: number
+  duration_ms: number | null
+  billing_source: string | null
+  tokens_in: number | null
+  tokens_out: number | null
+  tokens_cache_rd: number | null
+  tokens_cache_wr: number | null
+  tokens_reasoning: number | null
+  cost_usd: number | null
+  summary_text: string | null
+  attrs_json: string | null
+}
+
+export interface CacheBucketMetrics {
+  calls: number
+  cache_reported_calls: number
+  tokens_in: number
+  tokens_out: number
+  tokens_cache_rd: number
+  tokens_cache_wr: number
+  tokens_reasoning: number
+  total_input_tokens: number
+  cache_hit_rate: number | null
+  api_cost_usd: number
+  sub_cost_usd: number
+  net_savings_usd: number | null
+  gross_savings_usd: number | null
+  write_premium_usd: number | null
+  has_write_cost: boolean
+  savings_coverage: number | null
+}
+
+export interface ModelFamilyMetrics extends CacheBucketMetrics {
+  family: string
+  variant_count: number
+  variants: Array<{ model: string } & CacheBucketMetrics>
+}
+
+export interface CacheInsight {
+  kind: 'savings' | 'warn' | 'info'
+  title: string
+  detail: string
+}
+
+export interface UsageCacheResponse {
+  days: number
+  since_ms: number
+  until_ms: number
+  pricing_validated_at: string | null
+  formula: string
+  savings_note: string
+  totals: CacheBucketMetrics
+  by_day: Array<{ day: string } & CacheBucketMetrics>
+  by_model: Array<{ model: string; family?: string } & CacheBucketMetrics>
+  by_model_family: ModelFamilyMetrics[]
+  by_tool: Array<{ source_app: string } & CacheBucketMetrics>
+  by_project: Array<{ project: string } & CacheBucketMetrics>
+  insights: CacheInsight[]
+}
+
+export interface TailscaleNode {
+  host_name: string | null
+  dns_name: string | null
+  ip: string | null
+  os: string | null
+  online: boolean
+  suggested_https_url: string | null
+  suggested_http_url: string | null
+}
+
+export interface TailscaleStatusResponse {
+  available: boolean
+  running: boolean
+  reason?: string
+  backend_state?: string | null
+  self: TailscaleNode | null
+  peers: TailscaleNode[]
+  suggested_hub_urls: Array<{ host_name: string | null; https_url: string | null; http_url: string | null }>
+  current_role: 'standalone' | 'hub' | 'spoke'
+  current_hub_url: string | null
+  has_sync_token: boolean
+}
+
+export interface SyncStatusResponse {
+  host_id: string
+  role: 'standalone' | 'hub' | 'spoke'
+  hub_url: string | null
+  has_token: boolean
+  watermarks: Record<string, number>
+  last_sync_ms: number | null
+  last_sync_ok: boolean | null
+  last_error: string | null
+}
+
+async function apiJson<T>(routeId: string, path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: {
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init?.headers ?? {}),
+    },
+  })
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`
+    try {
+      const err: unknown = await res.json()
+      if (isRecord(err) && typeof err.error === 'string' && err.error) msg = err.error
+    } catch (parseErr) {
+      // Non-JSON error body: fall back to HTTP status text.
+      void parseErr
+    }
+    throw new Error(msg)
+  }
+  const payload: unknown = await res.json()
+  return assertRouteResponse<T>(routeId, payload)
+}
+
+function isTraceEventRow(value: unknown): value is TraceEventRow {
+  return isTraceEventEnvelope(value)
+    && typeof value.id === 'number'
+    && typeof value.trace_id === 'string'
+    && typeof value.span_id === 'string'
+}
+
+export const yunnaApi = {
+  getHealth: () => apiJson<HealthResponse>('health', API_PATHS.health),
+  getConfig: () => apiJson<YunnaConfigResponse>('config.get', API_PATHS.config),
+  updateConfig: (body: Record<string, unknown>) =>
+    apiJson<{ ok: boolean; config: YunnaConfigResponse['config'] }>('config.put', API_PATHS.config, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  detectCollectors: () => apiJson<{ collectors: CollectorInfo[] }>('collectors.detect', API_PATHS.collectorsDetect),
+  rescanCollectors: () => apiJson<{ ok: boolean }>('collectors.rescan', API_PATHS.collectorsRescan, { method: 'POST' }),
+  getBoardSummary: (windowHours = 168) =>
+    apiJson<BoardSummary>('board.summary', `${API_PATHS.boardSummary}?window_hours=${windowHours}`),
+  getTopicCandidates: (sessionId: string) =>
+    apiJson<{ session_id: string; git_branch: string | null; candidates: TopicCandidate[] }>(
+      'sessions.topicCandidates',
+      sessionTopicCandidatesPath(sessionId)
+    ),
+  linkSessionTopic: (sessionId: string, parentSessionId: string | null) =>
+    apiJson<{ ok: boolean }>('sessions.topicLink', sessionTopicLinkPath(sessionId), {
+      method: 'POST',
+      body: JSON.stringify({ parent_session_id: parentSessionId }),
+    }),
+  getEvents: (params: {
+    limit?: number
+    cursor?: string | null
+    source_app?: string
+    origin_host?: string
+    status?: string
+    session_id?: string
+  } = {}) => {
+    const q = new URLSearchParams()
+    if (params.limit) q.set('limit', String(params.limit))
+    if (params.cursor) q.set('cursor', params.cursor)
+    if (params.source_app) q.set('source_app', params.source_app)
+    if (params.origin_host) q.set('origin_host', params.origin_host)
+    if (params.status) q.set('status', params.status)
+    if (params.session_id) q.set('session_id', params.session_id)
+    return apiJson<{ events: TraceEventRow[]; next_cursor: string | null }>('events.list', `${API_PATHS.events}?${q.toString()}`)
+  },
+  searchEvents: (q: string, limit = 100) =>
+    apiJson<{ events: TraceEventRow[]; total: number }>(
+      'events.search',
+      `${API_PATHS.eventsSearch}?q=${encodeURIComponent(q)}&limit=${limit}`
+    ),
+  getUsageSummary: (days = 30, sourceApp?: string) => {
+    const q = new URLSearchParams({ days: String(days) })
+    if (sourceApp) q.set('source_app', sourceApp)
+    return apiJson<UsageCacheResponse>('usage.summary', `${API_PATHS.usageSummary}?${q.toString()}`)
+  },
+  refreshPricing: () => apiJson<{ refreshed: boolean; count?: number }>('pricing.refresh', API_PATHS.pricingRefresh, { method: 'POST' }),
+  getTailscaleStatus: () => apiJson<TailscaleStatusResponse>('tailscale.status', API_PATHS.tailscaleStatus),
+  pairTailscale: (body: { role: 'standalone' | 'hub' | 'spoke'; hub_url?: string; token?: string }) =>
+    apiJson<{
+      ok: boolean
+      role: string
+      hub_url: string | null
+      sync_token?: string
+      sync_result?: unknown
+    }>('tailscale.pair', API_PATHS.tailscalePair, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getSyncStatus: () => apiJson<SyncStatusResponse>('sync.status', API_PATHS.syncStatus),
+  triggerSyncNow: () => apiJson<Record<string, unknown>>('sync.now', API_PATHS.syncNow, { method: 'POST' }),
+}
+
+export function subscribeLiveStream(
+  onTraceEvent: (ev: TraceEventRow) => void,
+  onStateChange?: (connected: boolean) => void,
+): () => void {
+  let closed = false
+  let es: EventSource | null = null
+  let retryTimer: number | null = null
+
+  const connect = () => {
+    if (closed) return
+    es = new EventSource(`${API_PATHS.stream}?views=all`)
+    es.onopen = () => onStateChange?.(true)
+    es.onerror = () => {
+      onStateChange?.(false)
+      es?.close()
+      if (!closed) {
+        retryTimer = window.setTimeout(connect, 3000)
+      }
+    }
+    es.addEventListener(SSE_TRACE_EVENT_NAME, (msg: MessageEvent) => {
+      try {
+        const parsed: unknown = JSON.parse(String(msg.data))
+        const ev = isRecord(parsed) && 'event' in parsed ? parsed.event : parsed
+        if (isTraceEventRow(ev)) onTraceEvent(ev)
+      } catch (parseErr) {
+        console.warn('[yunna-sse] ignored malformed frame', parseErr)
+      }
+    })
+  }
+
+  connect()
+  return () => {
+    closed = true
+    if (retryTimer !== null) window.clearTimeout(retryTimer)
+    es?.close()
+  }
+}

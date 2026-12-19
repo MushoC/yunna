@@ -1,0 +1,135 @@
+#!/usr/bin/env node
+// Yunna CLI entry point: 10-second local web board + headless Tailscale Hub + offline archive import.
+
+import { spawn } from 'node:child_process'
+import { resolveHostDbPath, resolveYunnaHome } from '../server/lib/paths.mjs'
+import { startYunnaStack } from '../server/index.mjs'
+
+function parseArgs(argv) {
+  const envPort = process.env.YUNNA_PORT ? Number(process.env.YUNNA_PORT) : null
+  const opts = {
+    port: envPort || 18900,
+    explicitPort: Boolean(envPort),
+    bindHost: process.env.YUNNA_BIND || null,
+    headless: false,
+    hub: false,
+    noOpen: false,
+    hostId: process.env.YUNNA_HOST_ID || null,
+    yunnaHome: resolveYunnaHome(),
+    explicitHome: false,
+    importPath: null,
+    help: false,
+  }
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '--help' || arg === '-h') opts.help = true
+    else if (arg === '--headless') { opts.headless = true; opts.noOpen = true }
+    else if (arg === '--hub') opts.hub = true
+    else if (arg === '--no-open') opts.noOpen = true
+    else if (arg === '--port' || arg === '-p') { opts.port = Number(argv[++i]) || 18900; opts.explicitPort = true }
+    else if (arg.startsWith('--port=')) { opts.port = Number(arg.slice(7)) || 18900; opts.explicitPort = true }
+    else if (arg === '--bind') opts.bindHost = argv[++i]
+    else if (arg.startsWith('--bind=')) opts.bindHost = arg.slice(7)
+    else if (arg === '--host-id') opts.hostId = argv[++i]
+    else if (arg.startsWith('--host-id=')) opts.hostId = arg.slice(10)
+    else if (arg === '--home') { opts.yunnaHome = argv[++i]; opts.explicitHome = true }
+    else if (arg.startsWith('--home=')) { opts.yunnaHome = arg.slice(7); opts.explicitHome = true }
+    else if (arg === '--import') opts.importPath = argv[++i]
+    else if (arg.startsWith('--import=')) opts.importPath = arg.slice(9)
+  }
+  return opts
+}
+
+function printHelp() {
+  console.log(`
+Yunna — Local-first, read-only multi-AI observability board
+
+Usage:
+  yunna [options]
+
+Options:
+  --port, -p <port>   HTTP listen port (default: 18900, or YUNNA_PORT)
+  --bind <addr>       Bind address (default: 127.0.0.1; 0.0.0.0 with --hub)
+  --hub               Start as Tailscale Hub node (generates sync token if absent)
+  --headless          Run without opening a browser window
+  --no-open           Do not auto-open browser on startup
+  --host-id <name>    Override stable device identity (or YUNNA_HOST_ID)
+  --home <dir>        Override data directory (default: ~/.yunna, or YUNNA_HOME)
+  --import <path>     Import an offline chat archive (5 formats supported) and exit
+  --help, -h          Show this help message
+`.trim())
+}
+
+function openBrowser(url) {
+  try {
+    if (process.platform === 'darwin') {
+      const p = spawn('open', [url], { stdio: 'ignore', detached: true })
+      p.unref()
+    } else if (process.platform === 'win32') {
+      const p = spawn('cmd', ['/c', 'start', '', url], { stdio: 'ignore', detached: true })
+      p.unref()
+    } else if (process.platform === 'linux') {
+      const p = spawn('xdg-open', [url], { stdio: 'ignore', detached: true })
+      p.unref()
+    }
+  } catch (err) {
+    console.warn(`[yunna] unable to open browser automatically: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2))
+  if (opts.help) {
+    printHelp()
+    return
+  }
+
+  if (opts.importPath) {
+    const { importChatArchive } = await import('../server/core-db/archive-import.mjs')
+    const res = importChatArchive({
+      inputPath: opts.importPath,
+      apply: true,
+      dbPath: resolveHostDbPath({
+        yunnaHome: opts.yunnaHome,
+        respectHostDbEnv: !opts.explicitHome,
+      }),
+    })
+    console.log(JSON.stringify(res, null, 2))
+    return
+  }
+
+  const stack = await startYunnaStack({
+    yunnaHome: opts.yunnaHome,
+    hostId: opts.hostId,
+    port: opts.port,
+    autoRetryPort: !opts.explicitPort,
+    bindHost: opts.bindHost,
+    hubMode: opts.hub,
+  })
+
+  console.log(`[yunna] listening on ${stack.endpoint.url} (host=${stack.hostId}, role=${stack.role})`)
+  console.log(`[yunna] data dir: ${stack.yunnaHome}`)
+  console.log(`[yunna] OTLP HTTP/JSON endpoint: ${stack.endpoint.url}/v1/traces`)
+  if (stack.role === 'hub' && stack.syncToken) {
+    console.log(`[yunna] Hub sync token ready (configure your Spoke device in the Sync page or via /api/v1/tailscale/pair)`)
+  }
+
+  if (!opts.headless && !opts.noOpen) {
+    openBrowser(stack.endpoint.url)
+  }
+
+  let closing = false
+  const shutdown = async () => {
+    if (closing) return
+    closing = true
+    console.log('\n[yunna] shutting down...')
+    try { await stack.close() } finally { process.exit(0) }
+  }
+  process.on('SIGINT', shutdown)
+  process.on('SIGTERM', shutdown)
+}
+
+main().catch(err => {
+  console.error(`[yunna] fatal: ${err?.message || err}`)
+  process.exit(1)
+})
