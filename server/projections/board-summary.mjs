@@ -1,0 +1,363 @@
+// Read-only session projection and Board summary aggregation for Yunna.
+// Extracted from server/server.mjs so HTTP transport and domain aggregation stay decoupled.
+
+import { queryCacheAnalytics } from '../cache-analytics.mjs'
+
+const ACTIVE_WINDOW_MS = 5 * 60_000
+
+function readTopicLinks(hostDb) {
+  const map = new Map()
+  const rows = hostDb.db.prepare(`
+    SELECT session_id, attrs_json, ts_ms
+    FROM trace_events
+    WHERE kind = 'session.topic.linked' AND session_id IS NOT NULL
+    ORDER BY ts_ms ASC, seq ASC
+  `).all()
+  for (const r of rows) {
+    try {
+      const attrs = r.attrs_json ? JSON.parse(String(r.attrs_json)) : {}
+      const parent = typeof attrs.parent_session_id === 'string' && attrs.parent_session_id.trim()
+        ? attrs.parent_session_id.trim()
+        : null
+      map.set(r.session_id, parent)
+    } catch (err) {
+      console.warn(`[yunna-board] malformed topic link attrs for session ${r.session_id}: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+  return map
+}
+
+function resolveRootTopicId(sessionId, parentById) {
+  let cur = sessionId
+  const seen = new Set([cur])
+  while (parentById.has(cur)) {
+    const next = parentById.get(cur)
+    if (!next || seen.has(next)) break
+    seen.add(next)
+    cur = next
+  }
+  return cur
+}
+
+function deriveReadOnlyState(row, nowMs) {
+  if (row.state === 'archived' || row.state === 'closed') return 'archived'
+  if (row.last_status === 'error' || row.state === 'error' || row.state === 'failed') return 'error'
+  const lastMs = Number(row.last_event_ms || row.updated_ms || 0)
+  if (lastMs > 0 && nowMs - lastMs <= ACTIVE_WINDOW_MS) return 'active'
+  return 'idle'
+}
+
+function querySessionModelUsageMap(hostDb, sessionIds) {
+  const bySession = new Map()
+  if (!sessionIds.length || !hostDb?.db) return bySession
+  const rows = hostDb.db.prepare(`
+    SELECT u.session_id, u.model, u.billing_source,
+           u.calls, u.tokens_in, u.tokens_out, u.tokens_cache_rd, u.tokens_cache_wr, u.cost_usd
+    FROM json_each(?) AS j
+    JOIN session_model_usage AS u ON u.session_id = j.value
+    WHERE u.calls > 0
+  `).all(JSON.stringify(sessionIds))
+  for (const row of rows) {
+    let list = bySession.get(row.session_id)
+    if (!list) { list = []; bySession.set(row.session_id, list) }
+    list.push(row)
+  }
+  return bySession
+}
+
+export function projectSessions(
+  hostDb,
+  pricingService,
+  resolveProject,
+  { limit = 300, state = 'all', projectId = null, nowMs = Date.now() } = {},
+) {
+  const rawRows = hostDb.querySessionsView({ limit: Math.max(limit, 600) })
+  const manualLinks = readTopicLinks(hostDb)
+
+  const parentById = new Map()
+  for (const r of rawRows) {
+    if (manualLinks.has(r.session_id)) {
+      const target = manualLinks.get(r.session_id)
+      if (target) parentById.set(r.session_id, target)
+    } else if (r.parent_session_id) {
+      parentById.set(r.session_id, r.parent_session_id)
+    }
+  }
+
+  const sessionIds = rawRows.map(r => r.session_id)
+  const usageBatch = querySessionModelUsageMap(hostDb, sessionIds)
+
+  const projected = []
+  for (const r of rawRows) {
+    const resolvedProject = resolveProject ? resolveProject(r.project_id, r.cwd) : (r.project_id ?? null)
+    if (projectId && resolvedProject !== projectId) continue
+    const derivedState = deriveReadOnlyState(r, nowMs)
+    if (state === 'active' && derivedState !== 'active') continue
+    if (state === 'archived' && derivedState !== 'archived') continue
+
+    const usageRows = usageBatch.get(r.session_id) ?? []
+    let apiUsd = 0
+    let subUsd = 0
+    let calls = 0
+    let tokensIn = r.tokens_in ?? 0
+    let tokensOut = r.tokens_out ?? 0
+    let tokensCacheRd = r.tokens_cache_rd ?? 0
+    let tokensCacheWr = r.tokens_cache_wr ?? 0
+
+    if (usageRows.length > 0) {
+      tokensIn = 0
+      tokensOut = 0
+      tokensCacheRd = 0
+      tokensCacheWr = 0
+      for (const u of usageRows) {
+        calls += u.calls ?? 0
+        tokensIn += u.tokens_in ?? 0
+        tokensOut += u.tokens_out ?? 0
+        tokensCacheRd += u.tokens_cache_rd ?? 0
+        tokensCacheWr += u.tokens_cache_wr ?? 0
+        let cost = Number(u.cost_usd ?? 0)
+        if ((!Number.isFinite(cost) || cost <= 0) && u.model && pricingService?.priceUsage) {
+          const priced = pricingService.priceUsage(u.model, u)
+          if (priced.priced && priced.usd !== null) cost = priced.usd
+        }
+        if (u.billing_source === 'subscription') subUsd += cost
+        else apiUsd += cost
+      }
+    } else if (r.cost_usd) {
+      apiUsd = Number(r.cost_usd) || 0
+    }
+
+    const totalIn = tokensIn + tokensCacheRd + tokensCacheWr
+    const cacheHitRate = totalIn > 0 && (tokensCacheRd > 0 || tokensCacheWr > 0)
+      ? tokensCacheRd / totalIn
+      : null
+
+    const parentSessionId = parentById.get(r.session_id) ?? null
+    const rootTopicId = resolveRootTopicId(r.session_id, parentById)
+    const gitBranch = typeof hostDb.getSessionGitBranch === 'function'
+      ? hostDb.getSessionGitBranch(r.session_id)
+      : null
+
+    projected.push({
+      session_id: r.session_id,
+      parent_session_id: parentSessionId,
+      root_topic_id: rootTopicId,
+      manually_linked: manualLinks.has(r.session_id) && manualLinks.get(r.session_id) !== null,
+      origin_host: r.origin_host ?? hostDb.hostId,
+      source_app: r.source_app ?? 'unknown',
+      project_id: resolvedProject,
+      cwd: r.cwd ?? null,
+      git_branch: gitBranch,
+      title: r.title ?? r.first_preview ?? r.session_id,
+      first_preview: r.first_preview ?? null,
+      state: derivedState,
+      first_event_ms: r.first_event_ms ?? r.created_ms ?? 0,
+      last_event_ms: r.last_event_ms ?? r.updated_ms ?? 0,
+      event_count: r.event_count ?? 0,
+      calls,
+      tokens_in: tokensIn,
+      tokens_out: tokensOut,
+      tokens_cache_rd: tokensCacheRd,
+      tokens_cache_wr: tokensCacheWr,
+      cache_hit_rate: cacheHitRate,
+      api_cost_usd: apiUsd,
+      sub_cost_usd: subUsd,
+    })
+  }
+
+  projected.sort((a, b) => (b.last_event_ms || 0) - (a.last_event_ms || 0))
+  return projected.slice(0, limit)
+}
+
+export function buildBoardSummary(
+  hostDb,
+  pricingService,
+  resolveProject,
+  { windowHours = 168, nowMs = Date.now() } = {},
+) {
+  const sinceMs = nowMs - windowHours * 3_600_000
+  const sessions = projectSessions(hostDb, pricingService, resolveProject, { limit: 450, nowMs })
+
+  const projectMap = new Map()
+  const topicMap = new Map()
+  const hostSet = new Set([hostDb.hostId])
+
+  for (const s of sessions) {
+    if (s.origin_host) hostSet.add(s.origin_host)
+    const projKey = s.project_id || '临时 / 未归类'
+    let proj = projectMap.get(projKey)
+    if (!proj) {
+      proj = {
+        project_id: s.project_id,
+        name: projKey,
+        session_count: 0,
+        active_count: 0,
+        hosts: new Set(),
+        tools: new Set(),
+        api_cost_usd: 0,
+        sub_cost_usd: 0,
+        last_event_ms: 0,
+      }
+      projectMap.set(projKey, proj)
+    }
+    proj.session_count += 1
+    if (s.state === 'active') proj.active_count += 1
+    if (s.origin_host) proj.hosts.add(s.origin_host)
+    if (s.source_app) proj.tools.add(s.source_app)
+    proj.api_cost_usd += s.api_cost_usd
+    proj.sub_cost_usd += s.sub_cost_usd
+    if (s.last_event_ms > proj.last_event_ms) proj.last_event_ms = s.last_event_ms
+
+    const tKey = s.root_topic_id
+    let topic = topicMap.get(tKey)
+    if (!topic) {
+      topic = {
+        topic_id: tKey,
+        title: s.title,
+        project_id: s.project_id,
+        cwd: s.cwd,
+        sessions: [],
+        hosts: new Set(),
+        tools: new Set(),
+        state: 'idle',
+        first_event_ms: s.first_event_ms || nowMs,
+        last_event_ms: s.last_event_ms || 0,
+        api_cost_usd: 0,
+        sub_cost_usd: 0,
+        tokens_in: 0,
+        tokens_out: 0,
+        tokens_cache_rd: 0,
+        tokens_cache_wr: 0,
+      }
+      topicMap.set(tKey, topic)
+    }
+    topic.sessions.push(s)
+    if (s.session_id === tKey && s.title) topic.title = s.title
+    if (!topic.project_id && s.project_id) topic.project_id = s.project_id
+    if (s.origin_host) topic.hosts.add(s.origin_host)
+    if (s.source_app) topic.tools.add(s.source_app)
+    if (s.state === 'active') topic.state = 'active'
+    else if (s.state === 'error' && topic.state !== 'active') topic.state = 'error'
+    if (s.first_event_ms && s.first_event_ms < topic.first_event_ms) topic.first_event_ms = s.first_event_ms
+    if (s.last_event_ms > topic.last_event_ms) topic.last_event_ms = s.last_event_ms
+    topic.api_cost_usd += s.api_cost_usd
+    topic.sub_cost_usd += s.sub_cost_usd
+    topic.tokens_in += s.tokens_in
+    topic.tokens_out += s.tokens_out
+    topic.tokens_cache_rd += s.tokens_cache_rd
+    topic.tokens_cache_wr += s.tokens_cache_wr
+  }
+
+  const waveWindowMs = 24 * 3_600_000
+  const bucketCount = 48
+  const bucketMs = waveWindowMs / bucketCount
+  const waveStartMs = nowMs - waveWindowMs
+  const waveform = Array.from({ length: bucketCount }, (_, i) => ({
+    index: i,
+    start_ms: Math.round(waveStartMs + i * bucketMs),
+    end_ms: Math.round(waveStartMs + (i + 1) * bucketMs),
+    total: 0,
+    by_tool: {},
+  }))
+
+  const recentEvs = hostDb.db.prepare(`
+    SELECT ts_ms, source_app
+    FROM trace_events
+    WHERE ts_ms >= ? AND kind NOT LIKE 'gov.%'
+    ORDER BY ts_ms ASC
+  `).all(waveStartMs)
+  for (const ev of recentEvs) {
+    const idx = Math.floor((Number(ev.ts_ms) - waveStartMs) / bucketMs)
+    if (idx >= 0 && idx < bucketCount) {
+      const b = waveform[idx]
+      b.total += 1
+      const tool = String(ev.source_app || 'unknown')
+      b.by_tool[tool] = (b.by_tool[tool] || 0) + 1
+    }
+  }
+
+  const topics = [...topicMap.values()]
+    .map(t => {
+      const totalIn = t.tokens_in + t.tokens_cache_rd + t.tokens_cache_wr
+      return {
+        topic_id: t.topic_id,
+        title: t.title,
+        project_id: t.project_id,
+        cwd: t.cwd,
+        state: t.state,
+        session_count: t.sessions.length,
+        cross_device: t.hosts.size > 1,
+        cross_tool: t.tools.size > 1,
+        hosts: [...t.hosts],
+        tools: [...t.tools],
+        first_event_ms: t.first_event_ms,
+        last_event_ms: t.last_event_ms,
+        api_cost_usd: t.api_cost_usd,
+        sub_cost_usd: t.sub_cost_usd,
+        tokens_in: t.tokens_in,
+        tokens_out: t.tokens_out,
+        tokens_cache_rd: t.tokens_cache_rd,
+        tokens_cache_wr: t.tokens_cache_wr,
+        cache_hit_rate: totalIn > 0 && (t.tokens_cache_rd > 0 || t.tokens_cache_wr > 0)
+          ? t.tokens_cache_rd / totalIn
+          : null,
+        slices: t.sessions
+          .slice()
+          .sort((a, b) => (a.first_event_ms || 0) - (b.first_event_ms || 0))
+          .map(s => ({
+            session_id: s.session_id,
+            title: s.title,
+            source_app: s.source_app,
+            origin_host: s.origin_host,
+            state: s.state,
+            first_event_ms: s.first_event_ms,
+            last_event_ms: s.last_event_ms,
+            tokens_in: s.tokens_in,
+            tokens_out: s.tokens_out,
+            tokens_cache_rd: s.tokens_cache_rd,
+            tokens_cache_wr: s.tokens_cache_wr,
+            api_cost_usd: s.api_cost_usd,
+            sub_cost_usd: s.sub_cost_usd,
+            cache_hit_rate: s.cache_hit_rate,
+            manually_linked: s.manually_linked,
+          })),
+      }
+    })
+    .sort((a, b) => b.last_event_ms - a.last_event_ms)
+
+  const projects = [...projectMap.values()]
+    .map(p => ({
+      project_id: p.project_id,
+      name: p.name,
+      session_count: p.session_count,
+      active_count: p.active_count,
+      hosts: [...p.hosts],
+      tools: [...p.tools],
+      api_cost_usd: p.api_cost_usd,
+      sub_cost_usd: p.sub_cost_usd,
+      last_event_ms: p.last_event_ms,
+    }))
+    .sort((a, b) => b.last_event_ms - a.last_event_ms)
+
+  const cacheSummary = queryCacheAnalytics(hostDb, pricingService, { sinceMs, untilMs: nowMs, resolveProject })
+
+  return {
+    generated_ms: nowMs,
+    host_id: hostDb.hostId,
+    known_hosts: [...hostSet],
+    window_hours: windowHours,
+    totals: {
+      topics: topics.length,
+      sessions: sessions.length,
+      active_sessions: sessions.filter(s => s.state === 'active').length,
+      cross_device_topics: topics.filter(t => t.cross_device).length,
+      api_cost_usd: cacheSummary.totals.api_cost_usd,
+      sub_cost_usd: cacheSummary.totals.sub_cost_usd,
+      cache_hit_rate: cacheSummary.totals.cache_hit_rate,
+      net_savings_usd: cacheSummary.totals.net_savings_usd,
+    },
+    waveform,
+    projects,
+    topics: topics.slice(0, 120),
+  }
+}

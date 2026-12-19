@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.yunna/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+.env
+.env.*
+.privacy-local.json
+coverage/
+*.log

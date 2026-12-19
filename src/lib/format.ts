@@ -1,0 +1,99 @@
+// Shared formatting helpers and 12-color transit route mapping for Yunna.
+
+const TOOL_ROUTE_INDEX: Record<string, number> = {
+  claude_code: 1,
+  claude: 1,
+  codex_cli: 2,
+  codex: 2,
+  kimi_cli: 3,
+  kimi: 3,
+  antigravity: 4,
+  agy: 4,
+  otlp: 6,
+  archive_import: 12,
+}
+
+const TOOL_LABELS: Record<string, string> = {
+  claude_code: 'Claude Code',
+  claude: 'Claude',
+  codex_cli: 'Codex',
+  codex: 'Codex',
+  kimi_cli: 'Kimi CLI',
+  kimi: 'Kimi',
+  antigravity: 'Antigravity',
+  agy: 'Antigravity',
+  otlp: 'OTLP',
+  yunna: 'Yunna',
+  archive_import: '归档导入',
+}
+
+export function routeColorVar(sourceApp: string | null | undefined): string {
+  const key = (sourceApp || 'unknown').toLowerCase()
+  if (TOOL_ROUTE_INDEX[key]) return `var(--route-${TOOL_ROUTE_INDEX[key]})`
+  let hash = 0
+  for (let i = 0; i < key.length; i += 1) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0
+  }
+  return `var(--route-${(hash % 12) + 1})`
+}
+
+export function formatToolLabel(sourceApp: string | null | undefined): string {
+  if (!sourceApp) return '未知工具'
+  const key = sourceApp.toLowerCase()
+  return TOOL_LABELS[key] || sourceApp
+}
+
+export function formatUsd(value: number | null | undefined, { allowZero = false } = {}): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—'
+  if (value === 0 && !allowZero) return '—'
+  if (Math.abs(value) < 0.005 && value !== 0) return value < 0 ? '-<$0.01' : '<$0.01'
+  const sign = value < 0 ? '-' : ''
+  return `${sign}$${Math.abs(value).toFixed(2)}`
+}
+
+export function formatPercent(ratio: number | null | undefined): string {
+  if (ratio === null || ratio === undefined || !Number.isFinite(ratio)) return '—'
+  return `${(ratio * 100).toFixed(1)}%`
+}
+
+export function formatTokens(count: number | null | undefined): string {
+  if (count === null || count === undefined || !Number.isFinite(count)) return '—'
+  if (count === 0) return '0'
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(2)}M`
+  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}K`
+  return String(Math.round(count))
+}
+
+export function formatClock(tsMs: number | null | undefined): string {
+  if (!tsMs || !Number.isFinite(tsMs)) return '—'
+  const d = new Date(tsMs)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  const ss = String(d.getSeconds()).padStart(2, '0')
+  return `${hh}:${mm}:${ss}`
+}
+
+export function formatRelativeTime(tsMs: number | null | undefined): string {
+  if (!tsMs || !Number.isFinite(tsMs)) return '—'
+  const diff = Date.now() - tsMs
+  if (diff < 60_000) return '刚刚'
+  const mins = Math.floor(diff / 60_000)
+  if (mins < 60) return `${mins} 分钟前`
+  const hours = Math.floor(mins / 60)
+  if (hours < 24) return `${hours} 小时前`
+  const days = Math.floor(hours / 24)
+  return `${days} 天前`
+}
+
+export function formatDurationMs(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) return '—'
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
+  return `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`
+}
+
+export function singleLine(text: string | null | undefined, maxLen = 140): string {
+  if (!text) return ''
+  const cleaned = text.replace(/\s+/g, ' ').trim()
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned
+}
