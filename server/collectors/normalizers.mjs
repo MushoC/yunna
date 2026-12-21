@@ -11,6 +11,7 @@ import {
   inferProviderFromModel,
   ingestNormalized,
   isKnownApiSession,
+  MAX_TIMESTAMP_MS,
   NATIVE_TITLE_MAX_CHARS,
   nativeTitleOf,
   nullableFiniteInt,
@@ -35,9 +36,10 @@ const KIMI_FAST_KEYWORDS = ['"usage.record"', '"step.begin"', '"turn.prompt"']
 function kimiCallOf(o, sessionId) {
   if (o?.type !== 'usage.record') return null
   const u = o.usage
-  const ts = Number(o.time)
-  if (!u || typeof u !== 'object' || !Number.isFinite(ts)) return null
-  const n = v => (Number.isFinite(v) ? v : 0)
+  // time 缺失、不是数字或超出 Date 范围的不记账（null / '' 转数字是 0，会记成 1970 年）；用量同其他家只收非负安全整数
+  const ts = typeof o.time === 'number' || typeof o.time === 'string' ? Number(o.time) : Number.NaN
+  if (!u || typeof u !== 'object' || !(ts >= 1 && ts <= MAX_TIMESTAMP_MS)) return null
+  const n = v => nullableFiniteInt(v) ?? 0
   const model = typeof o.model === 'string' ? o.model : null
   return {
     ts, key: null, session_id: sessionId, model,

@@ -10,6 +10,7 @@ import { ulidDeterministic } from '../lib/ulid.mjs'
 export const SUMMARY_MAX_CHARS = 240
 export const INFERRED_DURATION_MAX_MS = 30 * 60_000
 export const NATIVE_TITLE_MAX_CHARS = 120
+export const MAX_TIMESTAMP_MS = 8.64e15 // Date 能表示的最大毫秒数
 const TITLE_FILE_CACHE_MAX = 256
 const TITLE_FILE_MAX_BYTES = 16 * 1024 * 1024
 const KIMI_SESSION_RE = /^session_[0-9a-f-]{36}$/
@@ -203,32 +204,32 @@ function extractTextFromContent(content) {
   return clipSummary(parts.join(' '))
 }
 
+// 用量、耗时、费用只收非负的数字或数字字符串：超过 2^53 的整数写进 STRICT INTEGER 列后整库读不出来
+// （≥ 2^63 直接整批写失败），负数会冲减账本，布尔 / 数组 / 对象不是计数
 function nullableFiniteInt(value) {
-  if (value === undefined || value === null) return null
-  const n = Number(value)
-  return Number.isFinite(n) ? Math.trunc(n) : null
+  if (typeof value !== 'number' && typeof value !== 'string') return null
+  const n = Math.trunc(Number(value))
+  return Number.isSafeInteger(n) && n >= 0 ? n : null
 }
 
 function nullableFiniteNum(value) {
-  if (value === undefined || value === null) return null
+  if (typeof value !== 'number' && typeof value !== 'string') return null
   const n = Number(value)
-  return Number.isFinite(n) ? n : null
+  return Number.isFinite(n) && n >= 0 ? n : null
 }
 
+// 时间戳 → 毫秒整数；认不出、不晚于 1970 或超出 Date 上限的返回 fallbackMs（调用方传 null 即可知道这行没有可用时间）
 function parseTimestampMs(raw, fallbackMs) {
-  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.trunc(raw)
-  if (typeof raw === 'string' && raw.trim()) {
+  let ms = Number.NaN
+  if (typeof raw === 'number') ms = raw
+  else if (typeof raw === 'string' && raw.trim()) {
     const trimmed = raw.trim()
-    const direct = Date.parse(trimmed)
-    if (Number.isFinite(direct)) return Math.trunc(direct)
+    ms = Date.parse(trimmed)
     // 兼容 agy SQLite 风格时间戳「YYYY-MM-DD HH:MM:SS.ffffff+00:00」
-    const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})?$/.exec(trimmed)
-    if (m) {
-      const ms = Date.parse(`${m[1]}T${m[2]}${m[3] ? m[3].slice(0, 4) : ''}${m[4] ?? 'Z'}`)
-      if (Number.isFinite(ms)) return Math.trunc(ms)
-    }
+    const m = Number.isNaN(ms) ? /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})?$/.exec(trimmed) : null
+    if (m) ms = Date.parse(`${m[1]}T${m[2]}${m[3] ? m[3].slice(0, 4) : ''}${m[4] ?? 'Z'}`)
   }
-  return fallbackMs
+  return ms >= 1 && ms <= MAX_TIMESTAMP_MS ? Math.trunc(ms) : fallbackMs
 }
 
 const inferProviderFromModel = providerFromModel

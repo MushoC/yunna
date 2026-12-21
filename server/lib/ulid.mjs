@@ -49,11 +49,15 @@ function randomUint80() {
   return value
 }
 
+const ULID_MAX_TIME_MS = 2 ** 48 - 1
+
 // 确定性 ULID：给 adapter 幂等使用——同样的 (seed, ms) 永远得到同样的 event_id。
 // 随机段取自 sha256(seed) 的前 10 字节，仍是合法 ULID 形状。
+// 时间段只有 48 bit：负数、小数、NaN / Infinity、超出 48 bit 的毫秒数先钳成 [0, 2^48-1] 的整数，不产出畸形 ID、不抛错
 export function ulidDeterministic(seed, ms) {
   const digest = crypto.createHash('sha256').update(String(seed), 'utf8').digest()
   let value = 0n
   for (let i = 0; i < 10; i++) value = value * 256n + BigInt(digest[i])
-  return encodeBase32(BigInt(ms), 10) + encodeBase32(value, 16)
+  const timeMs = Number.isFinite(ms) ? Math.min(Math.max(Math.trunc(ms), 0), ULID_MAX_TIME_MS) : 0
+  return encodeBase32(BigInt(timeMs), 10) + encodeBase32(value, 16)
 }
