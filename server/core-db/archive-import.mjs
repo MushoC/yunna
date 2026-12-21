@@ -1,4 +1,4 @@
-// 外部 AI 官方导出归档包的离线导入器：ChatGPT / Claude Web / DeepSeek / Gemini（Google Takeout）/ Markdown → host.db（R9）。
+// 外部 AI 官方导出归档包的离线导入器：ChatGPT / Claude Web / DeepSeek / Gemini（Google Takeout）/ Markdown → host.db。
 //
 // 职责：
 //   1. 认格式：单个 .json / .md、解开的导出目录、或官方 .zip（用系统 unzip 读，不加 npm 依赖）；

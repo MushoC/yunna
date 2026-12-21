@@ -1,4 +1,4 @@
-// M2 invariants: full-denominator prompt cache hit rate, net cache savings & pricing,
+// Ledger invariants: full-denominator prompt cache hit rate, net cache savings & pricing,
 // strictly separated "API Paid vs Subscription Equivalent" ledgers, cross-dimension conservation,
 // and /api/v1/usage/summary parameter edges. All fixtures live in :memory: SQLite or os.tmpdir().
 import assert from 'node:assert/strict'

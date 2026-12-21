@@ -2,10 +2,10 @@
 //
 // Responsibilities:
 //   1. Serves GET /api/v1/stream?views=events,sessions,sync with Last-Event-ID replay.
-//   2. Supports POST /api/v1/stream/subscriptions for live view/workspace filter updates.
+//   2. updateSubscription(): in-process live view/workspace filter updates (no HTTP route in the API contract).
 //   3. 25s keepalive heartbeat (zero timers when zero clients are connected).
 //   4. Cursor discipline: control frames (connected / resync.required / subscriptions.updated) omit `id`.
-//   5. Backpressure: slow clients exceeding maxClientBufferBytes are disconnected and recover via Last-Event-ID.
+//   5. Backpressure: clients whose backlog from earlier ticks exceeds maxClientBufferBytes are disconnected and recover via Last-Event-ID.
 
 import crypto from 'node:crypto'
 import { SSE_TRACE_EVENT_NAME } from './contracts/api-contract.mjs'
@@ -170,10 +170,24 @@ export function createSseHub({
       if (typeof entry.res.destroy === 'function') entry.res.destroy()
       else if (!entry.res.writableEnded) entry.res.end()
     } catch (err) {
-      if (err?.code !== 'ERR_STREAM_DESTROYED' && err?.code !== 'EPIPE') {
-        entry.closed = true
-      }
+      // removeClient 已摘监听并置 closed（只读 getter，不可再赋值）；这里只把非预期的关闭失败计入统计
+      if (err?.code !== 'ERR_STREAM_DESTROYED' && err?.code !== 'EPIPE') droppedWrites += 1
     }
+  }
+
+  // 同一轮同步执行里的连续写入（一批 trace_event、重连补发）会被 http 层 cork 到下一个 tick 才 flush，
+  // writableLength 因此包含本轮尚未 flush 的字节；按轮次记账，只把更早轮次写入且至今未 flush 的部分算作积压
+  let burstSeq = 0
+  let burstRolloverScheduled = false
+  function currentBurst() {
+    if (!burstRolloverScheduled) {
+      burstRolloverScheduled = true
+      process.nextTick(() => {
+        burstRolloverScheduled = false
+        burstSeq += 1
+      })
+    }
+    return burstSeq
   }
 
   function safeWrite(entry, chunk) {
@@ -182,10 +196,17 @@ export function createSseHub({
       return false
     }
     try {
+      const burst = currentBurst()
+      if (entry.burst !== burst) {
+        entry.burst = burst
+        entry.burstStartBytes = entry.writtenBytes
+      }
       entry.res.write(chunk)
       entry.writtenBytes += Buffer.byteLength(chunk)
-      // Measure live backlog excluding initial replay bytes so reconnect bursts are not dropped prematurely.
-      const backlog = Math.min(entry.res.writableLength ?? 0, entry.writtenBytes - entry.replayEndBytes)
+      // Live backlog = bytes from earlier bursts still unflushed, excluding initial replay bytes,
+      // so same-tick batches and reconnect replays are never mistaken for a slow consumer.
+      const staleQueued = (entry.res.writableLength ?? 0) - (entry.writtenBytes - entry.burstStartBytes)
+      const backlog = Math.min(staleQueued, entry.burstStartBytes - entry.replayEndBytes)
       if (backlog > maxClientBufferBytes) {
         dropSlowClient(entry)
         return false
@@ -280,7 +301,7 @@ export function createSseHub({
       'cache-control': 'no-cache, no-transform',
       connection: 'keep-alive',
       'x-accel-buffering': 'no',
-      'x-desk-sse-client-id': clientId,
+      'x-yunna-sse-client-id': clientId,
       ...extraHeaders,
     })
 
@@ -299,6 +320,8 @@ export function createSseHub({
       connectedAtMs: now(),
       writtenBytes: 0,
       replayEndBytes: 0,
+      burst: -1,
+      burstStartBytes: 0,
       get closed() {
         return closed
       },
@@ -427,9 +450,8 @@ export function createSseHub({
       try {
         if (!entry.res.writableEnded) entry.res.end()
       } catch (err) {
-        if (err?.code !== 'ERR_STREAM_DESTROYED' && err?.code !== 'EPIPE') {
-          entry.closed = true
-        }
+        // 单个响应 end() 失败不能中断停机循环，否则其余客户端不关、server.close() 挂起
+        if (err?.code !== 'ERR_STREAM_DESTROYED' && err?.code !== 'EPIPE') droppedWrites += 1
       }
     }
     clients.clear()

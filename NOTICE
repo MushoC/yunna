@@ -16,5 +16,7 @@ Optional Runtime Pricing Feeds (fetched dynamically at runtime, not bundled)
 
 - LiteLLM public model pricing table (MIT License, Copyright (c) Berri AI)
   https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json
+- models.dev pricing snapshot, as published in the ccusage repository (MIT License)
+  https://raw.githubusercontent.com/ccusage/ccusage/main/rust/crates/ccusage-pricing-snapshots/src/models-dev-pricing.json
 - OpenRouter public models endpoint
   https://openrouter.ai/api/v1/models

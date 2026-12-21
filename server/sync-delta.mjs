@@ -1,13 +1,11 @@
-// 跨设备与多桌面 1 秒接续增量 Delta 同步引擎（Phase 2 契约 §4.2 & multi-device-continuity.md）
+// 跨设备增量 Delta 同步引擎（向量时钟握手 + gzip 批量推拉，只读事件聚合）
 //
 // 职责：
 //   1. <500B 向量时钟握手（POST /api/v1/sync/handshake）：交换 { origin_host -> max_seq } 算出双方精确缺失区间；
 //   2. 增量 Delta 推拉（POST /api/v1/sync/push、GET /api/v1/sync/pull）：支持异步 gzip 批包压缩与解压，
 //      通过 hostDb.applyDeltaBatch() 执行单事务幂等 INSERT OR IGNORE，并对真正新入库的事件触发
 //      onEventsCommitted(events, { is_replayed: true })，彻底杜绝跨机回放误触发插件副作用；
-//   3. 会话 1 秒接续软租约状态机（POST /api/v1/sessions/:id/lease、GET /api/v1/sessions/:id/continuity）：
-//      基于 hostDb.upsertSessionLease() 执行 lease_epoch Fencing Token 乐观 CAS（冲突返 409），
-//      同步 draft_json、wip_git_ref、read_cursors_json 并实时推送 SSE。
+//   3. 会话软租约（lease_epoch CAS 合并）仅为引擎内部接口：HTTP 契约不暴露租约路由，server.mjs 显式丢弃入站租约。
 //
 // 不变量：
 //   - 远端 Delta 合流严格携带 is_replayed: true；重复事件经 INSERT OR IGNORE 忽略后不重复触发回调；
