@@ -44,7 +44,8 @@ const isUnitPrice = value => typeof value === 'number' && Number.isFinite(value)
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const normModelKey = text => String(text).toLowerCase().replaceAll('.', '-')
 const THINKING_TIER_SUFFIX_RE = /(?:-tiered)?-(?:low|medium|high|xhigh)$/i
-const DATE_SUFFIX_RE = /-\d{8}$/
+// 快照后缀两种写法都认（gpt-4o-2024-08-06 / claude-sonnet-4-5-20250929），与 canonicalModelFamily、pricing-resolver 同口径
+const DATE_SUFFIX_RE = /-(?:\d{4}-\d{2}-\d{2}|\d{8})$/
 
 export function kimiPriceModel(model, prices = {}) {
   if (typeof model !== 'string' || Object.hasOwn(prices, model)) return model
@@ -141,7 +142,17 @@ export function createPricingService({
   unknownDebounceMs = UNKNOWN_REFRESH_DEBOUNCE_MS,
   onError = null,
 } = {}) {
-  const kvGet = key => (hostDb?.pluginKvGet ? hostDb.pluginKvGet(PRICING_KV_PLUGIN_ID, key) : null)
+  // 价目 KV 只是可重建的缓存：损坏行按「无缓存」处理（种子价兜底、下次成功刷新覆盖），不能拖垮启动或让刷新永久失败
+  const kvGet = key => {
+    if (!hostDb?.pluginKvGet) return null
+    try {
+      return hostDb.pluginKvGet(PRICING_KV_PLUGIN_ID, key)
+    } catch (err) {
+      if (onError) onError(err)
+      else console.warn(`[yunna-pricing] ignoring unreadable pricing cache ${key}: ${err instanceof Error ? err.message : String(err)}`)
+      return null
+    }
+  }
   const kvSet = (key, value) => { if (hostDb?.pluginKvSet) hostDb.pluginKvSet(PRICING_KV_PLUGIN_ID, key, value) }
 
   let catalog = {
@@ -275,15 +286,15 @@ export function createPricingService({
             if (resp?.status === 304 && prevData) {
               kvSet(metaKey, { ...prevMeta, validated_at: nowIso })
               sources[sourceName] = prevData
-            } else if (resp?.body) {
-              const parsed = typeof resp.body === 'string' ? JSON.parse(resp.body) : resp.body
-              const normalized = cfg.normalize(parsed)
+            } else if (resp?.json) {
+              // httpGetConditional 契约：200 → { status, json, etag, last_modified }
+              const normalized = cfg.normalize(resp.json)
               const pruned = pruneSourceData(normalized, extraKeys)
               kvSet(dataKey, pruned)
               kvSet(metaKey, {
                 url: cfg.url,
                 etag: resp.etag ?? null,
-                last_modified: resp.lastModified ?? null,
+                last_modified: resp.last_modified ?? null,
                 fetched_at: nowIso,
                 validated_at: nowIso,
                 count: Object.keys(pruned).length,

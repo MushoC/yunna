@@ -194,6 +194,7 @@ export interface CacheBucketMetrics {
   tokens_cache_wr: number
   tokens_reasoning: number
   total_input_tokens: number
+  cache_covered_input_tokens: number
   cache_hit_rate: number | null
   api_cost_usd: number
   sub_cost_usd: number

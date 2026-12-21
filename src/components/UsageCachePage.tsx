@@ -446,7 +446,8 @@ export function UsageCachePage() {
                   <span className="text-muted-foreground">{t.calls.toLocaleString()} 次</span>
                   <span className="font-semibold text-foreground">{formatPercent(t.cache_hit_rate)}</span>
                   <span className="text-ok">{t.net_savings_usd != null ? `省 ${formatUsd(t.net_savings_usd)}` : '—'}</span>
-                  <span className="text-ledger-sub">{t.sub_cost_usd > 0 ? `≈${formatUsd(t.sub_cost_usd)}` : formatUsd(t.api_cost_usd)}</span>
+                  <span className="text-ledger-api" title="API 实付">{formatUsd(t.api_cost_usd)}</span>
+                  <span className="text-ledger-sub" title="订阅折算参考">{t.sub_cost_usd > 0 ? `≈${formatUsd(t.sub_cost_usd)}` : '—'}</span>
                 </div>
               </div>
             ))}
