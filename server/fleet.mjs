@@ -9,7 +9,7 @@ import { archivePolicy, archivePrompt, familyName } from './lib/archive.mjs'
 import { inspectCloudAccess } from './collectors/cloud-access.mjs'
 import { providerSetup } from './collectors/providers.mjs'
 import { readCloudQuota } from './collectors/cloud-quota.mjs'
-import { boundedProbe, probeDevice, PROBE_TIMEOUT_MS, runCommand } from './collectors/fleet-probe.mjs'
+import { boundedProbe, folderMirrors, probeDevice, PROBE_TIMEOUT_MS, runCommand } from './collectors/fleet-probe.mjs'
 import { redactEgressJson } from './lib/egress-redact.mjs'
 import { resolveYunnaHome } from './lib/paths.mjs'
 import { cleanupPrompt, fleetLayers, projectDevice, projectServices, recommendCompute } from './projections/fleet.mjs'
@@ -92,17 +92,23 @@ export async function fleetPeers({ yunnaHome = resolveYunnaHome(), homeDir = os.
       typeof host.ssh === 'string' && /^[\w][\w.@-]*$/.test(host.ssh))
 }
 
-function deviceData(host, result) {
+function deviceData(host, result, mirrors) {
   const online = result.status === 'fulfilled'
   const metrics = online ? result.value : {
     ram_total_gb: null, ram_free_gb: null, memory_free_pct: null, swap_used_gb: null,
     gpu: null, locked: null, disks: [], models: [], processes: [], inventory: [], inventory_complete: false,
+    chip: null, cpu_cores: null, gpu_cores: null,
   }
   const timedOut = !online && (result.reason?.message === 'probe_timeout' || result.reason?.killed)
   const reason = online ? null : host.offline ? 'offline' : timedOut && !host.local ? 'ssh_timeout'
     : timedOut ? 'probe_timeout' : 'probe_failed'
   const role = host.role || metrics.role || (host.os === 'windows' ? 'windows' : 'mac')
-  return { ...metrics, id: host.id, label: host.label || host.id, role, os: host.os, local: host.local, online, reason }
+  return {
+    ...metrics, id: host.id, label: host.label || host.id, role, os: host.os, local: host.local, online, reason,
+    // A bare alias is safe to show. A user@host target stays in the local configuration
+    ssh: !host.local && /^[\w-]+$/.test(host.ssh) ? host.ssh : null,
+    mirrors: host.local ? [] : mirrors.filter(m => m.ssh === host.ssh).map(({ ssh, ...m }) => m),
+  }
 }
 
 export function createFleet({
@@ -126,7 +132,7 @@ export function createFleet({
     const agentRoots = ['claude', 'codex'].filter(id => setup.selected.has(id + '_worktrees'))
     const options = { setup, homeDir, yunnaHome, now:observed, run, timeout }
     const repos = hosts.filter(h => h.local && Array.isArray(h.repos)).flatMap(h=>h.repos)
-    const [results, quota, recent, access, files, extra, boxes] = await Promise.all([
+    const [results, quota, recent, access, files, extra, boxes, [links]] = await Promise.all([
       Promise.allSettled(hosts.map(host => host.offline
         ? Promise.reject(new Error('offline'))
         : boundedProbe(signal => probeHost({ ...host, agentRoots, role: host.role || roles.get(host.id) }, signal, run), timeout))),
@@ -137,11 +143,13 @@ export function createFleet({
       boundedProbe(signal => projectFiles({ homeDir, setup, repos, signal }), Math.min(timeout,3000))
         .catch(err=>({ projects:[], archives:[], paths:new Map(), error:err.message==='probe_timeout'?'project_timeout':'project_scan_failed' })),
       serviceNodes(options), sandboxes(options),
+      Promise.allSettled(hosts.some(h => !h.local && h.ssh) ? [boundedProbe(signal => folderMirrors(signal, run, homeDir), timeout)] : []),
     ])
+    const mirrors = links?.status === 'fulfilled' ? links.value : []
     results.forEach((r, i) => {
       if (!hosts[i].role && r.status === 'fulfilled' && r.value.role && r.value.role !== 'mac') roles.set(hosts[i].id, r.value.role)
     })
-    const devices = hosts.map((host, i) => projectDevice(deviceData(host, results[i]), recent, observed,
+    const devices = hosts.map((host, i) => projectDevice(deviceData(host, results[i], mirrors), recent, observed,
       [host.host_name, ...(host.local ? [hostId, ts?.self?.host_name] : [])].filter(Boolean)))
     for (const pool of quota.pools) {
       const colab = pool.id === 'colab'

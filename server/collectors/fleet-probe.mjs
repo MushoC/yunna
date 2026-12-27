@@ -98,6 +98,9 @@ memory_pressure
 sysctl vm.swapusage
 printf '::model\n'
 if [[ "$1" == model ]]; then system_profiler SPHardwareDataType -json | awk -F'"' '/"machine_name"/ {print $4; exit}'; fi
+printf '::chip\n'
+sysctl -n machdep.cpu.brand_string hw.ncpu
+ioreg -rc AGXAccelerator -d 1 | awk -F'= ' '/"gpu-core-count"/ {print $2; exit}'
 printf '::disks\n'
 df -Pk -l | awk 'NR == 1 || $NF == "/" || $0 ~ / \/Volumes\//'
 printf '::processes\n'
@@ -128,7 +131,9 @@ export function parseMacMetrics(raw) {
     const m = /^\s*(\d+)\s+([\d.]+)\s+(\d+)\s+(\S+)\s+(.+)$/.exec(line)
     if (m) processes.push(processInfo(m[1], m[5], +m[3] / 1024 ** 2, +m[2], elapsedSeconds(m[4])))
   }
+  const [chip, cores, gpuCores] = (fields.chip ?? '').split('\n')
   return {
+    chip: chip || null, cpu_cores: number(cores), gpu_cores: number(gpuCores),
     role: /macbook/i.test(fields.model) ? 'macbook' : /mac mini/i.test(fields.model) ? 'mac_mini' : 'mac',
     ram_total_gb: total, ram_free_gb: free == null ? null : total * free / 100, memory_free_pct: free,
     swap_used_gb: swap ? sizeGb(swap[1], swap[2]) : null, disks, models: parseOllama(fields.ollama ?? ''),
@@ -162,7 +167,7 @@ $top=foreach($p in (Get-Process)){
     [pscustomobject]@{pid=$p.Id;name=$p.Name+'.exe';bytes=$p.WorkingSet64;cpu=$pct;elapsed=$age}
   }
 }
-@{total_kb=$os.TotalVisibleMemorySize;free_kb=$os.FreePhysicalMemory;locked=[bool]($procs.Name -contains 'LockApp');disks=$disks;processes=@($top | Sort-Object bytes -Descending);gpu=$gpu;apps=$apps} | ConvertTo-Json -Compress -Depth 4`
+@{total_kb=$os.TotalVisibleMemorySize;free_kb=$os.FreePhysicalMemory;cores=[Environment]::ProcessorCount;locked=[bool]($procs.Name -contains 'LockApp');disks=$disks;processes=@($top | Sort-Object bytes -Descending);gpu=$gpu;apps=$apps} | ConvertTo-Json -Compress -Depth 4`
 
 export function parseWindowsMetrics(raw) {
   const data = JSON.parse(raw.replace(/^\uFEFF/, '').trim())
@@ -188,6 +193,7 @@ export function parseWindowsMetrics(raw) {
     ? { name, total_gb: +totalMb / 1024, free_gb: +freeMb / 1024, utilization_pct: number(util) }
     : null
   return {
+    chip: null, cpu_cores: number(data.cores), gpu_cores: null,
     role: 'windows', ram_total_gb: total / 1024 ** 2, ram_free_gb: free / 1024 ** 2,
     memory_free_pct: 100 * free / total, swap_used_gb: null, models: [], processes,
     gpu, locked: typeof data.locked === 'boolean' ? data.locked : null,
@@ -379,4 +385,30 @@ export async function probeDevice(host, signal, run = runCommand) {
     ...metrics.value, role: host.role || metrics.value.role,
     ...(disk.status === 'fulfilled' ? disk.value : { inventory: [], inventory_complete: false }),
   }).value
+}
+
+// Folders that Mutagen keeps the same on two machines. Reads its running daemon and never starts one.
+// A session can ignore "/*" and list its projects one by one, so the folder alone does not prove that a project is there.
+export async function folderMirrors(signal, run = runCommand, homeDir = os.homedir()) {
+  const text = await run('mutagen', ['sync', 'list', '--template', '{{ json . }}'], signal, { MUTAGEN_DISABLE_AUTOSTART: '1' })
+  const mirrors = []
+  for (const { alpha, beta, paused, ignore, conflicts } of JSON.parse(text)) {
+    const [near, far] = alpha.protocol === 'local' ? [alpha, beta] : [beta, alpha]
+    if (paused || near.protocol !== 'local' || far.protocol !== 'ssh' || !near.connected || !far.connected) continue
+    let only = null
+    let skip = []
+    for (const rule of ignore?.paths ?? []) {
+      const [, keep, name] = /^(!?)\/?([^/]+)\/?$/.exec(rule) ?? []
+      if (name === '*') { only = keep ? null : []; skip = [] }
+      else if (!name || /[*?[]/.test(name)) continue
+      else if (keep) { only?.push(name); skip = skip.filter(n => n !== name) }
+      else { only = only && only.filter(n => n !== name); skip.push(name) }
+    }
+    mirrors.push({
+      ssh: [far.user, far.host].filter(Boolean).join('@'), to: far.path,
+      from: near.path.startsWith(homeDir + '/') ? '~' + near.path.slice(homeDir.length) : near.path,
+      only, skip, conflicts: (conflicts ?? []).map(c => c.root),
+    })
+  }
+  return mirrors
 }

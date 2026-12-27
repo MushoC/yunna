@@ -278,7 +278,10 @@ export interface FleetSnapshot {
     target_id: string | null
     fallback_id: string | null
     wait_s: number | null
-    candidates: { id: string; wait_s: number | null; source: string; accelerator?: string | null; check_window?: boolean }[]
+    candidates: {
+      id: string; wait_s: number | null; source: string; accelerator?: string | null; check_window?: boolean; exec_source: 'history' | 'estimate'
+      est_wait_s: number; risk_s: number; est_sync_s: number; est_exec_s: number; headroom_penalty_s: number; effective_eta_s: number; score_reason: string
+    }[]
     excluded: { id: string; reason: string }[]
   }
 }

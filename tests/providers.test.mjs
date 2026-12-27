@@ -312,7 +312,10 @@ test('host compute needs a remote project, memory pressure, verified assets and 
   assert.equal(cloud.bridge,null)
   assert.equal(cloud.wait_s,null)
   assert.ok(!JSON.stringify(cloud).includes('balance'))
-  assert.equal((await recommend('Orbit-wt-code','code_review')).host_cli,'claude ultrareview --json')
+  // A cloud review stays inside the plan. ultrareview is billed per run, so it is only offered
+  const review = await recommend('Orbit-wt-code','code_review')
+  assert.equal(review.host_cli,'claude --cloud')
+  assert.equal(review.candidates[0].paid_cli,'claude ultrareview --json')
   assert.ok(calls.every(argv=>argv.slice(1).every(s=>['exec','--help','agents','--all','--json','ultrareview'].includes(s))))
   const schemaOnly = await createFleet({...opts(home), run:async (file,args)=>
     args[0] === 'ultrareview' ? '--json-schema' : cli(file,args)})()
