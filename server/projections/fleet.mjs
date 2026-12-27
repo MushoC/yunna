@@ -81,9 +81,13 @@ export function fleetLayers(devices, pools, services) {
   }
 }
 
+// A report with the pid of the process is exact. One without a pid belongs to the only process of its kind, and only
+// until a job of that kind is reported as over.
 function releaseFor(proc, tasks, now, only) {
-  const current = tasks.find(t => (t.pid == null ? only && t.workload === proc.workload : t.pid === proc.pid) && now - t.ts_ms <= RECENT_MS &&
-    (!valid(proc.elapsed_s) || now - t.ts_ms <= (proc.elapsed_s + 2) * 1000))
+  const kind = proc.workload === 'ml' ? 'cuda_12g' : proc.workload
+  const recent = tasks.filter(t => now - t.ts_ms <= RECENT_MS && (!valid(proc.elapsed_s) || now - t.ts_ms <= (proc.elapsed_s + 2) * 1000))
+  const loose = only ? recent.find(t => t.workload === kind && (t.pid == null || t.kind !== 'fleet.progress')) : null
+  const current = recent.find(t => t.pid === proc.pid) ?? (loose?.kind === 'fleet.progress' ? loose : undefined)
   const category = current?.workload ?? proc.workload
   if (!Object.hasOwn(COMPUTE_WORKLOADS, category) || (current && current.kind !== 'fleet.progress')) return null
   if (proc.workload !== category && !(proc.workload === 'ml' && category === 'cuda_12g')) return null
@@ -213,17 +217,24 @@ const COMFORT = 0.6 // above this free share the owner's machine is not consider
 const TIGHT_S = 300 // price of using the owner's machine down to the reserve
 const OCCUPIED = { blender_3d: 1, video_encode: 0.5, cpu_build: 0.25 } // share of the run in which the owner is held up
 
-const gpuJobs = node => node.processes.filter(p => ['blender_3d', 'video_encode'].includes(p.workload) || (p.on_gpu && p.workload === 'ml'))
+const onGpu = p => ['blender_3d', 'video_encode'].includes(p.workload) || (p.on_gpu && p.workload === 'ml')
 
-function deviceSlot(node, needs) {
+// The machine its owner sits at: a MacBook if there is one, otherwise the machine that asks
+export const isDesk = (node, devices) => devices.some(d => d.role === 'macbook') ? node.role === 'macbook' : node.local
+
+// The latest moment at which a release is still expected. A job that needs several of them starts after the latest one
+const latest = release => release.eta_s * (1 + (WAIT_ERROR[release.source] ?? 0))
+
+// The moments at which the job fits: now, and after each release. Or the reason why it never does.
+function deviceSlots(node, needs) {
   const { ram, vram, disk, workload } = needs
   const mac = node.os === 'macos'
+  if (workload === 'veo_video' || workload === 'cloud_gpu_24g_plus') return 'cloud_only'
+  if (mac && (workload === 'cuda_12g' || vram > 10)) return 'dedicated_gpu'
   if (!node.online) return 'offline'
   if (node.state === 'owner_gaming_or_active') return node.state
-  if (workload === 'veo_video' || workload === 'cloud_gpu_24g_plus') return 'cloud_only'
   if (disk > 0 && !node.disks.some(d => d.free_gb >= disk)) return 'disk'
   if (!valid(node.ram_free_gb) || !node.ram_total_gb) return 'memory_unknown'
-  if (mac && (workload === 'cuda_12g' || vram > 10)) return 'dedicated_gpu'
   if (!mac && !node.locked) return 'desktop_in_use'
   if (!mac && vram && (!node.gpu || !valid(node.gpu.utilization_pct) || node.gpu.total_gb < vram)) return 'vram'
 
@@ -232,18 +243,25 @@ function deviceSlot(node, needs) {
   let available = node.ram_free_gb
   let gpuFree = node.gpu?.free_gb ?? 0
   const busy = !mac && vram > 0 && node.gpu?.utilization_pct > 25
-  const waiting = new Set(busy ? gpuJobs(node).map(p => p.pid) : [])
+  const waiting = new Set(busy ? node.processes.filter(onGpu).map(p => p.pid) : [])
   if (busy && !waiting.size) return 'gpu_busy'
-  const fits = () => available >= minFree && (mac || gpuFree >= vram) && !waiting.size
-  const slot = (wait_s, source) => ({ wait_s, source, left: (available - ram - (mac ? vram : 0)) / node.ram_total_gb })
-  if (fits()) return slot(0, 'ready')
-  for (const release of node.releases) {
-    if (release.eta_s > RELEASE_WINDOW_S) break
+  const slots = []
+  let running = node.processes
+  let wait_s = 0
+  const look = (source, risk_s) => {
+    if (available < minFree || (!mac && gpuFree < vram) || waiting.size) return
+    slots.push({ wait_s, risk_s, source, share: freeShare(node, running, workload), left: (available - ram - (mac ? vram : 0)) / node.ram_total_gb })
+  }
+  look('ready', 0)
+  for (const release of node.releases.filter(r => r.eta_s <= RELEASE_WINDOW_S).sort((a, b) => latest(a) - latest(b))) {
+    wait_s = Math.max(wait_s, release.eta_s)
     available = Math.min(node.ram_total_gb, available + (release.ram_gb ?? 0))
     gpuFree = Math.min(node.gpu?.total_gb ?? 0, gpuFree + (release.vram_gb ?? 0))
     waiting.delete(release.pid)
-    if (fits()) return slot(release.eta_s, release.source)
+    running = running.filter(p => p.pid !== release.pid)
+    look(release.source, latest(release) - wait_s)
   }
+  if (slots.length) return slots
   if (available < minFree) return mac ? 'memory_reserve' : 'ram'
   return waiting.size ? 'gpu_busy' : 'vram'
 }
@@ -260,11 +278,11 @@ function deviceSpeed(node, workload) {
 }
 
 // Running work keeps its part: busy cores for a build, the other jobs on the shared GPU of a Mac.
-function freeShare(node, workload) {
+function freeShare(node, running, workload) {
   if (workload === 'cpu_build' && node.cpu_cores) {
-    return Math.max(0.2, 1 - node.processes.reduce((sum, p) => sum + (p.cpu_pct ?? 0), 0) / 100 / node.cpu_cores)
+    return Math.max(0.2, 1 - running.reduce((sum, p) => sum + (p.cpu_pct ?? 0), 0) / 100 / node.cpu_cores)
   }
-  return node.os === 'macos' && OCCUPIED[workload] && workload !== 'cpu_build' ? 1 / (1 + gpuJobs(node).length) : 1
+  return node.os === 'macos' && OCCUPIED[workload] && workload !== 'cpu_build' ? 1 / (1 + running.filter(onGpu).length) : 1
 }
 
 // Runs are scaled by the speed of the machine they ran on, so big jobs sent to the fast machine do not make it look slow.
@@ -280,17 +298,24 @@ function jobSize(devices, workload) {
   return { runs, size_s: runs ? total / runs : JOB_S[workload] }
 }
 
-// Where a mirrored project lives on that machine, and which of its folders differ there.
-// A session can list its projects by name (`only`) or leave some out (`skip`).
-export function mirrorOf(node, project) {
-  const local = '~/Projects/' + project
-  for (const { from, to, only, skip, conflicts } of node.mirrors ?? []) {
-    if (!project || !(local + '/').startsWith(from + '/')) continue
-    const rest = local.slice(from.length + 1)
-    const top = rest.split('/')[0]
-    if (top && (only ? !only.includes(top) : skip.includes(top))) continue
-    const differs = conflicts.map(root => from + '/' + root).filter(p => (p + '/').startsWith(local + '/'))
-    return { path: rest ? to + '/' + rest : to, conflicts: differs.map(p => p.slice(local.length + 1) || '.') }
+// Where a mirrored folder of ~/Projects lives on that machine, which of its files differ there and which are never copied.
+// The last ignore rule that matches a name decides, as in Mutagen: "/*" with "!/Orbit/" after it mirrors only Orbit.
+export function mirrorOf(node, folder) {
+  const local = `~/Projects/${folder}/`
+  for (const { from, to, rules, conflicts } of node.mirrors ?? []) {
+    if (!folder || !local.startsWith(from + '/')) continue
+    const inner = local.slice(from.length + 1) // "Orbit/", or nothing if the session holds just this folder
+    const hit = rule => {
+      const name = /^!?\/?([^/]+)\/?$/.exec(rule)?.[1].replace(/[.+^${}()|[\]\\]/g, '\\$&').replaceAll('*', '.*').replaceAll('?', '.')
+      return name && new RegExp(`^${name}$`).test(inner.split('/')[0])
+    }
+    if (inner && rules.findLast(hit)?.startsWith('!') === false) continue
+    const within = p => (p + '/').startsWith(inner) ? [p.slice(inner.length) || '.'] : []
+    return {
+      path: (to + '/' + inner).replace(/\/$/, ''),
+      conflicts: conflicts.flatMap(root => root === '*' ? root : within(root)),
+      omits: rules.filter(rule => !rule.startsWith('!')).flatMap(rule => /^(?:\*\*\/|[^/]+\/?$)/.test(rule) ? rule : within(rule.replace(/^\//, ''))),
+    }
   }
   return null
 }
@@ -305,7 +330,7 @@ function scoreReason(c, second, names, spared) {
   if (second === undefined) return total
   if (!second) return total + '，目前只有它可用'
   const lead = second.effective_eta_s - c.effective_eta_s
-  return `${total}，${lead ? `比 ${names.get(second.id)} 少 ${spell(lead)}` : `和 ${names.get(second.id)} 相当`}${spared ? `，不占用 ${spared}` : ''}`
+  return `${total}，折算后${lead ? `比 ${names.get(second.id)} 少 ${spell(lead)}` : `和 ${names.get(second.id)} 相当`}${spared ? `，不占用 ${spared}` : ''}`
 }
 
 // The bridge call that runs a job on a cloud pool. The caller adds the required arguments.
@@ -326,6 +351,7 @@ export function recommendCompute(snapshot, args) {
   const needs = computeNeeds(args)
   const { workload, vram } = needs
   const build = workload === 'cpu_build' || workload === 'code_review'
+  const checkout = canonicalizeProjectName(args.project_id) // can be a worktree such as Orbit-wt-fix
   const name = familyName(args.project_id)
   const project = snapshot.projects?.find(p => p.project_id === name)
   const local = snapshot.devices.find(d => d.local)
@@ -333,34 +359,38 @@ export function recommendCompute(snapshot, args) {
   const candidates = []
   const excluded = []
   const names = new Map([['colab', 'Colab'], ['flow', 'Flow']])
-  function offer(node, slot, { start_s = slot.wait_s ?? 0, sync, sync_s = SYNC_S[sync], speed, left = null, ...extra }) {
-    const exec = job.size_s / speed
-    const tight = left == null ? 0 : Math.max(0, (COMFORT - left) / (COMFORT - RESERVE))
-    const cost = {
-      est_wait_s: Math.round(start_s), risk_s: Math.round(start_s * (WAIT_ERROR[slot.source] ?? 0)), est_sync_s: sync_s, est_exec_s: Math.round(exec),
-      headroom_penalty_s: left == null ? 0 : Math.round((OCCUPIED[workload] ?? 0) * exec + TIGHT_S * tight ** 2),
-    }
-    if (node.label) names.set(node.id, node.label)
-    candidates.push({
-      id: node.id, ...slot, ...extra, ...cost, effective_eta_s: Object.values(cost).reduce((sum, s) => sum + s, 0),
-      sync, exec_source: job.runs ? 'history' : 'estimate',
+  // One bill for each moment at which the node can start. The cheapest one counts
+  function offer(node, slots, { start_s = null, sync, sync_s = SYNC_S[sync], speed, desk = false, ...extra }) {
+    const bills = slots.map(({ share = 1, left, ...slot }) => {
+      const wait = start_s ?? slot.wait_s ?? 0
+      const exec = job.size_s / speed / share
+      const cost = {
+        est_wait_s: Math.round(wait), risk_s: Math.round(slot.risk_s ?? wait * (WAIT_ERROR[slot.source] ?? 0)), est_sync_s: sync_s, est_exec_s: Math.round(exec),
+        headroom_penalty_s: desk ? Math.round((OCCUPIED[workload] ?? 0) * exec + TIGHT_S * Math.max(0, (COMFORT - left) / (COMFORT - RESERVE)) ** 2) : 0,
+      }
+      return {
+        id: node.id, ...slot, ...extra, ...cost, effective_eta_s: Object.values(cost).reduce((sum, s) => sum + s, 0),
+        sync, exec_source: job.runs ? 'history' : 'estimate',
+      }
     })
+    if (node.label) names.set(node.id, node.label)
+    candidates.push(bills.reduce((best, bill) => bill.effective_eta_s < best.effective_eta_s ? bill : best))
   }
 
   for (const node of snapshot.devices) {
-    const slot = deviceSlot(node, needs)
-    if (typeof slot === 'string') {
-      excluded.push({ id: node.id, reason: slot })
+    const slots = deviceSlots(node, needs)
+    if (typeof slots === 'string') {
+      excluded.push({ id: node.id, reason: slots })
       continue
     }
-    const { left, ...ready } = slot
-    const mirror = mirrorOf(node, name)
+    const mirror = mirrorOf(node, checkout)
+    // A mirrored project shares its git data with this machine, so a worktree of it is copied instead of added there
+    const git = project?.has_remote && project.asset_state === 'clear' && !mirrorOf(node, name)
     const sync = node.local ? 'local' : mirror ? mirror.conflicts.length ? 'conflict' : 'mirrored'
-      : project?.asset_state === 'local_large_assets' ? 'large_assets' : project?.has_remote ? 'git' : 'unknown'
-    offer(node, ready, {
+      : project?.asset_state === 'local_large_assets' ? 'large_assets' : git ? 'git' : 'unknown'
+    offer(node, slots, {
       sync, sync_s: SYNC_S[sync] + (workload === 'cpu_build' && local && node.os !== local.os ? OTHER_OS_S : 0),
-      speed: deviceSpeed(node, workload) * freeShare(node, workload),
-      left: node.local || node.role === 'macbook' ? left : null,
+      speed: deviceSpeed(node, workload), desk: isDesk(node, snapshot.devices),
     })
   }
   for (const box of build ? snapshot.services?.filter(n => n.kind === 'sandbox') ?? [] : []) {
@@ -368,12 +398,14 @@ export function recommendCompute(snapshot, args) {
       : project.asset_state !== 'clear' ? project.asset_state === 'local_large_assets' ? 'local_large_assets' : 'assets_unverified'
       : vram > 0 ? 'cpu_only' : !box.online ? 'cli_unavailable' : box.limited ? 'host_limit' : null
     if (reason) { excluded.push({ id: box.id, reason }); continue }
-    offer(box, { source: 'sandbox', wait_s: null }, {
+    offer(box, [{ source: 'sandbox', wait_s: null }], {
       start_s: SANDBOX.start_s, sync: 'git', sync_s: SANDBOX.sync_s, speed: SANDBOX.speed[workload],
       host_sessions: box.host_sessions, check_window: !box.rolling?.windows.length,
       cli: box.host === 'codex' ? 'codex exec --cloud' : 'claude --cloud',
       // Billed per review on top of the plan, so it is offered to the owner and never chosen for them
-      ...(workload === 'code_review' && box.capabilities.ultrareview ? { paid_cli: 'claude ultrareview --json' } : {}),
+      ...(workload === 'code_review' && box.capabilities.ultrareview ? {
+        paid_option: { run: 'claude ultrareview --json', needs_owner_ok: true, why: 'billed per review on top of the plan' },
+      } : {}),
     })
   }
   const provider = workload === 'veo_video' ? 'flow' : 'colab'
@@ -385,7 +417,7 @@ export function recommendCompute(snapshot, args) {
       : provider === 'colab' && vram > 80 ? 'vram' : null
     const accelerator = provider === 'flow' ? null : vram > 24 ? 'A100' : vram > 0 ? 'L4' : 'CPU'
     if (reason) excluded.push({ id: pool.id, reason })
-    else offer({ id: pool.id }, { source: 'cloud', wait_s: pool.cold_start_s }, {
+    else offer({ id: pool.id }, [{ source: 'cloud', wait_s: pool.cold_start_s }], {
       ...(provider === 'flow' ? { sync: 'local', speed: 1, balance_credits: balance } : {
         sync: project?.asset_state === 'local_large_assets' ? 'large_assets' : 'script', balance_ccu: balance,
         speed: accelerator === 'CPU' ? COLAB_CPU_SPEED : COLAB_SPEED[workload]?.[accelerator] ?? 1,
@@ -403,9 +435,9 @@ export function recommendCompute(snapshot, args) {
   }
   const down = excluded.flatMap(n => snapshot.devices.filter(d => d.id === n.id).map(d => ({ ...n, os: d.os, speed: deviceSpeed(d, workload) })))
   const emergency = down.some(d => (d.reason === 'offline' || d.reason === 'owner_gaming_or_active') &&
-    (build ? d.os === 'macos' : d.os === 'windows' && workload !== 'cloud_gpu_24g_plus'))
+    d.os === (build ? 'macos' : 'windows'))
   const mode = !first ? 'unavailable' : first.source !== 'cloud' && first.wait_s > 0 ? 'wait'
-    : emergency && workload !== 'veo_video' ? 'relay' : first.source
+    : emergency ? 'relay' : first.source
   // The faster machine that cannot take the job now, and where to go if the target fails as well
   const lost = down.filter(d => ['offline', 'owner_gaming_or_active', 'gpu_busy', 'desktop_in_use'].includes(d.reason)
     && (!first || job.size_s / d.speed < first.est_exec_s)).sort((a, b) => b.speed - a.speed)[0]

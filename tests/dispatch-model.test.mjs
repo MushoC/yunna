@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { COMPUTE_WORKLOADS } from '../server/contracts/recall-tools.mjs'
-import { recommendCompute } from '../server/projections/fleet.mjs'
+import { mirrorOf, recommendCompute } from '../server/projections/fleet.mjs'
 import { book, build, cost, fleet, mini, mirrorsOf, NOW, pick, render3d, rendering, session, tower } from './fleet-fixtures.mjs'
 
 test('every candidate carries a bill that adds up, and the cheapest one is the target', () => {
@@ -63,6 +63,39 @@ test('busy cores slow a build down, so a loaded machine passes work on although 
   assert.equal(cost(fleet([book({ processes: agents }), mini()]), build, 'book').est_exec_s, 450) // never less than a fifth of the machine
 })
 
+test('a machine that has to wait is priced as it will be then, and a short wait can beat starting at once', () => {
+  const work = (workload, pid, ram_gb, cpu_pct, elapsed_s) => ({ pid, name: workload, workload, ram_gb, vram_gb: null, cpu_pct, elapsed_s })
+  const ends = (host, workload, pid, progress) => [{ host, kind: 'fleet.progress', workload, pid, ts_ms: NOW, progress }]
+  // The render that holds 12 cores of the mini is over before the build starts, so the build gets all of them
+  const full = mini({ ram_free_gb: 15, memory_free_pct: 31, processes: [work('blender_3d', 5, 20, 1200, 270)] }, ends('mini', 'blender_3d', 5, 0.9))
+  const later = cost(fleet([book({ ram_free_gb: 27 }), full]), build, 'mini')
+  assert.deepEqual([later.wait_s, later.source, later.est_exec_s], [30, 'progress', 108])
+  assert.equal(pick(fleet([book({ ram_free_gb: 27 }), full]), build), 'mini')
+  // Memory is free already, but a compiler holds most cores for three more seconds
+  const compiling = book({ ram_free_gb: 31, processes: [work('cpu_build', 9, 10, 1270, 297)] }, ends('book', 'cpu_build', 9, 0.99))
+  const soon = recommendCompute(fleet([compiling, mini({ online: false })]), build)
+  assert.equal(soon.target_id, 'book')
+  assert.deepEqual([soon.candidates[0].wait_s, soon.candidates[0].est_exec_s], [3, 90])
+  // So less free memory never makes a machine cheaper
+  const at = free => cost(fleet([book({ ram_free_gb: free, models: [{ name: 'm', state: 'idle_unload', size_gb: 20, unload_in_s: 20 }] }), mini()]), build, 'book').effective_eta_s
+  for (let free = 40; free > 8; free -= 0.4) assert.ok(at(free - 0.4) >= at(free), String(free))
+  // Two releases are needed. The render is due first, but its end is the less certain one: 400 s and up to 160 more
+  const both = unload_in_s => cost(fleet([book(), mini({
+    ram_free_gb: 6, processes: [work('blender_3d', 5, 12, 100, 200)], models: [{ name: 'm', state: 'idle_unload', size_gb: 12, unload_in_s }],
+  }, [{ host: 'mini', kind: 'fleet.completed', workload: 'blender_3d', ts_ms: NOW - 1000, duration_s: 600 }])]), build, 'mini')
+  assert.deepEqual([both(450).wait_s, both(450).source, both(450).risk_s], [450, 'history', 110])
+  for (let eta = 50; eta < 1700; eta += 50) assert.ok(both(eta + 50).effective_eta_s >= both(eta).effective_eta_s, String(eta))
+})
+
+test('the machine to spare is the MacBook, also when another one asks', () => {
+  const asked = fleet([book({ local: false, ssh: 'book' }), mini({ local: true, ssh: null }), tower({ online: false })])
+  assert.equal(pick(asked, render3d), 'mini')
+  assert.equal(cost(asked, render3d, 'mini').headroom_penalty_s, 0)
+  assert.ok(cost(asked, render3d, 'book').headroom_penalty_s > 0)
+  // Without a MacBook it is the machine that asks
+  assert.ok(cost(fleet([mini({ local: true }), tower()]), render3d, 'mini').headroom_penalty_s > 0)
+})
+
 test('when the best machine is gone the plan names it, moves on and keeps a second way out', () => {
   for (const [over, reason] of [[{ online: false }, 'offline'], [{ locked: false, gpu: { total_gb: 12, free_gb: 3, utilization_pct: 90 } }, 'owner_gaming_or_active']]) {
     const advice = recommendCompute(fleet([book(), mini(), tower(over)]), render3d)
@@ -78,6 +111,23 @@ test('when the best machine is gone the plan names it, moves on and keeps a seco
   const calm = recommendCompute(fleet([book(), mini(), tower()]), render3d)
   assert.equal(calm.target_id, 'render')
   assert.equal(calm.failover.lost_id, null)
+  // A machine that could not do the job anyway is no loss
+  const video = recommendCompute(fleet([book(), tower({ online: false })], { pools: [] }), { workload: 'veo_video' })
+  assert.deepEqual([video.target_id, video.mode, video.failover.lost_id], [null, 'unavailable', null])
+})
+
+test('a report belongs to the job it is about: the pid decides, a finished job hands nothing on, CUDA needs no pid', () => {
+  const pc = (workload, pid, tasks) => tower({
+    gpu: { name: 'RTX 4070', total_gb: 12, free_gb: 4, utilization_pct: 96 },
+    processes: [{ pid, name: 'app.exe', workload, ram_gb: 4, vram_gb: 7, cpu_pct: 30, elapsed_s: 480, on_gpu: true }],
+  }, tasks.map(([kind, over]) => ({ host: 'render', kind, workload: 'blender_3d', ts_ms: NOW - 1000, ...over }))).releases.map(r => [r.eta_s, r.source])
+  const mine = ['fleet.progress', { pid: 77, progress: 0.5 }]
+  assert.deepEqual(pc('blender_3d', 77, [mine]), [[478, 'progress']])
+  assert.deepEqual(pc('blender_3d', 77, [['fleet.completed', { ts_ms: NOW, duration_s: 60 }], mine]), [[478, 'progress']])
+  assert.deepEqual(pc('blender_3d', 77, [['fleet.progress', { ts_ms: NOW, progress: 0.99 }], mine]), [[478, 'progress']])
+  // Another job without a pid is over. Its last progress says nothing about the one that still runs
+  assert.deepEqual(pc('blender_3d', 77, [['fleet.failed', { ts_ms: NOW }], ['fleet.progress', { progress: 0.99 }]]), [])
+  assert.deepEqual(pc('ml', 88, [['fleet.progress', { workload: 'cuda_12g', progress: 0.5 }]]), [[478, 'progress']])
 })
 
 test('finished runs teach the size of a job, not the speed of the machine they happened to run on', () => {
@@ -98,17 +148,32 @@ test('finished runs teach the size of a job, not the speed of the machine they h
 
 test('a mirrored folder counts only for the projects it really contains, and its conflicts are named', async () => {
   const [mirror] = await mirrorsOf([session()])
-  assert.deepEqual(mirror, { ssh: 'mini', from: '~/Projects', to: '/srv/Projects', only: ['Orbit', 'Tide'], skip: ['.DS_Store', 'node_modules'], conflicts: [] })
+  assert.deepEqual(mirror, { ssh: 'mini', from: '~/Projects', to: '/srv/Projects', rules: session().ignore.paths, conflicts: [] })
   const target = mini({ mirrors: [mirror] })
-  const sync = (n, project_id) => cost(fleet([book(), n], { projects: [] }), { workload: 'cpu_build', project_id }, 'mini').sync
+  const sync = (n, project_id, over = { projects: [] }) => cost(fleet([book(), n], over), { workload: 'cpu_build', project_id }, 'mini').sync
   assert.equal(sync(target, 'Orbit'), 'mirrored')
-  assert.equal(sync(target, 'Orbit-wt-fix'), 'mirrored')
   assert.equal(sync(target, 'Elsewhere'), 'unknown')
+  // The folder of a worktree is not mirrored. It is copied, because the mirrored git data is shared by both machines
+  assert.equal(sync(target, 'Orbit-wt-fix', {}), 'unknown')
+  assert.equal(sync(mini(), 'Orbit-wt-fix', {}), 'git')
+  // Files that nobody could check may be missing on the remote
+  for (const asset_state of ['unknown', 'timeout', undefined]) {
+    assert.equal(sync(mini(), 'Orbit', { projects: [{ project_id: 'Orbit', has_remote: true, asset_state }] }), 'unknown')
+  }
   const [torn] = await mirrorsOf([session({ conflicts: [{ root: 'Orbit/assets' }] })])
   assert.equal(sync(mini({ mirrors: [torn] }), 'Orbit'), 'conflict')
   assert.equal(sync(mini({ mirrors: [torn] }), 'Tide'), 'mirrored')
   const [open] = await mirrorsOf([session({ ignore: { paths: ['Tide/'] } })])
   assert.equal(sync(mini({ mirrors: [open] }), 'Orbit'), 'mirrored')
   assert.equal(sync(mini({ mirrors: [open] }), 'Tide'), 'unknown')
+  // Mutagen names ten conflicts at most. Beyond that no project of the session is known to be the same
+  const [many] = await mirrorsOf([session({ conflicts: [{ root: 'Tide/a' }], excludedConflicts: 4 })])
+  assert.deepEqual(mirrorOf({ mirrors: [many] }, 'Orbit').conflicts, ['*'])
+  // The last rule that matches decides, and rules inside a project name what is never copied
+  const seen = async (paths, over = {}) => mirrorOf({ mirrors: await mirrorsOf([session({ ignore: { paths, ...over } })]) }, 'Orbit')
+  assert.deepEqual((await seen(['/*', '!/Orbit/', '/Orbit/assets/', '/Tide/x/', '*.npz', '**/*.db', 'node_modules/'], { vcs: true })).omits, ['assets/', '*.npz', '**/*.db', 'node_modules/', '.git/'])
+  for (const [paths, there] of [[['/Orb*'], false], [['/*', '!/Orb*/'], true], [['!/Orbit/', '/*'], false], [['*', '!Orbit'], true], [['Tide', 'Orbit.old'], true]]) {
+    assert.equal(Boolean(await seen(paths)), there, paths.join(' '))
+  }
   assert.deepEqual(await mirrorsOf([session({ paused: true }), session({ beta: { protocol: 'ssh', host: 'mini', path: '/srv', connected: false } })]), [])
 })

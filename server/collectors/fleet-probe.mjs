@@ -396,22 +396,14 @@ export async function probeDevice(host, signal, run = runCommand) {
 export async function folderMirrors(signal, run = runCommand, homeDir = os.homedir()) {
   const text = await run('mutagen', ['sync', 'list', '--template', '{{ json . }}'], signal, { MUTAGEN_DISABLE_AUTOSTART: '1' })
   const mirrors = []
-  for (const { alpha, beta, paused, ignore, conflicts } of JSON.parse(text)) {
+  for (const { alpha, beta, paused, ignore, conflicts = [], excludedConflicts } of JSON.parse(text)) {
     const [near, far] = alpha.protocol === 'local' ? [alpha, beta] : [beta, alpha]
     if (paused || near.protocol !== 'local' || far.protocol !== 'ssh' || !near.connected || !far.connected) continue
-    let only = null
-    let skip = []
-    for (const rule of ignore?.paths ?? []) {
-      const [, keep, name] = /^(!?)\/?([^/]+)\/?$/.exec(rule) ?? []
-      if (name === '*') { only = keep ? null : []; skip = [] }
-      else if (!name || /[*?[]/.test(name)) continue
-      else if (keep) { only?.push(name); skip = skip.filter(n => n !== name) }
-      else { only = only && only.filter(n => n !== name); skip.push(name) }
-    }
     mirrors.push({
       ssh: [far.user, far.host].filter(Boolean).join('@'), to: far.path,
       from: near.path.startsWith(homeDir + '/') ? '~' + near.path.slice(homeDir.length) : near.path,
-      only, skip, conflicts: (conflicts ?? []).map(c => c.root),
+      rules: [...(ignore?.paths ?? []), ...(ignore?.vcs ? ['.git/'] : [])],
+      conflicts: [...conflicts.map(c => c.root), ...(excludedConflicts ? ['*'] : [])], // Mutagen names ten at most
     })
   }
   return mirrors

@@ -131,13 +131,13 @@ export function buildRecallToolSpecs(handlers) {
     },
     {
       name: 'yunna_recommend_compute',
-      description: 'Call this before a heavy job (build, render, encoding, CUDA, review). Ranks this machine, your other machines, cloud GPUs and cloud sandboxes by expected cost in seconds and explains the choice. dispatch_plan holds the commands to run the job there yourself, the checks around it, the progress report and a backup. Never submits work.',
+      description: 'Call this before a heavy job (build, render, encoding, CUDA, review). Ranks this machine, your other machines, cloud GPUs and cloud sandboxes by a cost in seconds and explains the choice. That cost (effective_eta_s) is not a duration: it includes a penalty for occupying the machine the owner works on, and it assumes a job of job.size_s. dispatch_plan holds the commands to run the job there yourself, the checks around it, the progress report and a backup. Never submits work.',
       annotations: { readOnlyHint: true },
       inputSchema: {
         type: 'object', additionalProperties: false,
         properties: {
           workload: { type: 'string', enum: Object.keys(COMPUTE_WORKLOADS) },
-          project_id: { type:'string', minLength:1, maxLength:160, description:'Project the job belongs to. Needed for its folder on another machine and for cloud sandboxes.' },
+          project_id: { type:'string', minLength:1, maxLength:160, description:'Name of the project folder. In a worktree give the name of its own folder, such as demo-wt-fix, so that the plan takes your code and not the main checkout. Needed for other machines and cloud sandboxes.' },
           min_ram_gb: { type: 'number', minimum: 0 },
           min_vram_gb: { type: 'number', minimum: 0 },
           min_disk_gb: { type: 'number', minimum: 0 },

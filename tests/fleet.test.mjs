@@ -13,6 +13,7 @@ import { createFleet, fleetForBoard, fleetTopology } from '../server/fleet.mjs'
 import { projectDevice, readFleetActivity, recommendCompute, cleanupPrompt } from '../server/projections/fleet.mjs'
 import { callRecallTool, RECALL_TOOLS } from '../server/recall-mcp.mjs'
 import { startYunnaStack } from '../server/index.mjs'
+import { session } from './fleet-fixtures.mjs'
 
 const NOW = Date.UTC(2026, 5, 15, 12)
 const ISO = new Date(NOW).toISOString()
@@ -250,9 +251,9 @@ test('configured host alias joins live sessions and progress without crossing ma
   const book = device(false, { local: false })
   const mini = device(false, { id: 'mini', role: 'mac_mini' })
   const relay = recommendCompute(snapshot([offline, mini, book]), task)
-  assert.equal(relay.target_id, 'colab')
-  assert.equal(relay.fallback_id, 'book')
-  assert.equal(relay.candidates[0].balance_ccu, 120)
+  assert.equal(relay.target_id, 'mini')
+  assert.equal(relay.fallback_id, 'colab')
+  assert.equal(relay.candidates[1].balance_ccu, 120)
 })
 
 test('unknown ETA stays null, owner activity always yields, missing GPU and low balance are never treated as idle', () => {
@@ -410,6 +411,33 @@ test('a later sample only reads the load: folder sizes, clouds and projects wait
   assert.equal(await after(1, { refresh: true }), 'clouds load sizes')
   assert.equal(await after(599), 'load')
   assert.equal(await after(31), 'clouds load sizes')
+})
+
+test('chips, cores and mirrored folders reach the advice, and a login name stays on this machine', async t => {
+  const yunnaHome = await tempHome(t)
+  await writeFile(path.join(yunnaHome, 'fleet.json'), JSON.stringify({ hosts: [
+    { id: 'book', local: true, role: 'macbook' }, { id: 'mini', os: 'macos', ssh: 'mini', role: 'mac_mini' }, { id: 'render', os: 'windows', ssh: 'worker@render' },
+  ] }))
+  const mac = (cores, free) => sampleMac.replace('::disks', `::chip\nApple M5 Pro\n${cores}\n::disks`).replace('87%', free + '%')
+  const probeFleet = createFleet({
+    yunnaHome, homeDir: yunnaHome, platform: 'darwin', hostId: 'book', now: () => NOW, probeTailscale: async () => ({ peers: [] }),
+    run: async (bin, args) => {
+      if (bin === 'mutagen') {
+        return JSON.stringify([session({ alpha: { protocol: 'local', path: yunnaHome + '/Projects', connected: true }, conflicts: [{ root: 'Orbit/assets' }] })])
+      }
+      const encoded = args.at(-1).split(' ').at(-1)
+      if (args.includes('worker@render')) return JSON.stringify(Buffer.from(encoded, 'base64').toString('utf16le').includes('Win32_OperatingSystem') ? { ...winData, cores: 16 } : { home: 'C:/w', items: [] })
+      if (!args.some(arg => arg.includes('memory_pressure'))) return 'home\t/srv\n'
+      return bin === 'ssh' ? mac('15\n16', 85) : mac('18\n20', 42)
+    },
+  })
+  const { devices } = await probeFleet()
+  assert.deepEqual(devices.map(d => [d.id, d.chip, d.cpu_cores, d.gpu_cores, d.ssh, d.mirrors.length]),
+    [['book', 'Apple M5 Pro', 18, 20, null, 0], ['mini', 'Apple M5 Pro', 15, 16, 'mini', 1], ['render', null, 16, null, null, 0]])
+  const { structuredContent: advice } = await callRecallTool('yunna_recommend_compute', { workload: 'cpu_build', project_id: 'Orbit' }, { probeFleet })
+  assert.deepEqual([advice.target_id, advice.candidates[0].sync], ['mini', 'conflict'])
+  assert.deepEqual(advice.dispatch_plan.host.differs_from_local, ['assets'])
+  assert.ok(!JSON.stringify([devices, advice]).includes('worker@'))
 })
 
 test('a concurrent postflight always runs a fresh check and cannot reuse a pending preflight', async t => {
