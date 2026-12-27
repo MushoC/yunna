@@ -409,12 +409,34 @@ function zipEntryPattern(name) {
   return escaped.startsWith('-') ? `[-]${escaped.slice(1)}` : escaped
 }
 
-function runZipTool(cmd, args, maxBuffer, zipPath) {
+// bsdtar 在匹配目标文件之前就跳过无法解码的文件名，列目录和每次提取都会带着同一组警告退出。
+// 只认这一类诊断，混有截断、CRC 错误、未找到目标等信息时不能采信 stdout。
+function countSkippedTarNames(stderr) {
+  let skipped = 0
+  for (const line of String(stderr).trim().split(/\r?\n/)) {
+    const message = line.trim().replace(/^(?:bsd)?tar(?:\.exe)?: /i, '').replace(/\.$/, '')
+    if (message === 'Archive entry has empty or unreadable filename ... skipping') skipped += 1
+    else if (message !== 'Error exit delayed from previous errors'
+      && message !== 'Pathname cannot be converted from UTF-8 to current locale') return 0
+  }
+  return skipped
+}
+
+function runZipTool(cmd, args, maxBuffer, zipPath, listWarnings = null) {
   try {
     return execFileSync(cmd, args, { maxBuffer, stdio: ['ignore', 'pipe', 'pipe'] })
   } catch (error) {
     if (error.code === 'ENOENT') return null
     if (error.code === 'ENOBUFS') fail('DESK_ARCHIVE_TOO_LARGE', `压缩包解开后超过上限，已停止：${zipPath}`, { path: zipPath })
+    if (cmd === 'tar' && error.status === 1 && Buffer.isBuffer(error.stdout)) {
+      const skipped = countSkippedTarNames(error.stderr)
+      if (skipped > 0) {
+        if (listWarnings) {
+          for (let i = 0; i < skipped; i++) listWarnings.push('文件名为空或无法解码，从压缩包里取不出来，已跳过')
+        }
+        return error.stdout
+      }
+    }
     fail('DESK_ARCHIVE_UNZIP_FAILED', `${cmd} 读不了这个压缩包：${zipPath}（${String(error.stderr ?? error.message).trim().split('\n')[0]}）`, { path: zipPath })
   }
 }
@@ -422,10 +444,10 @@ function runZipTool(cmd, args, maxBuffer, zipPath) {
 // macOS 系统自带 bsdtar（libarchive）能完整保留 ZIP 里的 UTF-8 中文文件名，而系统 unzip -Z1 会把中文名转成乱码；
 // 优先用 tar -tf / tar -xOf --；tar 不存在或读不了 ZIP（如 Linux GNU tar）时回退 unzip，但保留超限错误。
 // 数组传参、不过 shell、仅进内存不落盘。
-function listZipEntries(zipPath) {
+function listZipEntries(zipPath, warnings) {
   let tarErr = null
   try {
-    const tarOut = runZipTool('tar', ['-tf', zipPath], ZIP_LIST_MAX_BYTES, zipPath)
+    const tarOut = runZipTool('tar', ['-tf', zipPath], ZIP_LIST_MAX_BYTES, zipPath, warnings)
     if (tarOut !== null) return { via: 'tar', lines: tarOut.toString('utf8').split('\n') }
   } catch (error) {
     if (error.code !== 'DESK_ARCHIVE_UNZIP_FAILED') throw error
@@ -455,7 +477,7 @@ function listSources(inputPath, budget, { format = 'auto', warnings = [] } = {})
     return walkDir(resolved, matchOpts, warnings).map(({ name, file }) => ({ name, mtimeMs: Math.trunc(fs.statSync(file).mtimeMs), read: () => readLimited(file, budget) }))
   }
   if (/\.zip$/i.test(resolved)) {
-    const { via, lines } = listZipEntries(resolved)
+    const { via, lines } = listZipEntries(resolved, warnings)
     const matched = lines.map(line => line.trimEnd())
       .filter(name => name && !name.endsWith('/') && !name.split('/').some(part => part.startsWith('.') || SKIP_DIRS.has(part)))
       .filter(name => isMarkdownName(name) || isArchiveJsonName(name, matchOpts))

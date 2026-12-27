@@ -2,13 +2,15 @@
 // Every fixture is synthetic and lives under os.tmpdir() (removed in finally); imports always target an explicit temp DB with env {}.
 
 import assert from 'node:assert/strict'
+import childProcess from 'node:child_process'
 import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import zlib from 'node:zlib'
 import { performance } from 'node:perf_hooks'
-import { importChatArchive, parseGeminiTakeout, parseMarkdownArchive } from '../server/core-db/archive-import.mjs'
+import { importChatArchive, loadArchive, parseGeminiTakeout, parseMarkdownArchive } from '../server/core-db/archive-import.mjs'
 import { openHostDb } from '../server/core-db/host-db.mjs'
 
 const MAX_DATE_MS = 8.64e15
@@ -178,6 +180,39 @@ test('ZIP: an entry whose name is not UTF-8 is skipped with a warning instead of
     const texts = readAll(dbPath).map(r => JSON.parse(r.attrs_json).content)
     assert.ok(texts.includes('hello from zip'))
     assert.ok(!texts.some(text => /OUTSIDE-MARKER|EVIL-MARKER|HIDDEN-MARKER|MACOSX-MARKER/.test(text)))
+  })
+})
+
+test('ZIP: bsdtar repeats unreadable-name diagnostics on list and extract, but real errors still fail', async t => {
+  await withTmpDir(dir => {
+    const zip = path.join(dir, 'names.zip')
+    fs.writeFileSync(zip, buildZip([{ name: 'ok.md', data: '## User\nhello\n' }]))
+    const skipped = 'tar: Archive entry has empty or unreadable filename ... skipping.'
+    const notes = [skipped, 'tar: Pathname cannot be converted from UTF-8 to current locale.', skipped]
+    let listError = ''
+    const exec = t.mock.method(childProcess, 'execFileSync', (cmd, args) => {
+      if (cmd === 'unzip') throw Object.assign(new Error('no unzip'), { code: 'ENOENT' })
+      const listing = args[0] === '-tf'
+      const member = args.at(-1)
+      const extra = listing ? listError : member === 'partial.md' ? 'partial.md: ZIP bad CRC' : ''
+      const stdout = listing ? 'ok.md\r\nempty.md\r\npartial.md\r\n' : member === 'empty.md' ? '' : '## User\nhello\n'
+      const stderr = [...notes, extra, 'tar: Error exit delayed from previous errors.'].filter(Boolean).join('\r\n')
+      throw Object.assign(new Error('tar failed'), { status: 1, stdout: Buffer.from(stdout), stderr: Buffer.from(stderr) })
+    })
+    syncBuiltinESMExports()
+    try {
+      const { files, conversations, warnings } = loadArchive(zip)
+      assert.deepEqual(files.map(f => f.name), ['empty.md', 'ok.md'])
+      assert.equal(conversations.length, 1)
+      assert.equal(conversations[0].messages[0].text, 'hello')
+      assert.equal(warnings.filter(w => w.includes('文件名')).length, 2, 'count each skipped name only once')
+      assert.ok(warnings.some(w => w.includes('partial.md')), 'reject partial output on CRC error')
+      listError = 'tar: Truncated ZIP file data'
+      assert.throws(() => loadArchive(zip), { code: 'DESK_ARCHIVE_UNZIP_FAILED' })
+    } finally {
+      exec.mock.restore()
+      syncBuiltinESMExports()
+    }
   })
 })
 
