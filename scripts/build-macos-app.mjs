@@ -28,18 +28,11 @@ const cargoPath = [
 
 const env = { ...process.env, PATH: cargoPath }
 
-if (!fs.existsSync(path.join(ROOT, 'dist', 'index.html'))) {
-  execFileSync('npm', ['run', 'build'], { cwd: ROOT, stdio: 'inherit', env })
-}
-
-const binPath = path.join(ROOT, 'src-tauri', 'target', 'release', 'yunna-desktop')
-if (!fs.existsSync(binPath)) {
-  execFileSync('cargo', ['build', '--release'], {
-    cwd: path.join(ROOT, 'src-tauri'),
-    stdio: 'inherit',
-    env,
-  })
-}
+// Always build: both tools are incremental, and reusing an existing output packs yesterday's shell or UI.
+execFileSync('npm', ['run', 'build'], { cwd: ROOT, stdio: 'inherit', env })
+const targetDir = path.join(ROOT, 'src-tauri', 'target') // named, so a CARGO_TARGET_DIR elsewhere cannot leave an old binary here
+execFileSync('cargo', ['build', '--release', '--target-dir', targetDir], { cwd: path.join(ROOT, 'src-tauri'), stdio: 'inherit', env })
+const binPath = path.join(targetDir, 'release', 'yunna-desktop')
 
 const appDir = path.join(outDir, 'Yunna.app')
 const contentsDir = path.join(appDir, 'Contents')

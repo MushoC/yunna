@@ -1,7 +1,7 @@
 //! Yunna native desktop shell (Option A):
 //! - Top-right Menu Bar / System Tray live status summary (compute route + 24h spend/tokens)
-//! - Native main window (`Close` hides to Menu Bar; Dock click or Tray `打开主看板` restores)
-//! - Auto-attaches to existing `127.0.0.1:18900` daemon or spawns/reaps a managed child server
+//! - Native main window (`Close` destroys the WebView and leaves the Menu Bar; Dock click or Tray `打开主看板` rebuilds it)
+//! - Auto-attaches to existing `127.0.0.1:18900` daemon or spawns a managed child server that exits with this process
 //! - Strict loopback navigation boundary (`127.0.0.1` / `localhost` on configured port only)
 
 use serde_json::Value;
@@ -16,10 +16,10 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{
-    App, AppHandle, Manager, RunEvent, Url, WebviewUrl, WindowEvent,
+    App, AppHandle, LogicalPosition, LogicalSize, Manager, RunEvent, Url, WebviewUrl, WindowEvent,
     image::Image,
     menu::{MenuBuilder, MenuItem, MenuItemBuilder},
-    tray::TrayIconBuilder,
+    tray::{TrayIconBuilder, TrayIconEvent},
     webview::{NewWindowResponse, WebviewWindowBuilder},
 };
 
@@ -27,19 +27,34 @@ const MAIN: &str = "main";
 const DEFAULT_PORT: u16 = 18900;
 const TRAY_TEMPLATE_RGBA: &[u8] = include_bytes!("../icons/tray-template.rgba");
 
-struct ManagedDaemon {
+/// Opening the menu refreshes it at once; between openings only the ledger line is kept roughly current.
+const TRAY_IDLE_REFRESH: Duration = Duration::from_secs(600);
+
+type Frame = (LogicalPosition<f64>, LogicalSize<f64>);
+
+struct Shell {
+    port: u16,
     child: Mutex<Option<Child>>,
     wake: Arc<(Mutex<u64>, Condvar)>,
+    /// Frame of the last closed window. Held while a window is built, so two quick clicks build one.
+    frame: Mutex<Option<Frame>>,
 }
 
-impl ManagedDaemon {
+impl Shell {
+    /// Closing stdin asks the daemon to close SQLite and exit; kill it only if it does not within 2 s.
     fn stop(&self) {
-        if let Ok(mut slot) = self.child.lock()
-            && let Some(mut child) = slot.take()
-        {
-            let _ = child.kill();
-            let _ = child.wait();
+        let Some(mut child) = self.child.lock().ok().and_then(|mut slot| slot.take()) else {
+            return;
+        };
+        drop(child.stdin.take());
+        for _ in 0..100 {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
         }
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     fn nudge_refresh(&self) {
@@ -48,12 +63,6 @@ impl ManagedDaemon {
             *seq = seq.wrapping_add(1);
             cvar.notify_all();
         }
-    }
-}
-
-impl Drop for ManagedDaemon {
-    fn drop(&mut self) {
-        self.stop();
     }
 }
 
@@ -99,19 +108,19 @@ fn open_in_browser(url: String) {
     });
 }
 
-/// Minimal zero-dependency HTTP/1.1 GET over loopback (`127.0.0.1:<port>`).
+/// Minimal zero-dependency GET over loopback (`127.0.0.1:<port>`). HTTP/1.0, so the body is never chunked.
 fn loopback_get_json(port: u16, path: &str, read_timeout_ms: u64) -> Option<Value> {
     let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(400)).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(read_timeout_ms)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
     let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(req.as_bytes()).ok()?;
 
     let mut buf = Vec::with_capacity(8192);
-    stream.take(512 * 1024).read_to_end(&mut buf).ok()?;
+    stream.take(4 * 1024 * 1024).read_to_end(&mut buf).ok()?;
     let text = String::from_utf8_lossy(&buf);
     let (head, body) = text.split_once("\r\n\r\n")?;
     let status_ok = head
@@ -121,31 +130,7 @@ fn loopback_get_json(port: u16, path: &str, read_timeout_ms: u64) -> Option<Valu
     if !status_ok {
         return None;
     }
-    let trimmed = body.trim();
-    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-        return Some(val);
-    }
-    // Handle chunked transfer-encoding if Node emits chunk lengths
-    let decoded = decode_chunked(body)?;
-    serde_json::from_str::<Value>(&decoded).ok()
-}
-
-fn decode_chunked(raw: &str) -> Option<String> {
-    let mut rest = raw;
-    let mut out = String::new();
-    loop {
-        let (len_line, after_len) = rest.split_once("\r\n")?;
-        let size_hex = len_line.split(';').next()?.trim();
-        let size = usize::from_str_radix(size_hex, 16).ok()?;
-        if size == 0 {
-            return Some(out);
-        }
-        if after_len.len() < size + 2 {
-            return None;
-        }
-        out.push_str(&after_len[..size]);
-        rest = &after_len[size + 2..];
-    }
+    serde_json::from_str(body).ok()
 }
 
 fn is_yunna_healthy(port: u16) -> bool {
@@ -188,7 +173,7 @@ fn find_executable(names: &[&str], search_path: &str) -> Option<PathBuf> {
     None
 }
 
-fn find_bundled_or_dev_entry(app: &App) -> Option<PathBuf> {
+fn find_bundled_or_dev_entry(app: &AppHandle) -> Option<PathBuf> {
     if let Ok(res_dir) = app.path().resource_dir() {
         let bundled = res_dir.join("yunna").join("bin").join("yunna.mjs");
         if bundled.is_file() {
@@ -201,7 +186,7 @@ fn find_bundled_or_dev_entry(app: &App) -> Option<PathBuf> {
     dev.is_file().then_some(dev)
 }
 
-fn ensure_daemon(app: &App, port: u16) -> Option<Child> {
+fn ensure_daemon(app: &AppHandle, port: u16) -> Option<Child> {
     if is_yunna_healthy(port) {
         return None;
     }
@@ -229,9 +214,10 @@ fn ensure_daemon(app: &App, port: u16) -> Option<Child> {
         return None;
     };
 
-    cmd.args(["--no-open", "--port", &port_str])
+    // `Child` keeps the write end of stdin: when this process ends for any reason, the daemon sees EOF and exits.
+    cmd.args(["--no-open", "--parent-stdin", "--port", &port_str])
         .env("PATH", &path_env)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
@@ -316,30 +302,35 @@ fn spawn_tray_poller(
     usage_item: MenuItem<tauri::Wry>,
 ) {
     thread::spawn(move || {
+        let (lock, cvar) = &*wake;
         let mut seen = 0u64;
-        loop {
+        let mut fleet = None;
+        while let Ok(guard) = lock.lock()
+            && let Ok((seq, wait)) = cvar.wait_timeout_while(guard, TRAY_IDLE_REFRESH, |seq| *seq == seen)
+        {
+            seen = *seq;
+            drop(seq);
             let ok = is_yunna_healthy(port);
-            let fleet = ok.then(|| loopback_get_json(port, "/api/v1/fleet?workload=blender_3d", 3500)).flatten();
-            let board = ok.then(|| loopback_get_json(port, "/api/v1/board/summary?hours=24", 2000)).flatten();
-            let (s, c, u) = format_tray_summaries(ok, port, fleet.as_ref(), board.as_ref());
-            let _ = status_item.set_text(s);
-            let _ = compute_item.set_text(c);
-            let _ = usage_item.set_text(u);
-
-            let (lock, cvar) = &*wake;
-            if let Ok(guard) = lock.lock() {
-                let res = cvar.wait_timeout_while(guard, Duration::from_secs(25), |seq| *seq == seen);
-                if let Ok((guard_after, _)) = res {
-                    seen = *guard_after;
-                }
-            } else {
-                thread::sleep(Duration::from_secs(25));
+            let board = ok.then(|| loopback_get_json(port, "/api/v1/board/summary?window_hours=24", 2000)).flatten();
+            let paint = |fleet: Option<&Value>| {
+                let (s, c, u) = format_tray_summaries(ok, port, fleet, board.as_ref());
+                let _ = status_item.set_text(s);
+                let _ = compute_item.set_text(c);
+                let _ = usage_item.set_text(u);
+            };
+            paint(fleet.as_ref());
+            // Probing the fleet costs SSH to every machine, so it only happens when someone is looking.
+            if ok && !wait.timed_out()
+                && let Some(fresh) = loopback_get_json(port, "/api/v1/fleet?workload=blender_3d", 8000)
+            {
+                fleet = Some(fresh);
+                paint(fleet.as_ref());
             }
         }
     });
 }
 
-fn open_window(app: &App, port: u16) -> tauri::Result<()> {
+fn open_window(app: &AppHandle, port: u16, frame: Option<Frame>) -> tauri::Result<()> {
     let mut config = app
         .config()
         .app
@@ -350,6 +341,12 @@ fn open_window(app: &App, port: u16) -> tauri::Result<()> {
         .clone();
     let live_url = Url::parse(&format!("http://127.0.0.1:{port}/")).expect("valid loopback url");
     config.url = WebviewUrl::External(live_url);
+    // Reopen where it was closed, unless that display is gone.
+    if let Some((at, size)) = frame
+        && let Ok(Some(_)) = app.monitor_from_point(at.x + size.width / 2.0, at.y + 8.0)
+    {
+        (config.x, config.y, config.width, config.height) = (Some(at.x), Some(at.y), size.width, size.height);
+    }
 
     WebviewWindowBuilder::from_config(app, &config)?
         .on_navigation(move |url| {
@@ -371,12 +368,35 @@ fn open_window(app: &App, port: u16) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Focuses the window. Without one it first starts the daemon if that is gone, then builds a window. On its own
+/// thread: the daemon can take seconds, and building a WebView inside an event handler deadlocks on Windows.
 fn show_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(MAIN) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
+    let app = app.clone();
+    thread::spawn(move || {
+        let shell = app.state::<Shell>();
+        let Ok(frame) = shell.frame.lock() else { return };
+        if app.get_webview_window(MAIN).is_none() {
+            // A busy daemon misses the health probe. Starting a second one would replace, and so stop, our healthy one.
+            let ours_runs = shell.child.lock().is_ok_and(|mut slot| {
+                slot.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+            });
+            if !ours_runs
+                && let Some(child) = ensure_daemon(&app, shell.port)
+                && let Ok(mut slot) = shell.child.lock()
+            {
+                *slot = Some(child);
+            }
+            shell.nudge_refresh();
+            if let Err(err) = open_window(&app, shell.port, *frame) {
+                eprintln!("[yunna] main window: {err}");
+            }
+        }
+        if let Some(window) = app.get_webview_window(MAIN) {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    });
 }
 
 fn hang_tray(app: &App, port: u16, wake: Arc<(Mutex<u64>, Condvar)>) -> tauri::Result<()> {
@@ -410,15 +430,15 @@ fn hang_tray(app: &App, port: u16, wake: Arc<(Mutex<u64>, Condvar)>) -> tauri::R
         .show_menu_on_left_click(true)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "show" => show_main(app),
-            "refresh" => {
-                app.state::<ManagedDaemon>().nudge_refresh();
-            }
+            "refresh" => app.state::<Shell>().nudge_refresh(),
             "browser" => open_in_browser(format!("http://127.0.0.1:{port}/")),
-            "quit" => {
-                app.state::<ManagedDaemon>().stop();
-                app.exit(0);
-            }
+            "quit" => app.exit(0),
             _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { .. } = event {
+                tray.app_handle().state::<Shell>().nudge_refresh();
+            }
         })
         .build(app)?;
 
@@ -430,20 +450,19 @@ pub fn run() {
     let port = configured_port();
     tauri::Builder::default()
         .setup(move |app| {
-            let child = ensure_daemon(app, port);
             let wake = Arc::new((Mutex::new(0u64), Condvar::new()));
-            app.manage(ManagedDaemon {
-                child: Mutex::new(child),
-                wake: Arc::clone(&wake),
-            });
-            open_window(app, port)?;
+            app.manage(Shell { port, child: Mutex::new(None), wake: Arc::clone(&wake), frame: Mutex::new(None) });
             hang_tray(app, port, wake)?;
+            show_main(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+            // Closing destroys the window, so the renderer and its event stream end with it.
+            if let WindowEvent::CloseRequested { .. } = event
+                && let (Ok(scale), Ok(at), Ok(size)) = (window.scale_factor(), window.outer_position(), window.inner_size())
+                && let Ok(mut frame) = window.state::<Shell>().frame.try_lock()
+            {
+                *frame = Some((at.to_logical(scale), size.to_logical(scale)));
             }
         })
         .build(tauri::generate_context!())
@@ -453,9 +472,9 @@ pub fn run() {
             RunEvent::Reopen { .. } => {
                 show_main(app);
             }
-            RunEvent::Exit => {
-                app.state::<ManagedDaemon>().stop();
-            }
+            // `None` means the last window closed; the menu bar stays. Quitting passes a code.
+            RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+            RunEvent::Exit => app.state::<Shell>().stop(),
             _ => {}
         });
 }

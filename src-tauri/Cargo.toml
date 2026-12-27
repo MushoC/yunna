@@ -5,16 +5,13 @@ edition = "2024"
 publish = false
 description = "Yunna native desktop shell (Menu Bar live status tray + native main window)"
 
-[features]
-custom-protocol = ["tauri/custom-protocol"]
-
 [build-dependencies]
 tauri-build = "2.8"
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2.13", features = ["tray-icon"] }
+# Without custom-protocol a release build is a Tauri dev build: it embeds the 2 MB icns and decodes it at start.
+tauri = { version = "2.13", features = ["custom-protocol", "tray-icon"] }
 
 [profile.release]
 opt-level = "z"

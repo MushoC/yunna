@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { clearConfigCache, configPath, getConfigWarning, readConfig } from '../server/config.mjs'
 import { openHostDb } from '../server/core-db/host-db.mjs'
 import { startYunnaStack } from '../server/index.mjs'
@@ -250,6 +253,31 @@ test('Board and usage summaries are reused within a minute until this or another
   } finally {
     other.close()
     await stack.close()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('The daemon started by the desktop app closes its database and exits when the app goes away', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'yunna-tether-'))
+  const probe = http.createServer()
+  await new Promise(resolve => probe.listen(0, '127.0.0.1', () => resolve(null)))
+  const address = probe.address()
+  const port = typeof address === 'object' && address ? address.port : 0
+  await new Promise(resolve => probe.close(resolve))
+  const daemon = spawn(process.execPath, ['bin/yunna.mjs', '--no-open', '--parent-stdin', '--home', home, '--port', String(port)], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+  })
+  const exited = new Promise(resolve => daemon.once('exit', resolve))
+  try {
+    await new Promise(resolve => daemon.stdout.once('data', resolve))
+    const view = await fetch(`http://127.0.0.1:${port}/api/v1/stream`)
+    assert.equal(view.status, 200)
+    daemon.stdin.end()
+    assert.equal(await Promise.race([exited, sleep(10_000, 'still running', { ref: false })]), 0)
+    assert.deepEqual(fs.readdirSync(home).filter(name => /-(wal|shm)$/.test(name)), [])
+  } finally {
+    daemon.kill('SIGKILL')
     fs.rmSync(home, { recursive: true, force: true })
   }
 })

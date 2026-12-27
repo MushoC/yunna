@@ -14,6 +14,7 @@ function parseArgs(argv) {
     headless: false,
     hub: false,
     noOpen: false,
+    parentStdin: false,
     hostId: process.env.YUNNA_HOST_ID || null,
     yunnaHome: resolveYunnaHome(),
     explicitHome: false,
@@ -26,6 +27,7 @@ function parseArgs(argv) {
     else if (arg === '--headless') { opts.headless = true; opts.noOpen = true }
     else if (arg === '--hub') opts.hub = true
     else if (arg === '--no-open') opts.noOpen = true
+    else if (arg === '--parent-stdin') opts.parentStdin = true
     else if (arg === '--port' || arg === '-p') { opts.port = Number(argv[++i]) || 18900; opts.explicitPort = true }
     else if (arg.startsWith('--port=')) { opts.port = Number(arg.slice(7)) || 18900; opts.explicitPort = true }
     else if (arg === '--bind') opts.bindHost = argv[++i]
@@ -56,6 +58,7 @@ Options:
   --hub               Start as Tailscale Hub node (generates sync token if absent)
   --headless          Run without opening a browser window
   --no-open           Do not auto-open browser on startup
+  --parent-stdin      Exit when stdin closes (the desktop app holds the other end)
   --host-id <name>    Override stable device identity (or YUNNA_HOST_ID)
   --home <dir>        Override data directory (default: ~/.yunna, or YUNNA_HOME)
   --import <path>     Import an offline chat archive (5 formats supported) and exit
@@ -143,6 +146,8 @@ async function main() {
   }
   process.on('SIGINT', shutdown)
   process.on('SIGTERM', shutdown)
+  // The desktop app never writes here. EOF means it quit or crashed, so the daemon must not outlive it.
+  if (opts.parentStdin) process.stdin.on('close', shutdown).resume()
 }
 
 main().catch(err => {
