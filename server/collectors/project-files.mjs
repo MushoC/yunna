@@ -81,9 +81,9 @@ async function fileText(file, signal) {
   return readFile(file, { encoding: 'utf8', signal })
 }
 
-const temporary = new Set(['node_modules','.git','.cache','.venv','.next','__pycache__'])
+const temporary = new Set(['node_modules','.git','.cache','.venv','.next','__pycache__','.claude','.codex','.private'])
 const bytesLimit = 100 * 1024 ** 2
-async function* regularFiles(root, safe, signal, budget = { left: 25000, skipped: 0 }, prefix = '') {
+async function* regularFiles(root, safe, signal, budget = { left: 50000, skipped: 0 }, prefix = '') {
   const directory = await opendir(path.join(root, prefix))
   for await (const item of directory) {
     signal.throwIfAborted()
@@ -152,7 +152,7 @@ async function projectRoots(homeDir, repos) {
   return [...roots].sort()
 }
 
-export async function projectFiles({ homeDir, setup, repos = [], signal, manifestLimit = 5000 }) {
+export async function projectFiles({ homeDir, setup, repos = [], signal, manifestLimit = 15000 }) {
   let error = null
   const { selected, local } = setup
   const sandbox = selected.has('claude_cloud') || selected.has('codex_cloud')
@@ -205,7 +205,7 @@ export async function projectFiles({ homeDir, setup, repos = [], signal, manifes
       }
       seen.add(id.toLowerCase())
       if (!policy || !policy.allows(id) || !policy.safe(display) || relative.startsWith('../')) continue
-      const files = [], budget = { left: 25000, skipped: 0 }
+      const files = [], budget = { left: 50000, skipped: 0 }
       for await (const item of regularFiles(root, file => policy.safe(display + '/' + file), signal, budget)) {
         if (item.links === 1) files.push({ path:item.path, bytes:item.bytes, modified_ms:item.modified_ms })
         else budget.skipped++

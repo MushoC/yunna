@@ -4,7 +4,7 @@ import { redactEgressText } from './egress-redact.mjs'
 
 const restricted = /passport|visa|h1b|i797|i94|ssn|tax|w2|1040|bank|resume|financ|invoice|payroll|salary|证件|护照|身份证|签证|税|合同|工资|薪|财务|银行|发票|简历/
 const privateFile = /(?:^|\/)(?:\.env[^/]*|\.dev\.vars[^/]*|\.(?:npmrc|netrc|pgpass)|id_(?:rsa|dsa|ecdsa|ed25519)|auth\.json|[^/]*\.(?:env|pem|key|p12|pfx|p8|jks|db|sqlite[^/]*|jsonl))(?:-(?:wal|shm|journal)|\.(?:bak|old|orig|gz|zst|\d+)|~)*(?:\/|$)/
-const checkout = /(?:^|\/)(?:\.git|\.worktrees|(?:\.codex|\.claude)\/worktrees|[^/]*-wt(?:-[^/]*)?)(?:\/|$)/
+const checkout = /(?:^|\/)(?:\.git|\.private|\.claude|\.codex|\.worktrees|[^/]*-wt(?:-[^/]*)?)(?:\/|$)/
 const norm = s => s.normalize('NFKC').toLowerCase().replaceAll('\\', '/')
 const compact = s => norm(s).replace(/[\s_.-]/g, '')
 

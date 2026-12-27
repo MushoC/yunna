@@ -114,7 +114,7 @@ export async function setupCollectors(registry, homeDir, flags) {
 }
 
 export async function providerSetup({ yunnaHome, homeDir, config = null, env = process.env }) {
-  const names = ['claude', 'codex', 'agy', 'colab', 'gflow', 'rclone', 'gws', 'gdrive', 'tripo', 'wrangler', 'aws', 'gh', 'glab']
+  const names = ['claude', 'codex', 'agy', 'colab', 'gflow', 'rclone', 'gws', 'gdrive', 'tripo', 'cf', 'wrangler', 'aws', 'gh', 'glab']
   const [settings, local, claude, plugins, paths, dirs] = await Promise.all([
     config ?? localJson(path.join(yunnaHome, 'config.json')),
     localJson(path.join(yunnaHome, 'providers.json')),
@@ -122,15 +122,16 @@ export async function providerSetup({ yunnaHome, homeDir, config = null, env = p
     extensionKeys(path.join(homeDir, '.claude', 'settings.json')),
     Promise.all(names.map(name => installed(name, env, homeDir))),
     Promise.all(['.claude/worktrees','.codex/worktrees','.codex/generated_images',
-      '.gemini/config/plugins/google-colab','.gemini/config/plugins/antigravity-flow'].map(d => present(path.join(homeDir, d)))),
+      '.gemini/config/plugins/google-colab','.gemini/config/plugins/antigravity-flow',
+      '.gemini/config/plugins/cloudflare','.gemini/config/plugins/gdrive'].map(d => present(path.join(homeDir, d)))),
   ])
   const cli = Object.fromEntries(names.map((name, i) => [name, paths[i]]))
   const found = {
     claude_cloud: cli.claude, codex_cloud: cli.codex,
     claude_worktrees: dirs[0], codex_worktrees: dirs[1], codex_images: dirs[2],
     colab: cli.colab || dirs[3], flow: cli.gflow || dirs[4], tripo: cli.tripo,
-    cloudflare: cli.wrangler, aws: cli.aws, github: cli.gh, gitlab: cli.glab,
-    drive: cli.rclone || cli.gws || cli.gdrive,
+    cloudflare: cli.cf || cli.wrangler || dirs[5], aws: cli.aws, github: cli.gh, gitlab: cli.glab,
+    drive: cli.rclone || cli.gws || cli.gdrive || dirs[6],
   }
   const definitions = new Map(builtins.map(([id, label, layer, host]) => [id, {
     id, label, layer, host, independent: !host || id === 'cloudflare', detected: Boolean(found[id]),

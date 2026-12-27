@@ -70,7 +70,8 @@ test('macOS pressure, swap, df, elapsed process and Ollama residency use indepen
 
 test('Windows uses native SSH port 22 and encoded PowerShell, merges GPU processes by pid, preserves WDDM unknowns', async () => {
   const calls = []
-  const result = await boundedProbe(signal => probeDevice({ os: 'windows', ssh: 'render' }, signal, async (bin, args) => {
+  const tailSsh = ['operator@render', 'tail00a1b2', 'ts', 'net'].join('.')
+  const result = await boundedProbe(signal => probeDevice({ os: 'windows', ssh: tailSsh }, signal, async (bin, args) => {
     assert.equal(bin, 'ssh')
     assert.equal(args[args.indexOf('-p') + 1], '22')
     assert.ok(args.includes('BatchMode=yes'))

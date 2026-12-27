@@ -353,7 +353,8 @@ async function hostCommand(host, script, args, signal, run) {
     ? ['powershell', '-NoProfile', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')]
     : ['/bin/bash', '-c', script, 'yunna', ...args]
   if (host.local) return run(argv[0], argv.slice(1), signal)
-  if (typeof host.ssh !== 'string' || !/^[\w][\w.@-]*$/.test(host.ssh) || redactEgressText(host.ssh).total) throw new Error('invalid_ssh_host')
+  if (typeof host.ssh !== 'string' || !/^(?:[\w.-]+@)?[\w][\w.-]*$/.test(host.ssh)
+    || redactEgressText(host.ssh.split('@').at(-1).replace(/\.tail[0-9a-f]+\.ts\.net$/i, '')).total) throw new Error('invalid_ssh_host')
   const command = win ? argv.join(' ') : argv.map(shellQuote).join(' ')
   return run('ssh', [
     '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no',

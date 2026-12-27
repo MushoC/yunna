@@ -40,11 +40,13 @@ test('setup uses local key names and PATH only, ignores credential values, and r
   await json(home, '.claude/settings.json',{enabledPlugins:{'nano-banana@preview':true},env:{TOKEN:secret}})
   await json(home, 'providers.json', { nodes:[{id:'reviews',layer:'cloud',label:'Preview',command:['not-run',secret]}] })
   const bin = path.join(home,'bin',process.platform==='win32'?'codex.cmd':'codex')
+  const cfBin = path.join(home,'bin',process.platform==='win32'?'cf.cmd':'cf')
   await writeFile(bin,'#!/bin/sh\nexit 14\n',{mode:0o755})
+  await writeFile(cfBin,'#!/bin/sh\nexit 0\n',{mode:0o755})
   const { catalog, selected } = await providerSetup(settings(home))
   assert.equal(selected.size,0)
   assert.deepEqual(catalog.filter(d=>d.detected).map(d=>d.id).sort(),
-    ['codex_cloud','codex_images','codex_worktrees','extension_blender','nano_banana','pixellab','reviews'])
+    ['cloudflare','codex_cloud','codex_images','codex_worktrees','extension_blender','nano_banana','pixellab','reviews'])
   assert.ok(!catalog.some(d=>d.id.includes('not_an_extension')))
   clean(catalog)
   let called = 0
@@ -121,7 +123,7 @@ test('archive policy resolves the main family, drops sensitive paths, nested rep
     '财务/预算.xlsx','护照扫描.jpg','身份证正面.png','银行流水.pdf','invoice-001.pdf','payroll.xlsx',
     'state.db-wal','log.jsonl.gz','auth.json.bak','id_rsa','.dev.vars','.npmrc',
     '.env.local','tokeN.txt','service-credential','secret-file','auth.JSON','identity.pem','sign.key','id.p12','temp.db','s.SQLITE-wal','log.jsonl',
-    '.git/worktrees/slot/file','old-wt-topic/file','.codex/worktrees/a/b','.claude/worktrees/w/a','.worktrees/n/f','client/scene.glb']
+    '.git/worktrees/slot/file','old-wt-topic/file','.codex/worktrees/a/b','.claude/worktrees/w/a','.claude/settings.local.json','.private/notes.md','.worktrees/n/f','client/scene.glb']
   for(const name of rejected) {
     assert.equal(safeArchivePath(name,['client']),false,name)
     await put(home,'Projects/Orbit/'+name)
