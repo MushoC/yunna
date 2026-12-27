@@ -53,13 +53,6 @@ export function kimiPriceModel(model, prices = {}) {
   return rest.startsWith('kimi') ? rest : `kimi-${rest}`
 }
 
-export function normalizeBillingSource(raw) {
-  if (typeof raw !== 'string' || !raw.trim()) return null
-  const v = raw.trim().toLowerCase()
-  if (v === 'api-key' || v === 'api_key') return 'api_key'
-  return v
-}
-
 export function toCostUsage(usage) {
   if (!isPlainObject(usage)) return null
   const pick = (...keys) => {

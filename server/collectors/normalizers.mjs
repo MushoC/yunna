@@ -4,30 +4,19 @@
 import { deterministicSpanId, deterministicTraceId } from '../lib/trace-ids.mjs'
 import { ulidDeterministic } from '../lib/ulid.mjs'
 import {
-  buildLineSkippedEvent,
   buildTraceLink,
   clipSummary,
-  INFERRED_DURATION_MAX_MS,
   inferProviderFromModel,
-  ingestNormalized,
-  isKnownApiSession,
   MAX_TIMESTAMP_MS,
-  NATIVE_TITLE_MAX_CHARS,
-  nativeTitleOf,
   nullableFiniteInt,
   nullableFiniteNum,
   parseJsonLine,
   parseTimestampMs,
-  preloadNativeTitles,
   projectIdOf,
-  readCodexThreadNames,
   takeInferredDurationMs,
   withPricedCost,
   withTitle,
 } from './normalizers-common.mjs'
-import { normalizeClaudeLine } from './claude-normalizer.mjs'
-import { createCodexCollectorState, ensureCodexCollectorState, normalizeCodexLine } from './codex-normalizer.mjs'
-import { normalizeOtlpTracesPayload } from './otlp-normalizer.mjs'
 
 const KIMI_SUBSCRIPTION_PREFIX = 'kimi-code/'
 const KIMI_SESSION_RE = /^session_[0-9a-f-]{36}$/
@@ -117,12 +106,6 @@ export function normalizeKimiLine(lineOrObj, ctx = {}) {
   }
   return { events: [withPricedCost(event, ctx)], links: [] }
 }
-
-// ---------------------------------------------------------------- 2c. 采集缺口
-
-/**
- * 采集器跳过一行超长记录时记的账本事件：哪个文件、第几行、多少字节。meta 是 tailer 给 onOversizedLine 的那份。
- * 不挂会话号：挂了会把 sessions_view 里原会话的来源和预览改写成这一条；要对回会话，用 attrs.source_path。
 
 /** 归一化一条 Gemini / Antigravity（agy）步记录或 JSONL 帧 → { events, links }。 */
 export function normalizeAgyRecord(recordOrLine, ctx = {}) {
@@ -223,24 +206,4 @@ export function normalizeAgyRecord(recordOrLine, ctx = {}) {
     raw_ref_json: rawRef ? JSON.stringify(rawRef) : null,
   }
   return { events: [withPricedCost(event, ctx)], links }
-}
-
-// ---------------------------------------------------------------- 4. Desk 原生总线事件
-
-export {
-  deterministicTraceId,
-  deterministicSpanId,
-  INFERRED_DURATION_MAX_MS,
-  NATIVE_TITLE_MAX_CHARS,
-  buildTraceLink,
-  nativeTitleOf,
-  readCodexThreadNames,
-  preloadNativeTitles,
-  buildLineSkippedEvent,
-  ingestNormalized,
-  normalizeClaudeLine,
-  createCodexCollectorState,
-  ensureCodexCollectorState,
-  normalizeCodexLine,
-  normalizeOtlpTracesPayload,
 }

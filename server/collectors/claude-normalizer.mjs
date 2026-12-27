@@ -5,11 +5,9 @@ import { deterministicSpanId, deterministicTraceId } from '../lib/trace-ids.mjs'
 import { ulidDeterministic } from '../lib/ulid.mjs'
 import {
   buildTraceLink,
-  clipSummary,
   extractTextFromContent,
   inferProviderFromModel,
   hostWindows,
-  isKnownApiSession,
   nativeTitleOf,
   nullableFiniteInt,
   nullableFiniteNum,
@@ -179,8 +177,7 @@ export function normalizeClaudeLine(lineOrObj, ctx = {}) {
     const isDuplicateCall = Boolean(callFp && turnState && turnState.callKeys.includes(callFp))
     const hasUsage = usage !== null && !isDuplicateCall
     if (hasUsage && callFp && turnState) rememberClaudeCallKey(turnState, callFp)
-    // 本机记录不区分订阅和 API Key：已知走 API Key 的会话（ctx.apiSessionIds / forceApiKey）标 api_key，不误判为订阅
-    const isClaudeSub = typeof model === 'string' && model.startsWith('claude-') && !isKnownApiSession(ctx, nativeSession, sessionId)
+    const isClaudeSub = typeof model === 'string' && model.startsWith('claude-')
     const provider = inferProviderFromModel(model, 'anthropic')
     const nativeDurationMs = nullableFiniteInt(obj.durationMs)
     const title = claudeTitleOf(turnState)

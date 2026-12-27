@@ -3,7 +3,7 @@
 // Pure resolver canonicalProject(raw, options):
 //   - Strips device prefixes (@<device>/)
 //   - Collapses sibling <X>-wt worktrees and in-repo worktrees (.claude/worktrees/, .worktrees/)
-//   - Resolves ~/.codex/worktrees/<slot>/<Repo> via gitWorktreeRoot or knownProjects
+//   - Resolves ~/.codex/worktrees/<slot>/<Repo> via knownProjects
 //   - Matches Claude encoded project keys (-Users-...) via bounded longest-prefix against knownProjects
 //   - Returns null for temp paths, home root, and reserved keys (never fabricates a project name)
 
@@ -142,16 +142,9 @@ function resolveWtSiblingProject(homePrefix, projectsDirName, segment, knownProj
   return null
 }
 
-function resolveRealPath(rawPath, { projectsDirName, knownProjects, aliases, gitWorktreeRoot }, depth = 0) {
+function resolveRealPath(rawPath, { projectsDirName, knownProjects }) {
   const norm = rawPath.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/$/, '') || '/'
   if (TEMP_PATH_RE.test(norm) || HOME_ROOT_RE.test(norm) || norm === '/') return null
-
-  if (depth === 0 && typeof gitWorktreeRoot === 'function') {
-    const mainRoot = gitWorktreeRoot(norm)
-    if (mainRoot && mainRoot !== norm) {
-      return canonicalProject(mainRoot, { projectsDirName, knownProjects, aliases, gitWorktreeRoot: null })
-    }
-  }
 
   const codexWt = CODEX_WORKTREE_RE.exec(norm)
   if (codexWt) return canonicalizeProjectName(codexWt[1], knownProjects)
@@ -168,55 +161,22 @@ function resolveRealPath(rawPath, { projectsDirName, knownProjects, aliases, git
   return null
 }
 
-export function canonicalProject(raw, { projectsDirName = 'Projects', knownProjects = [], aliases = {}, gitWorktreeRoot = null } = {}) {
+export function canonicalProject(raw, { projectsDirName = 'Projects', knownProjects = [] } = {}) {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim()
   if (!trimmed) return null
 
-  if (Object.prototype.hasOwnProperty.call(aliases, trimmed)) {
-    const mapped = aliases[trimmed]
-    return mapped == null ? null : canonicalizeProjectName(mapped, knownProjects)
-  }
   const stripped = trimmed.replace(DEVICE_PREFIX_RE, '').trim()
   if (!stripped) return null
-  if (Object.prototype.hasOwnProperty.call(aliases, stripped)) {
-    const mapped = aliases[stripped]
-    return mapped == null ? null : canonicalizeProjectName(mapped, knownProjects)
-  }
 
   if (isReservedProjectKey(stripped)) return null
   if (stripped.startsWith('/') || stripped.startsWith('~/') || stripped === '~') {
-    return resolveRealPath(stripped, { projectsDirName, knownProjects, aliases, gitWorktreeRoot })
+    return resolveRealPath(stripped, { projectsDirName, knownProjects })
   }
   if (stripped.startsWith('-')) {
     return resolveEncodedKey(stripped, { projectsDirName, knownProjects })
   }
   return canonicalizeProjectName(stripped, knownProjects)
-}
-
-const KNOWN_PROJECTS_CACHE_TTL_MS = 30_000
-const knownProjectsCache = new Map()
-
-export function clearKnownProjectsCache() {
-  knownProjectsCache.clear()
-}
-
-export function discoverKnownProjects(projectsRoot, { ttlMs = KNOWN_PROJECTS_CACHE_TTL_MS, now = Date.now } = {}) {
-  if (!projectsRoot) return []
-  const key = path.resolve(projectsRoot)
-  const ts = now()
-  const cached = ttlMs > 0 ? knownProjectsCache.get(key) : null
-  if (cached && ts - cached.at < ttlMs) return cached.names
-  try {
-    const names = fs.readdirSync(projectsRoot, { withFileTypes: true })
-      .filter(e => e.isDirectory() && !e.name.startsWith('.'))
-      .map(e => e.name)
-      .sort()
-    if (ttlMs > 0) knownProjectsCache.set(key, { at: ts, names })
-    return names
-  } catch {
-    return []
-  }
 }
 
 /**
@@ -306,10 +266,7 @@ export function createProjectResolver({ homeDir = os.homedir(), ttlMs = 60_000 }
 
     for (const candidate of [rawProjectId, gitRoot, cleanCwd]) {
       if (!candidate || typeof candidate !== 'string') continue
-      const hit = canonicalProject(candidate, {
-        knownProjects,
-        gitWorktreeRoot: gitRoot ?? undefined,
-      })
+      const hit = canonicalProject(candidate, { knownProjects })
       if (hit) return collapseWorktreeAlias(hit, knownProjects)
     }
 

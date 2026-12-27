@@ -2,7 +2,6 @@
 //
 // Exports:
 //   - writeFileAtomic(target, data, { mkdir }) / writeJsonAtomic(target, value, { mkdir })
-//   - writeFileAtomicSync(file, data, { mode, tmpDir, fsApi }): supports injectable fsApi & directory fsync
 //   - writeFileAtomicAsync(file, data, { mode }): non-blocking writer for HTTP handler paths
 
 import crypto from 'node:crypto'
@@ -51,34 +50,6 @@ export function writeJsonAtomic(target, value, options) {
   writeFileAtomic(target, `${JSON.stringify(value, null, 2)}\n`, options)
 }
 
-export function writeFileAtomicSync(file, data, { mode = 0o600, tmpDir = null, fsApi = fs } = {}) {
-  const dir = path.dirname(file)
-  const tdir = tmpDir ?? dir
-  fsApi.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  fsApi.mkdirSync(tdir, { recursive: true, mode: 0o700 })
-  const tmp = path.join(tdir, `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`)
-  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8')
-  const fd = fsApi.openSync(tmp, 'wx', mode)
-  try {
-    fsApi.writeSync(fd, buf, 0, buf.length, 0)
-    fsApi.fsyncSync(fd)
-  } finally {
-    fsApi.closeSync(fd)
-  }
-  try {
-    fsApi.renameSync(tmp, file)
-  } catch (error) {
-    try {
-      fsApi.rmSync(tmp, { force: true })
-    } catch (rmErr) {
-      if (rmErr?.code !== 'ENOENT') console.warn(`[yunna-fs] failed to clean temp file ${tmp}: ${rmErr?.message || rmErr}`)
-    }
-    throw error
-  }
-  fsyncDir(dir, fsApi)
-  if (tdir !== dir) fsyncDir(tdir, fsApi)
-}
-
 export async function writeFileAtomicAsync(file, data, { mode = 0o600 } = {}) {
   await fsp.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
   const tmp = tempPathFor(file)
@@ -102,18 +73,5 @@ export async function writeFileAtomicAsync(file, data, { mode = 0o600 } = {}) {
       if (rmErr?.code !== 'ENOENT') console.warn(`[yunna-fs] failed to clean temp file ${tmp}: ${rmErr?.message || rmErr}`)
     })
     throw error
-  }
-}
-
-const FSYNC_DIR_IGNORABLE = new Set(['EINVAL', 'EPERM', 'EACCES', 'EBADF', 'ENOTSUP', 'EROFS'])
-
-export function fsyncDir(dir, fsApi = fs) {
-  try {
-    const dfd = fsApi.openSync(dir, 'r')
-    try { fsApi.fsyncSync(dfd) } finally { fsApi.closeSync(dfd) }
-  } catch (err) {
-    if (!FSYNC_DIR_IGNORABLE.has(err?.code)) {
-      console.warn(`[yunna-fs] fsyncDir skipped for ${dir}: ${err?.message || err}`)
-    }
   }
 }

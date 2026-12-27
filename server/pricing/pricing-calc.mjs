@@ -1,5 +1,4 @@
 // Shared USD / 1M-token pricing helpers for local ledger cost estimation.
-import fs from 'node:fs'
 
 export const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 export const PRICE_LABELS = { input: '输入', output: '输出', cache_read: '缓存读取', cache_create: '缓存写入' }
@@ -55,58 +54,4 @@ export function estFor(model, usage, pricing, billing = null) {
 // 运行中 USD 预算复核用：给定 model + 实时 usage + pricing，返回估算美元数或 null（未配价/未知型号）。
 export function estimateUsd(model, usage, pricing) {
   return estFor(model, usage, pricing).est
-}
-
-// ---------------------------------------------------------------- Fallback estimation helpers
-// Conservative fallback estimator when a model lacks explicit unit prices.
-// 参照型号：同家（型号名第一段相同，如 gpt、claude、gemini、glm）里已定价、输出价最高的；同家一个都没价时取全表输出价最高的。
-// 取最高价是为了只会高估：总闸宁可早停，不能漏算。结果带 estimated_from，界面和账上写「估价」，并给补价入口。
-// 价目表里一个有价的型号都没有时返回 null（照旧记未定价）。
-
-const modelFamily = model => model.toLowerCase().split(/[-/._:]/)[0]
-
-function referenceModels(model, pricing) {
-  const prices = isPlainObject(pricing?.prices) ? pricing.prices : {}
-  const priced = Object.entries(prices)
-    .filter(([id, entry]) => id !== model && isUnitPrice(entry?.price_per_mtoken?.output) && isUnitPrice(entry.price_per_mtoken.input))
-    .sort(([, a], [, b]) => b.price_per_mtoken.output - a.price_per_mtoken.output || b.price_per_mtoken.input - a.price_per_mtoken.input)
-    .map(([id]) => id)
-  const family = modelFamily(model)
-  return [...priced.filter(id => modelFamily(id) === family), ...priced.filter(id => modelFamily(id) !== family)]
-}
-
-/** 有单价按单价估，返回 { usd, estimated_from: null }；没有按参照型号估，返回 { usd, estimated_from: 参照型号 }；都估不了返回 null。 */
-export function priceOrEstimateUsd(model, usage, pricing) {
-  if (!model || !usage) return null
-  const exact = estFor(model, usage, pricing).est
-  if (exact !== null) return { usd: exact, estimated_from: null }
-  for (const ref of referenceModels(model, pricing)) {
-    const usd = estFor(ref, usage, pricing).est
-    if (usd !== null) return { usd, estimated_from: ref }
-  }
-  return null
-}
-
-// 同口径，连原因一起给（统一账逐行要写「为什么没估价」）
-export function estimateUsdDetail(model, usage, pricing, billing = null) {
-  if (!usage) return { est: null, reason: '未返回用量' }
-  if (!model) return { est: null, reason: '没记型号' }
-  return estFor(model, usage, pricing, billing)
-}
-
-// Reloads pricing when file stat changes; fails fast if the file is corrupt or has no valid unit prices.
-export function createPricingReader(file) {
-  let cached
-  return () => {
-    if (!file) throw new Error('Missing pricing file path')
-    const { ino, size, mtimeNs } = fs.statSync(file, { bigint: true })
-    const version = `${ino}:${size}:${mtimeNs}`
-    if (cached?.version === version) return cached
-    const pricing = JSON.parse(fs.readFileSync(file, 'utf8'))
-    if (!Object.keys(pricing?.prices ?? {}).some(id => pricingCoverage(id, { pricing }).priced)) {
-      throw new Error('价目表没有有效的每百万 token 单价')
-    }
-    cached = Object.assign((model, usage) => priceOrEstimateUsd(model, usage, pricing), { version })
-    return cached
-  }
 }

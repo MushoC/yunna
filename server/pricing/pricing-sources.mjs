@@ -13,16 +13,11 @@
 //     每日由其 CI 刷新；只读数据，未使用其代码
 //   - OpenRouter https://openrouter.ai/api/v1/models（公开、免 key）
 
-import fs from 'node:fs'
-import path from 'node:path'
 import http from 'node:http'
 import https from 'node:https'
-import { writeJsonAtomic } from '../lib/fs-atomic.mjs'
-import { isUntrustedReadError, readUntrustedJson } from '../lib/untrusted-read.mjs'
 
 export const MODELS_DEV_URL = 'https://raw.githubusercontent.com/ccusage/ccusage/main/rust/crates/ccusage-pricing-snapshots/src/models-dev-pricing.json'
 export const OPENROUTER_URL = 'https://openrouter.ai/api/v1/models'
-export const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 export const AGREE_TOLERANCE = 0.02
 
 // 共识里的优先级：同一共识簇内取值按这个顺序取第一个非空
@@ -32,29 +27,6 @@ const CURATED = new Set(['litellm', 'models_dev'])
 const PRICE_KEYS = ['input', 'output', 'cache_read', 'cache_create']
 
 // ---------------------------------------------------------------- 取价
-
-export function httpGetJson(url, { timeoutMs = 20_000 } = {}) {
-  return new Promise((resolve, reject) => {
-    const req = https.get(url, { timeout: timeoutMs, headers: { 'user-agent': 'yunna-pricing' } }, res => {
-      if (res.statusCode !== 200) {
-        res.resume()
-        reject(new Error(`HTTP ${res.statusCode}`))
-        return
-      }
-      const chunks = []
-      res.on('data', chunk => chunks.push(chunk))
-      res.on('end', () => {
-        try {
-          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
-        } catch (error) {
-          reject(new Error(`JSON 解析失败: ${error.message}`))
-        }
-      })
-    })
-    req.on('error', reject)
-    req.on('timeout', () => { req.destroy(); reject(new Error('请求超时')) })
-  })
-}
 
 // 单源 HTTP 条件请求（2.0 PricingService 用）：带上次的 ETag / Last-Modified；304 时排空响应、0 字节正文、不解析 JSON。
 // 返回 { status: 304 | 200, json?, etag, last_modified }；不支持校验头的源（OpenRouter）照常 200，etag / last_modified 为 null
@@ -142,44 +114,6 @@ export function normalizeOpenRouter(raw) {
     }
   }
   return out
-}
-
-const SOURCE_DEFS = Object.freeze({
-  models_dev: { url: MODELS_DEV_URL, file: 'models-dev-cache.json', normalize: normalizeModelsDev },
-  openrouter: { url: OPENROUTER_URL, file: 'openrouter-cache.json', normalize: normalizeOpenRouter },
-})
-
-function cachePath(context, source) {
-  const dir = path.join(context.paths.runtime, 'pricing')
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  return path.join(dir, SOURCE_DEFS[source].file)
-}
-
-export function readSourceCache(context, source) {
-  let raw = null
-  try {
-    raw = readUntrustedJson(cachePath(context, source)) ?? null
-  } catch (error) {
-    if (isUntrustedReadError(error)) console.warn(`[yunna] ${source} 价目缓存不可读，按无缓存处理: ${error.message}`)
-  }
-  if (!raw?._meta) return null
-  const age = Date.now() - new Date(raw._meta.fetched_at).getTime()
-  return age > CACHE_TTL_MS ? { ...raw, _stale: true } : raw
-}
-
-// 拉一个源并落缓存；失败返回 { ok:false }，不抛、不动旧缓存。fetchJson 可注入（测试零网络）
-export async function refreshSourceCache(context, source, { fetchJson = httpGetJson } = {}) {
-  const def = SOURCE_DEFS[source]
-  try {
-    const normalized = def.normalize(await fetchJson(def.url))
-    const count = Object.keys(normalized).length
-    if (count === 0) throw new Error('解析后没有任何型号（上游格式可能变了）')
-    const payload = { _meta: { source: def.url, fetched_at: new Date().toISOString(), count }, ...normalized }
-    writeJsonAtomic(cachePath(context, source), payload, { mkdir: false })
-    return { ok: true, source, count, fetched_at: payload._meta.fetched_at }
-  } catch (error) {
-    return { ok: false, source, error: error.message }
-  }
 }
 
 // ---------------------------------------------------------------- 查找

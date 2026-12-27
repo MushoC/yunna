@@ -1,7 +1,6 @@
 // Shared normalizer primitives, bounded title cache, and hostDb ingestion helper.
 
 import crypto from 'node:crypto'
-import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { redactEgressText } from '../lib/egress-redact.mjs'
 import { deterministicSpanId, deterministicTraceId, providerFromModel } from '../lib/trace-ids.mjs'
@@ -82,22 +81,6 @@ function storeTitleFile(file, st, text, parse) {
 
 const usableTitleFile = st => st.isFile() && st.size <= TITLE_FILE_MAX_BYTES
 
-export function loadTitleFileSync(file, parse) {
-  try {
-    const st = fs.statSync(file)
-    if (usableTitleFile(st)) {
-      const hit = cachedTitleOf(file, st)
-      return hit ? hit.value : storeTitleFile(file, st, fs.readFileSync(file, 'utf8'), parse)
-    }
-  } catch (err) {
-    if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') {
-      console.warn(`[yunna-normalizer] title read failed (${file}): ${err instanceof Error ? err.message : String(err)}`)
-    }
-  }
-  titleFileCache.delete(file)
-  return null
-}
-
 export async function loadTitleFile(file, parse) {
   try {
     const st = await fsp.stat(file)
@@ -126,12 +109,6 @@ function parseCodexSessionIndex(text) {
   return map
 }
 
-/** 同步只读 Codex session_index.jsonl → Map(id → 脱敏 thread_name)；文件不存在返回空 Map。仅供单行直接调用注入 ctx.codexSessionIndexPath。 */
-export function readCodexThreadNames(indexPath) {
-  if (typeof indexPath !== 'string' || !indexPath) return new Map()
-  return loadTitleFileSync(indexPath, parseCodexSessionIndex) ?? new Map()
-}
-
 // rollout 在 <codexRoot>/sessions/YYYY/MM/DD/ 或 <codexRoot>/archived_sessions/ 下：索引在 <codexRoot>/session_index.jsonl
 function codexSessionIndexPathOf(sourcePath) {
   if (typeof sourcePath !== 'string' || !sourcePath) return null
@@ -143,12 +120,10 @@ function codexSessionIndexPathOf(sourcePath) {
   return idx > 0 ? [...parts.slice(0, idx), 'session_index.jsonl'].join('/') : null
 }
 
-// 热路径只读 tailFile 预载进 ctx 的快照（零同步 I/O）；单行直接调用注入索引路径时才同步读
+// 热路径只读 tailFile 预载进 ctx 的快照（零同步 I/O）
 function codexTitleOf(ctx, nativeSession) {
   if (!nativeSession) return null
-  const names = ctx.codexThreadNames instanceof Map ? ctx.codexThreadNames
-    : typeof ctx.codexSessionIndexPath === 'string' ? readCodexThreadNames(ctx.codexSessionIndexPath) : null
-  return names?.get(nativeSession) ?? null
+  return ctx.codexThreadNames?.get(nativeSession) ?? null
 }
 
 // Kimi 会话标题：<…>/session_<uuid>/state.json 的 title（口径同 sessions/sessions.mjs scanKimi），缺或坏静默跳过
@@ -271,13 +246,6 @@ function takeInferredDurationMs(turnState, tsMs) {
   return gap <= INFERRED_DURATION_MAX_MS ? gap : null
 }
 
-
-export function isKnownApiSession(ctx, nativeSession, sessionId) {
-  if (ctx.forceApiKey) return true
-  if (!(ctx.apiSessionIds instanceof Set) || !nativeSession) return false
-  return ctx.apiSessionIds.has(nativeSession) || ctx.apiSessionIds.has(sessionId)
-}
-
 export {
   projectIdOf,
   extractTextFromContent,
@@ -320,9 +288,6 @@ export function buildLineSkippedEvent(meta, { format = undefined, originHost = n
     raw_ref_json: JSON.stringify(meta.rawRef),
   }
 }
-
-// ---------------------------------------------------------------- 3. Gemini / Antigravity (agy)
-
 
 /** 将归一化结果 { events, links } 一并写入 hostDb。 */
 export function ingestNormalized(hostDb, normalized) {

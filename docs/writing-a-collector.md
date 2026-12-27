@@ -16,7 +16,7 @@ Best for CLI tools that append JSON lines to local session files. Yunna automati
 // server/collectors/my-tool.mjs
 import fs from 'node:fs'
 import path from 'node:path'
-import { deterministicSpanId, deterministicTraceId } from './normalizers.mjs'
+import { deterministicSpanId, deterministicTraceId } from '../lib/trace-ids.mjs'
 import { ulidDeterministic } from '../lib/ulid.mjs'
 
 export const myToolCollector = Object.freeze({
