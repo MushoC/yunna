@@ -99,7 +99,7 @@ async function startHubServer(hubOpts = {}) {
 }
 
 /** Raw TCP SSE client: lets tests reset, stall (pause) or read the exact bytes on the wire. */
-async function openRawStream(port, extraHeaders = '') {
+async function openRawStream(port, extraHeaders = '', httpVersion = '1.1') {
   const socket = net.connect(port, '127.0.0.1')
   const chunks = []
   const client = {
@@ -114,7 +114,7 @@ async function openRawStream(port, extraHeaders = '') {
     socket.once('connect', () => resolve(undefined))
     socket.once('error', reject)
   })
-  socket.write(`GET /api/v1/stream?views=events HTTP/1.1\r\nHost: 127.0.0.1\r\n${extraHeaders}\r\n`)
+  socket.write(`GET /api/v1/stream?views=events HTTP/${httpVersion}\r\nHost: 127.0.0.1\r\n${extraHeaders}\r\n`)
   await waitFor(() => client.text().includes('event: connected'), { label: 'connected frame' })
   return client
 }
@@ -146,6 +146,55 @@ function parseSseBytes(bytes) {
   }
   return frames
 }
+
+test('local observer: events-only SSE triggers a two-day summary with separate local-day ledgers', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'yunna-observer-'))
+  const hostDb = openHostDb({ dbPath: ':memory:', hostId: 'hygiene-host' })
+  const now = new Date(2026, 0, 2, 0, 5).getTime()
+  const server = createYunnaServer({ hostDb, yunnaHome: home, homeDir: home, port: 0, now: () => now })
+  let client
+  try {
+    const { url, port } = await server.listen()
+    const get = async (route, endpoint) => {
+      const res = await fetch(url + endpoint)
+      assert.equal(res.status, 200)
+      return assertRouteResponse(route, await res.json())
+    }
+    const usage = () => get('usage.summary', '/api/v1/usage/summary?days=2')
+    const [previous, api, sub] = seedEvents(now - 1000)
+    hostDb.appendEventsBatch([{ ...previous, ts_ms: now - 600_000, kind: 'llm.call', billing_source: 'api_key', cost_usd: 91 }])
+    const health = await get('health', '/api/v1/health')
+    assert.equal(health.sse.heartbeat_ms, 25_000)
+    client = await openRawStream(port, 'Last-Event-ID: 99\r\n', '1.0')
+    await waitFor(() => client.text().includes('event: resync.required\n'), { label: 'cursor ahead of server' })
+    assert.doesNotMatch(client.text(), /^id:/m, 'control frames leave the cursor unchanged')
+    assert.match(client.text(), /content-type: text\/event-stream/i)
+    assert.match(client.text(), /x-yunna-sse-client-id: sse_/i)
+    assert.deepEqual((await usage()).by_day.map(row => row.day), ['2026-01-01'])
+
+    const batch = [
+      { ...api, kind: 'llm.call', billing_source: 'api_key', cost_usd: 1.25, tokens_in: 900, tokens_out: 12 },
+      { ...sub, kind: 'llm.call', billing_source: 'subscription', cost_usd: 4, tokens_in: 10, tokens_out: 8, tokens_cache_rd: 80, tokens_cache_wr: 10 },
+    ]
+    hostDb.appendEventsBatch(batch)
+    server.onEventsCommitted(batch)
+    await waitFor(() => countFrames(client.text(), 'trace_event') === 2, { label: 'usage refresh signal' })
+    const summary = await usage()
+    assert.equal(summary.days, 2)
+    const today = summary.by_day.find(row => row.day === '2026-01-02')
+    assert.equal(today.calls, 2)
+    assert.deepEqual([today.api_cost_usd, today.sub_cost_usd], [1.25, 4])
+    assert.deepEqual([today.total_input_tokens, today.tokens_out, today.tokens_cache_wr], [1000, 20, 10])
+    assert.equal(today.cache_covered_input_tokens, 100)
+    assert.equal(today.cache_hit_rate, 0.8)
+    assert.equal(today.net_savings_usd, null)
+  } finally {
+    client?.socket.destroy()
+    await server.close()
+    hostDb.close()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
 
 test('SSE hub: 100 abrupt disconnects release subscriptions, heartbeat timer and req/res listeners', async () => {
   const { hub, conns, port, stop } = await startHubServer({ heartbeatMs: 20 })
