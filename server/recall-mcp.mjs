@@ -13,6 +13,7 @@ import { buildRecallToolSpecs, TRANSCRIPT_MAX_CHARS, TRANSCRIPT_MIN_CHARS } from
 import { redactEgressJson, redactEgressText } from './lib/egress-redact.mjs'
 import { resolveHostDbPath, resolveYunnaHome } from './lib/paths.mjs'
 import { createFleet } from './fleet.mjs'
+import { dispatchPlan } from './projections/dispatch-plan.mjs'
 import { computeNeeds, readFleetActivity, recommendCompute } from './projections/fleet.mjs'
 
 const DAY_MS = 24 * 60 * 60_000
@@ -730,15 +731,16 @@ async function getFleetStatus(getFleet, args) {
   return { ...status, archive_candidates: archive_candidates.map(({ project_id, file_count, bytes }) => ({ project_id, file_count, bytes })) }
 }
 
-async function getRecommendation(getFleet, args) {
+async function getRecommendation(getFleet, args, env) {
   computeNeeds(args)
   const snapshot = await getFleet(args.project_id ? { project_id:args.project_id } : undefined)
-  return { observed_ms: snapshot.observed_ms, ...recommendCompute(snapshot, args) }
+  const advice = recommendCompute(snapshot, args)
+  return { observed_ms: snapshot.observed_ms, ...advice, dispatch_plan: dispatchPlan(snapshot, advice, args, { port: Number(env.YUNNA_PORT) || 18900 }) }
 }
 
-async function fleetResult(tool, getFleet, args) {
+async function fleetResult(tool, getFleet, args, env) {
   try {
-    const result = redactEgressJson(await tool.run(getFleet, args)).value
+    const result = redactEgressJson(await tool.run(getFleet, args, env)).value
     return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result }
   } catch (err) {
     return errorResult(err instanceof RangeError ? err.message : '算力探测暂不可用')
@@ -763,7 +765,7 @@ export function callRecallTool(name, args = {}, { dbPath = null, env = process.e
   if (!tool) return errorResult(`未知工具：${name}`)
   const file = resolveRecallDbPath({ dbPath, env })
   if (tool.run === getFleetStatus || tool.run === getRecommendation) {
-    return fleetResult(tool, probeFleet ?? recallFleet(file, env, now), args ?? {})
+    return fleetResult(tool, probeFleet ?? recallFleet(file, env, now), args ?? {}, env)
   }
   const unavailable = reason => errorResult(
     `${reason}: ${file}\nStart Yunna once (or run \`yunna --import <archive>\`), or set YUNNA_HOST_DB.`,

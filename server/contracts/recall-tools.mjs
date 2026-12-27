@@ -118,7 +118,7 @@ export function buildRecallToolSpecs(handlers) {
     },
     {
       name: 'yunna_get_fleet_status',
-      description: 'Read physical devices, active tasks, release estimates, space, opted-in cloud, storage and studio nodes. Archive summaries contain per-project file counts and bytes. After using a cloud pool always request its postflight check.',
+      description: 'See every machine and cloud node that is open now: load, free memory, running jobs and when they end, SSH alias, mirrored folders, cloud quota. To choose where to run a job call yunna_recommend_compute instead. After using a cloud pool always request its postflight check.',
       annotations: { readOnlyHint: true },
       inputSchema: {
         type: 'object', additionalProperties: false,
@@ -131,13 +131,13 @@ export function buildRecallToolSpecs(handlers) {
     },
     {
       name: 'yunna_recommend_compute',
-      description: 'Suggest a target, wait and backup for a workload. Never submits work. Confirm cloud capacity before use and request postflight via yunna_get_fleet_status afterward.',
+      description: 'Call this before a heavy job (build, render, encoding, CUDA, review). Ranks this machine, your other machines, cloud GPUs and cloud sandboxes by expected cost in seconds and explains the choice. dispatch_plan holds the commands to run the job there yourself, the checks around it, the progress report and a backup. Never submits work.',
       annotations: { readOnlyHint: true },
       inputSchema: {
         type: 'object', additionalProperties: false,
         properties: {
           workload: { type: 'string', enum: Object.keys(COMPUTE_WORKLOADS) },
-          project_id: { type:'string', minLength:1, maxLength:160, description:'Local project family. Required for cloud sandbox eligibility on CPU builds and code reviews.' },
+          project_id: { type:'string', minLength:1, maxLength:160, description:'Project the job belongs to. Needed for its folder on another machine and for cloud sandboxes.' },
           min_ram_gb: { type: 'number', minimum: 0 },
           min_vram_gb: { type: 'number', minimum: 0 },
           min_disk_gb: { type: 'number', minimum: 0 },
