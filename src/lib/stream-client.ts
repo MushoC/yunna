@@ -481,7 +481,7 @@ export const yunnaApi = {
     }),
   getFleet: (workload: Workload, refresh = false, project?: string | null) => {
     const params = new URLSearchParams({ workload, refresh: String(refresh) })
-    if (project && project.length <= 160 && (workload === 'cpu_build' || workload === 'code_review')) params.set('project_id', project)
+    if (project && project.length <= 160) params.set('project_id', project)
     return apiJson<FleetSnapshot>('fleet.status', API_PATHS.fleet + '?' + params)
   },
   getBoardSummary: (windowHours = 168) =>

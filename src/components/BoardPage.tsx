@@ -81,7 +81,6 @@ export function BoardPage({
   const [fleet, setFleet] = useState<FleetSnapshot | null>(null)
   const [workload, setWorkload] = useState<Workload>('blender_3d')
   const [project, setProject] = useState<string | null>(null)
-  const targetProject = workload === 'cpu_build' || workload === 'code_review' ? project : null
   const [fleetLoading, setFleetLoading] = useState(true)
   const [fleetFailed, setFleetFailed] = useState(false)
   const [history, setHistory] = useState<TraceEventRow[]>([])
@@ -94,7 +93,7 @@ export function BoardPage({
       setFleetFailed(false)
     }
     try {
-      const result = await yunnaApi.getFleet(job, refresh, targetProject)
+      const result = await yunnaApi.getFleet(job, refresh, project)
       if (request.current === id) setFleet(result)
     } catch {
       if (request.current === id && !quiet) setFleetFailed(true)
@@ -111,7 +110,7 @@ export function BoardPage({
       window.clearInterval(timer)
       request.current++
     }
-  }, [fleetRevision, workload, targetProject])
+  }, [fleetRevision, workload, project])
   useEffect(() => {
     void yunnaApi.getEvents({ limit: 2 }).then(res => setHistory(res.events), () => setHistoryFailed(true))
   }, [])
