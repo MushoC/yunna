@@ -151,7 +151,7 @@ export function App() {
   }, [ready])
 
   return (
-    <div className="flex min-h-screen flex-col bg-background text-foreground lg:flex-row">
+    <div className="yunna-shell flex min-h-screen flex-col bg-background text-foreground lg:flex-row">
       {/* Sidebar */}
       <aside className="yunna-nav bg-sidebar">
         <div className="yunna-brand">
@@ -193,7 +193,7 @@ export function App() {
 
         <div className="yunna-tools text-12">
           <div className="flex items-center justify-between px-2 py-1 text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
+            <span className="live-indicator inline-flex items-center gap-1.5">
               <span className={`h-2 w-2 rounded-full ${liveConnected ? 'bg-ok' : 'bg-muted-foreground'}`} />
               <span>{liveConnected ? '实时流在线' : '重连中'}</span>
             </span>
