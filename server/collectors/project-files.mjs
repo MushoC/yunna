@@ -145,11 +145,11 @@ export async function projectFiles({ homeDir, setup, repos = [], signal }) {
   const { selected, local } = setup
   const sandbox = selected.has('claude_cloud') || selected.has('codex_cloud')
   const egress = selected.has('cloudflare') || selected.has('aws')
-  const policy = selected.has('drive') && archivePolicy(setup.policy)
+  const physicalHome = await realpath(homeDir)
+  const policy = selected.has('drive') && archivePolicy(setup.policy, [homeDir, physicalHome])
   const paths = new Map(), projects = [], archives = []
   if (!sandbox && !egress && !policy && !Object.keys(PORTS).some(id => selected.has(id))) return { paths, projects, archives }
   const roots = await projectRoots(homeDir, [...repos, ...(Array.isArray(local.projects) ? local.projects : [])])
-  const physicalHome = await realpath(homeDir)
   const seen = new Set()
   for (const root of roots) {
     signal.throwIfAborted()

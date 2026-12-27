@@ -28,10 +28,15 @@ export function safeArchivePath(value, blocklist) {
 }
 
 // A malformed deny rule disables archiving. A worktree name cannot grant permission to its parent.
-export function archivePolicy(value) {
+export function archivePolicy(value, homes = []) {
   const allow = value.archive_allowlist
-  const block = value.archive_blocklist
-  if (!Array.isArray(allow) || !allow.length || !Array.isArray(block) || !block.every(v => typeof v === 'string' && compact(v))) return null
+  const rules = value.archive_blocklist
+  if (!Array.isArray(allow) || !allow.length || !Array.isArray(rules) || !rules.every(v => typeof v === 'string' && compact(v))) return null
+  const block = rules.map(rule => {
+    const name = norm(rule.trim())
+    const home = homes.map(norm).find(prefix => name === prefix || name.startsWith(prefix + '/'))
+    return home ? '~' + name.slice(home.length) : name
+  })
   return {
     allows: family => allow.includes(family) && familyName(family) === family && family !== '_colab-shared'
       && safeArchivePath(family, block),
@@ -43,7 +48,7 @@ export function archivePrompt(candidates, policy, remote) {
   if (!policy || !Array.isArray(candidates)) return null
   const rows = []
   for (const group of candidates) {
-    if (!policy.allows(group.project_id) || !policy.safe(group.root)) continue
+    if (!policy.allows(group.project_id) || !policy.safe(group.root) || !group.root.endsWith('/' + group.project_id)) continue
     for (const item of group.files) {
       if (!policy.safe(item.path) || !policy.safe(group.root + '/' + item.path)) continue
       rows.push(JSON.stringify({ source: group.root + '/' + item.path,
@@ -52,7 +57,8 @@ export function archivePrompt(candidates, policy, remote) {
     }
   }
   if (!rows.length) return null
-  const target = typeof remote === 'string' && /^[\w.-]+$/.test(remote) ? remote : 'drive'
+  const target = remote ?? 'drive'
+  if (typeof target !== 'string' || !/^[a-zA-Z0-9][\w.-]{0,63}$/.test(target)) return null
   return redactEgressText(`请在本机用 gws 和 rclone 做一次冷归档。仅处理下列 JSON 行中的普通文件，路径按数据传参，禁止拼接 Shell、递归上传目录、通配、同步、覆盖、删除或迁移源文件。
 1. 用 gws drive about get --params '{"fields":"storageQuota,user(permissionId)"}' 和 rclone about ${target}: --json 核对个人云盘、可用空间与绑定。两者账户无法核实时停止。根目录固定 /Project-Archive/，共享区 /Project-Archive/_colab-shared/ 独立保留。
 2. 逐项复查本机 Yunna 归档策略、所在主项目、真实路径、文件类型、大小和修改时间。路径中的 ~ 是本机主目录。排除链接、工作树、敏感资料和已变化文件。禁止扩大范围。先列来源、目的地、大小、冲突与校验计划，等 Owner 点头。

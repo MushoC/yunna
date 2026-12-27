@@ -156,7 +156,7 @@ export function createFleet({
       inventory_complete: devices.every(d => d.inventory_complete),
     }
     const safe = redactEgressJson(snapshot).value
-    projectPaths.set(safe, { paths: files.paths, policy: archivePolicy(setup.policy), remote: setup.local.drive?.remote })
+    projectPaths.set(safe, { paths: files.paths, policy: archivePolicy(setup.policy, [homeDir]), remote: setup.local.drive?.remote })
     return safe
   }
 

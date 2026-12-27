@@ -125,6 +125,7 @@ test('archive policy resolves the main family, drops sensitive paths, nested rep
   await put(home,'Projects/Orbit/nested/.git/config')
   await put(home,'Projects/Orbit/nested/archive.txt')
   const original = await put(home,'Projects/Orbit/scenes/light.glb')
+  const hidden = await put(home,'Projects/Orbit/notes/draft.txt')
   const sensitive = await put(home,'Projects/Client/asset.doc')
   await symlink(sensitive,path.join(home,'Projects/Orbit/shortcut.pdf'))
   await link(sensitive,path.join(home,'Projects/Orbit/hardlink.pdf'))
@@ -133,7 +134,7 @@ test('archive policy resolves the main family, drops sensitive paths, nested rep
   await put(home,'Projects/Linked/.git','gitdir: elsewhere')
   await put(home,'Projects/Linked/other.mov')
   await enable(home,['drive'])
-  const policy = {archive_allowlist:['Orbit','Client','Orbit-wt-demo','Linked'],archive_blocklist:['client']}
+  const policy = {archive_allowlist:['Orbit','Client','Orbit-wt-demo','Linked'],archive_blocklist:['client', hidden]}
   await json(home,'providers.json',{...policy,drive:{remote:'studio'}})
   const probe = createFleet({...opts(home), run:async()=>'{"total":1000,"used":200}'})
   const snapshot = await probe({board:true})
@@ -148,6 +149,8 @@ test('archive policy resolves the main family, drops sensitive paths, nested rep
   for(const name of [...rejected,'Client/','Other/','Orbit-wt-demo','shortcut.pdf','hardlink.pdf','nested/','Linked/']) assert.ok(!text.includes(name),name)
   assert.equal(archivePrompt(groups,archivePolicy({...policy,archive_blocklist:['orbit']}),'studio'),null)
   assert.equal(archivePolicy({...policy,archive_blocklist:'bad'}),null)
+  assert.equal(archivePrompt(groups,archivePolicy(policy),'--bad'),null)
+  assert.equal(archivePrompt([{...groups[0],root:'~/Projects/Other'}],archivePolicy(policy),'studio'),null)
   await json(home,'providers.json',{})
   assert.deepEqual((await probe()).archive_candidates,[])
   assert.equal((await probe({board:true})).archive_prompt,undefined)
@@ -307,5 +310,16 @@ test('rolling windows use numeric host samples and actual recent calls, dropping
   assert.equal(view.rolling.codex.calls_7d,2)
   assert.deepEqual(view.rolling.codex.windows,[{minutes:300,used_percent:100,reset_ms:now+600000}])
   assert.equal(view.rolling.claude,undefined)
+  const legacy = new DatabaseSync(':memory:')
+  t.after(() => legacy.close())
+  legacy.exec(`CREATE TABLE sessions_view (origin_host,source_app,project_id,last_ms,state);
+    CREATE TABLE trace_events (seq INTEGER PRIMARY KEY,origin_host,source_kind,source_app,kind,ts_ms,duration_ms,attrs_json);
+    CREATE INDEX idx_te_source_ts ON trace_events(source_kind,ts_ms)`)
+  const add = legacy.prepare("INSERT INTO trace_events (source_kind,source_app,kind,ts_ms,attrs_json) VALUES ('cli','codex_cli','llm.call',?,?)")
+  add.run(now-1,JSON.stringify(attributes))
+  add.run(now,'{"host_windows":')
+  assert.deepEqual(readFleetActivity(legacy, now, new Set(['codex_cloud'])).rolling.codex.windows, view.rolling.codex.windows)
+  add.run(now+1,'{"host_windows":[{"reset_ms":1e22,"minutes":30,"used_percent":0}]}')
+  assert.deepEqual(readFleetActivity(legacy, now+1, new Set(['codex_cloud'])).rolling.codex.windows, [])
   clean(view)
 })

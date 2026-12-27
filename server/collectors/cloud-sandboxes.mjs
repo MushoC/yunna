@@ -29,7 +29,8 @@ if (parentPort && workerData?.query === 'yunna_threads') parentPort.postMessage(
 async function codexThreads(homeDir, now, signal) {
   const file = path.join(homeDir, '.codex', 'state_5.sqlite')
   const [db,wal,shm] = await Promise.all([file,file+'-wal',file+'-shm'].map(name=>stat(name,{throwIfNoEntry:false})))
-  if (!db?.isFile()) return null
+  // Never let SQLite create a missing WAL sidecar in a host's state directory.
+  if (!db?.isFile() || Boolean(wal) !== Boolean(shm)) return null
   signal.throwIfAborted()
   const uri = !wal && !shm ? pathToFileURL(file).href + '?mode=ro&immutable=1' : file
   const worker = new Worker(new URL(import.meta.url), {

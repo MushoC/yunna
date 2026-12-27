@@ -42,9 +42,10 @@ export function readFleetActivity(db, now, selected = new Set()) {
       AND kind='llm.call' AND ts_ms BETWEEN ? AND ?`).get(now-5*3600_000,...apps,since,now)
     const latest = db.prepare(`SELECT ts_ms, attrs_json FROM trace_events INDEXED BY idx_te_source_ts
       WHERE source_kind='cli' AND source_app IN (?, ?) AND ts_ms BETWEEN ? AND ?
-      AND kind='llm.call' AND instr(attrs_json, '"host_windows"') > 0 ORDER BY ts_ms DESC LIMIT 1`).get(...apps,since,now)
+      AND kind='llm.call' AND instr(attrs_json, '"host_windows"') > 0
+      AND json_valid(attrs_json) ORDER BY ts_ms DESC LIMIT 1`).get(...apps,since,now)
     const raw = latest && JSON.parse(String(latest.attrs_json)).host_windows
-    const windows = Array.isArray(raw) ? raw.filter(w=>w?.reset_ms > now && valid(w.used_percent) && valid(w.minutes))
+    const windows = Array.isArray(raw) ? raw.filter(w=>valid(w?.reset_ms) && w.reset_ms > now && w.reset_ms <= 8.64e15 && valid(w.used_percent) && valid(w.minutes))
       .map(w=>({ minutes:w.minutes, used_percent:w.used_percent, reset_ms:w.reset_ms })) : []
     rolling[host] = { ...totals, windows, observed_ms: windows.length ? latest.ts_ms : null }
   }
