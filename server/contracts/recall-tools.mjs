@@ -131,13 +131,14 @@ export function buildRecallToolSpecs(handlers) {
     },
     {
       name: 'yunna_recommend_compute',
-      description: 'Call this before a heavy job (build, render, encoding, CUDA, review). Ranks this machine, your other machines, cloud GPUs and cloud sandboxes by a cost in seconds and explains the choice. That cost (effective_eta_s) is not a duration: it includes a penalty for occupying the machine the owner works on, and it assumes a job of job.size_s. dispatch_plan holds the commands to run the job there yourself, the checks around it, the progress report and a backup. Never submits work.',
+      description: 'Call this before a heavy job (build, render, encoding, CUDA, review). Ranks this machine, your other machines, cloud GPUs and cloud sandboxes by a cost in seconds and explains the choice. That cost (effective_eta_s) is not a duration: it includes a penalty for occupying the machine the owner works on, and it assumes a job of job.size_s. Follow dispatch_plan: it holds the commands to run the job there yourself, the checks around it, the progress report and a backup. route_mode, bridge and host_cli repeat parts of it for older callers. Never submits work.',
       annotations: { readOnlyHint: true },
       inputSchema: {
         type: 'object', additionalProperties: false,
         properties: {
           workload: { type: 'string', enum: Object.keys(COMPUTE_WORKLOADS) },
           project_id: { type:'string', minLength:1, maxLength:160, description:'Name of the project folder. In a worktree give the name of its own folder, such as demo-wt-fix, so that the plan takes your code and not the main checkout. Needed for other machines and cloud sandboxes.' },
+          expected_run_s: { type: 'number', minimum: 1, description: 'Seconds the job would take on this machine (CUDA: on an RTX 4070), if you can tell. A long job is worth waiting for a strong machine. Otherwise the mean of finished jobs of this kind counts, or a fixed estimate.' },
           min_ram_gb: { type: 'number', minimum: 0 },
           min_vram_gb: { type: 'number', minimum: 0 },
           min_disk_gb: { type: 'number', minimum: 0 },

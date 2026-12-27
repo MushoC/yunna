@@ -6,7 +6,7 @@ import { canonicalizeProjectName } from '../lib/canonical-project.mjs'
 import { bridgeCall, isDesk, mirrorOf } from './fleet.mjs'
 
 const TOOLS = {
-  blender_3d: { macos: 'command -v blender || ls -d /Applications/Blender*.app', windows: "blender,'C:\\Program Files\\Blender Foundation\\*\\blender.exe'" },
+  blender_3d: { macos: 'command -v blender || ls /Applications/Blender*.app/Contents/MacOS/Blender', windows: "blender,'C:\\Program Files\\Blender Foundation\\*\\blender.exe'" },
   video_encode: { macos: 'command -v ffmpeg', windows: 'ffmpeg' },
   code_review: { macos: 'command -v claude || command -v codex', windows: 'claude,codex' },
 }
@@ -14,7 +14,7 @@ const TOOLS = {
 const POWERSHELL = 'powershell -NoProfile -Command "iex ([IO.StreamReader]::new([Console]::OpenStandardInput()).ReadToEnd())"'
 const PUSHED = {
   stage: 'preflight', run: 'git status -sb && git log --oneline @{u}..',
-  stop_if: 'there are local changes or unpushed commits. The job would run without them. Push them first or use backup',
+  stop_if: 'there are local changes or unpushed commits, or the job needs files that git ignores. It would run without them. Push them first or use backup',
 }
 const quote = s => "'" + s.replaceAll("'", "'\\''") + "'"
 // Names and folders end up inside shell text, so anything a shell could read as more than a name is left out
@@ -31,7 +31,7 @@ function report(kind, id, { port, workload, project }, pid) {
     attributes: [text('host', id), text('workload', workload), ...(project ? [text('yunna.project_id', project)] : []),
       ...(pid && !done ? [{ key: 'pid', value: { intValue: '<PID>' } }] : []), ...(done ? [] : [{ key: 'progress', value: { doubleValue: '<0..1>' } }])],
   }
-  const body = JSON.stringify({ resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] })
+  const body = JSON.stringify({ resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] }).replace('"<0..1>"', '<0..1>') // a number
   return `curl -sS http://127.0.0.1:${port}${API_PATHS.otlpTraces} -H 'Content-Type: application/json' -d @- <<EOF\n${body}\nEOF`
 }
 
@@ -42,7 +42,9 @@ function deviceRoute(node, choice, { workload, project, checkout, devices }) {
   const clone = project && node.inventory?.find(i => i.repo?.split('/').at(-1) === project)?.repo
   const found = mirror?.path || clone || (project && '~/Projects/' + project)
   const workdir = copy ? '<JOB_DIR>' : isPath(found) ? found : '<WORKDIR>'
+  const jobDir = choice.sync === 'git' ? workdir + '/../<JOB_NAME>' : workdir
   const target = node.ssh ?? '<SSH_TARGET>'
+  const results = `${target}:${jobDir.replace(/^~\//, '')}/<RESULTS>` // relative to the home folder, because Windows does not know "~" here
   // The lines travel through stdin, so quotes, pipes and several commands in them arrive as they are
   const there = (dir, lines) => {
     const folder = !dir?.includes(' ') ? dir : windows ? `'${dir}'` : dir.replace(/^(~\/)?(.*)$/, '$1"$2"')
@@ -73,7 +75,8 @@ function deviceRoute(node, choice, { workload, project, checkout, devices }) {
       ...(choice.sync === 'git' ? [PUSHED] : []),
       ...(copy && !tool ? [] : [{
         stage: 'check', run: node.local ? look.join('\n') : there(copy ? null : workdir, look),
-        stop_if: (copy ? 'the tool is missing' : node.local ? 'the tool is missing or another agent works in this checkout' : 'the folder or the tool is missing')
+        ...(tool ? { then: 'start the tool by the path that is printed' } : {}),
+        stop_if: (copy ? 'the machine does not answer or the tool is missing' : node.local ? 'the tool is missing or another agent works in this checkout' : 'the machine does not answer, or the folder or the tool is missing')
           + (mirror ? ', another agent works in that checkout, it is on another branch or commit than you, or the job needs something in differs_from_local or not_mirrored' : '')
           + '. Then use backup',
       }]),
@@ -82,14 +85,17 @@ function deviceRoute(node, choice, { workload, project, checkout, devices }) {
         run: there(workdir, windows ? ['git fetch origin', `if ($LASTEXITCODE) { ${failed} }`, 'git worktree add ../<JOB_NAME> origin/<BRANCH>', failed]
           : ['git fetch origin && git worktree add ../<JOB_NAME> origin/<BRANCH>']),
       }] : copy ? [{
-        stage: 'sync', writes_remote: true,
+        stage: 'sync', writes_remote: true, note: `JOB_DIR is a new folder, relative to the home folder there${windows ? '. The files lose the folders they were in' : ''}`,
         run: windows ? `${there(null, ['mkdir <JOB_DIR>'])}\nscp -r <FILES> ${target}:<JOB_DIR>/` : `rsync -a --exclude node_modules --exclude .git ./ ${target}:<JOB_DIR>/`,
       }] : []),
       {
-        stage: 'run',
-        run: node.local ? windows ? '<COMMAND>' : ['nice -n 10 sh <<\'JOB\'', ...command, 'JOB'].join('\n') : there(choice.sync === 'git' ? workdir + '/../<JOB_NAME>' : workdir, command),
-        ...(node.local ? {} : { then: mirror ? 'results are mirrored back, except what not_mirrored names' : 'copy the results back. They stay in that folder' }),
+        stage: 'run', ...(node.local ? {} : { writes_remote: true }),
+        run: node.local ? windows ? '<COMMAND>' : ['nice -n 10 sh <<\'JOB\'', ...command, 'JOB'].join('\n') : there(jobDir, command),
       },
+      ...(node.local ? [] : [{
+        stage: 'fetch', run: `scp -r ${results.includes(' ') ? quote(results) : results} .`,
+        ...(mirror ? { only_if: 'the results are among not_mirrored. All others are mirrored back' } : {}),
+      }]),
     ],
   }
 }

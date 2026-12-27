@@ -188,6 +188,7 @@ export function computeNeeds(args) {
   const vram = args.min_vram_gb ?? preset.vram
   const disk = args.min_disk_gb ?? 0
   if (![ram, vram, disk].every(valid)) throw new RangeError('invalid resource minimum')
+  if (args.expected_run_s != null && !(valid(args.expected_run_s) && args.expected_run_s > 0)) throw new RangeError('invalid expected_run_s')
   return { workload, ram, vram, disk }
 }
 
@@ -271,7 +272,7 @@ function deviceSpeed(node, workload) {
   const laptop = node.role === 'macbook'
   if (workload === 'code_review') return 1
   if (workload === 'cpu_build') return node.cpu_cores ? node.cpu_cores * (mac ? 1 : 0.5) / 18 : laptop ? 1 : 0.7
-  if (!mac) return 1
+  if (!mac || !OCCUPIED[workload]) return 1 // what a Mac cannot run is measured on the RTX 4070
   if (workload === 'video_encode') return 0.9
   const generation = Number(/Apple M(\d+)/.exec(node.chip)?.[1])
   return generation && node.gpu_cores ? node.gpu_cores * APPLE_GPU_CORE[Math.min(generation, 5) - 1] : laptop ? 0.7 : 0.4
@@ -355,7 +356,8 @@ export function recommendCompute(snapshot, args) {
   const name = familyName(args.project_id)
   const project = snapshot.projects?.find(p => p.project_id === name)
   const local = snapshot.devices.find(d => d.local)
-  const job = jobSize(snapshot.devices, workload)
+  // The caller may know how long its job takes on the machine it asks from
+  const job = args.expected_run_s && local ? { runs: 0, size_s: args.expected_run_s * deviceSpeed(local, workload) } : jobSize(snapshot.devices, workload)
   const candidates = []
   const excluded = []
   const names = new Map([['colab', 'Colab'], ['flow', 'Flow']])

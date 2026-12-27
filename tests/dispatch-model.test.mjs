@@ -130,6 +130,19 @@ test('a report belongs to the job it is about: the pid decides, a finished job h
   assert.deepEqual(pc('ml', 88, [['fleet.progress', { workload: 'cuda_12g', progress: 0.5 }]]), [[478, 'progress']])
 })
 
+test('a caller that knows how long its job takes gets an answer for that job', () => {
+  // The PC is free in ten minutes. A short render goes elsewhere, a long one is done sooner by waiting
+  const at = expected_run_s => recommendCompute(fleet([book(), mini(), rendering(600)]), { ...render3d, project_id: 'Orbit', expected_run_s })
+  assert.equal(at(60).target_id, 'mini')
+  const long = at(7200)
+  assert.deepEqual([long.target_id, long.mode, long.wait_s], ['render', 'wait', 600])
+  const here = long.candidates.find(c => c.id === 'book')
+  assert.deepEqual([here.est_exec_s, here.exec_source, long.job.runs], [7200, 'estimate', 0])
+  assert.throws(() => at(0), /invalid expected_run_s/)
+  // Colab offers an L4 for it, with 0.8 of the speed of an RTX 4070
+  assert.equal(cost(fleet([book()]), { workload: 'cuda_12g', expected_run_s: 900 }, 'colab').est_exec_s, 1125)
+})
+
 test('finished runs teach the size of a job, not the speed of the machine they happened to run on', () => {
   const ran = (host, duration_s) => ({ host, kind: 'fleet.completed', workload: 'blender_3d', ts_ms: NOW - 1000, duration_s })
   const usual = recommendCompute(fleet([book(), mini(), tower()]), render3d)

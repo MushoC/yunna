@@ -25,7 +25,8 @@ test('dispatch plan: a job at home keeps its cores and memory in check, a job el
   const there = planFor(fleet([book({ ram_free_gb: 27 }), mini({ mirrors: [mirror] })]), build)
   assert.equal(there.route_kind, 'tailscale_ssh')
   assert.deepEqual(there.host, { os: 'macos', ssh: 'mini', workdir: '/srv/Projects/Orbit', workdir_from: 'mirror', differs_from_local: ['assets'], not_mirrored: ['models/'] })
-  assert.deepEqual(stages(there), ['check', 'run']) // nothing to copy
+  assert.deepEqual(stages(there), ['check', 'run', 'fetch']) // nothing to copy there, and only what is not mirrored to copy back
+  assert.match(there.steps[2].only_if, /not_mirrored/)
   assert.match(there.steps[0].stop_if, /another branch or commit than you/)
   assert.equal(there.backup.target_id, 'book')
   const [both] = await mirrorsOf([session({ ignore: { paths: ['/*', '!/Orbit/', '!/Orbit-wt-fix/'] } })])
@@ -34,18 +35,19 @@ test('dispatch plan: a job at home keeps its cores and memory in check, a job el
 
   const cloned = planFor(fleet([book({ ram_free_gb: 27 }), mini({ inventory: [{ kind: 'worktree', path: '~/work/fix', repo: '~/code/Orbit', bytes: 1 }] })]), build)
   assert.equal(cloned.host.workdir, '~/code/Orbit')
-  assert.deepEqual(stages(cloned), ['preflight', 'check', 'sync', 'run'])
-  assert.deepEqual(cloned.steps.filter(s => s.writes_remote).map(s => s.stage), ['sync'])
+  assert.deepEqual(stages(cloned), ['preflight', 'check', 'sync', 'run', 'fetch'])
+  assert.deepEqual(cloned.steps.filter(s => s.writes_remote).map(s => s.stage), ['sync', 'run'])
 
   const waiting = planFor(fleet([book(), mini(), rendering(80)]), { ...render3d, project_id: 'Orbit' })
-  assert.deepEqual(stages(waiting), ['wait', 'preflight', 'check', 'sync', 'run'])
+  assert.deepEqual(stages(waiting), ['wait', 'preflight', 'check', 'sync', 'run', 'fetch'])
   assert.equal(waiting.steps[0].seconds, 80)
   assert.equal(waiting.limits, undefined) // the memory that is free now says nothing about then
   // PowerShell reads all lines at once and hands on the exit code of a program
   const windows = "ssh render-win 'powershell -NoProfile -Command \"iex ([IO.StreamReader]::new([Console]::OpenStandardInput()).ReadToEnd())\"' <<'JOB'\n$ErrorActionPreference = 'Stop'\n"
   assert.equal(waiting.steps[4].run, windows + 'cd ~/Projects/Orbit/../<JOB_NAME>\n<COMMAND>\nexit $LASTEXITCODE\nJOB')
+  assert.equal(waiting.steps[5].run, 'scp -r render-win:Projects/Orbit/../<JOB_NAME>/<RESULTS> .')
   const loose = planFor(fleet([book(), mini(), tower()]), render3d)
-  assert.deepEqual(stages(loose), ['check', 'sync', 'run'])
+  assert.deepEqual(stages(loose), ['check', 'sync', 'run', 'fetch'])
   assert.equal(loose.steps[1].run, windows + 'mkdir <JOB_DIR>\nJOB\nscp -r <FILES> render-win:<JOB_DIR>/')
 })
 
@@ -56,6 +58,7 @@ test('the steps of a plan run as printed: the other machine works on the right c
   for (const dir of ['bin', 'here/Projects', 'there/Projects']) await mkdir(at(dir), { recursive: true })
   // Stands in for the other machine: the same system with another home folder
   await writeFile(at('bin/ssh'), '#!/bin/sh\nshift\ncd "$THERE" && HOME="$THERE" exec sh -c "$*"\n', { mode: 0o755 })
+  await writeFile(at('bin/scp'), '#!/bin/sh\ncp -R "$THERE/${2#*:}" "$3"\n', { mode: 0o755 })
   const env = {
     ...process.env, HOME: at('here'), THERE: at('there'), PATH: at('bin') + ':' + process.env.PATH, GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'dev', GIT_AUTHOR_EMAIL: 'dev@example.com', GIT_COMMITTER_NAME: 'dev', GIT_COMMITTER_EMAIL: 'dev@example.com',
@@ -65,7 +68,7 @@ test('the steps of a plan run as printed: the other machine works on the right c
     git clone -q ../../../origin ../../../there/Projects/Orbit && echo new > code && git commit -qam new && git worktree add -q ../Orbit-wt-fix && echo mine > ../Orbit-wt-fix/code`, '.')
   // Quotes, a pipe, several lines and a program that reads its input, as ffmpeg does
   const command = `cat > /dev/null\nprintf '%s\\n' "it's $(cat code)" | tee result\necho "nice $(ps -o nice= -p $$ | tr -d ' ')"`
-  const fill = (line, words = {}) => Object.entries({ '<COMMAND>': command, '<JOB_NAME>': 'job', '<BRANCH>': 'main', '<JOB_DIR>': 'copy', ...words }).reduce((text, [word, value]) => text.replaceAll(word, () => value), line)
+  const fill = (line, words = {}) => Object.entries({ '<COMMAND>': command, '<JOB_NAME>': 'job', '<BRANCH>': 'main', '<JOB_DIR>': 'copy', '<RESULTS>': 'result', ...words }).reduce((text, [word, value]) => text.replaceAll(word, () => value), line)
   const run = async (plan, dir) => {
     const out = {}
     for (const step of plan.steps) out[step.stage] = await sh(fill(step.run), dir)
@@ -76,25 +79,27 @@ test('the steps of a plan run as printed: the other machine works on the right c
 
   const git = planFor(machines(), build)
   assert.match((await run(git)).preflight, /ahead 1/) // the agent sees that its commit is missing on the remote
-  assert.match(await readFile(at('there/Projects/job/result'), 'utf8'), /old/)
+  assert.match(await readFile(at('here/Projects/Orbit/result'), 'utf8'), /old/) // brought back from the other machine
+  await rm(at('here/Projects/Orbit/result'))
   await sh('git push -q origin main && git -C ../../../there/Projects/Orbit worktree remove --force ../job')
   const pushed = await run(git)
   assert.equal(pushed.preflight, '## main...origin/main')
   assert.equal(pushed.run, `it's new\nnice ${nice + 5}`)
-  await assert.rejects(sh(fill(git.steps.at(-1).run, { '<COMMAND>': 'echo before\nexit 7' })), err => err.code === 7)
-  await assert.rejects(sh(fill(git.steps.at(-1).run, { '<JOB_NAME>': 'nowhere' })), err => err.stdout === '')
+  const there = git.steps.find(s => s.stage === 'run').run
+  await assert.rejects(sh(fill(there, { '<COMMAND>': 'echo before\nexit 7' })), err => err.code === 7)
+  await assert.rejects(sh(fill(there, { '<JOB_NAME>': 'nowhere' })), err => err.stdout === '')
 
   // A worktree with changes that nobody pushed, while only the main checkout is mirrored
   const [mirror] = await mirrorsOf([session({ beta: { protocol: 'ssh', host: 'mini', path: at('there/Projects'), connected: true } })])
   const copied = planFor(machines({ mirrors: [mirror] }), { ...build, project_id: 'Orbit-wt-fix' })
-  assert.deepEqual(stages(copied), ['sync', 'run'])
+  assert.deepEqual(stages(copied), ['sync', 'run', 'fetch'])
   assert.equal((await run(copied, 'here/Projects/Orbit-wt-fix')).run, `it's mine\nnice ${nice + 5}`)
-  assert.match(await readFile(at('there/copy/result'), 'utf8'), /mine/)
+  assert.match(await readFile(at('here/Projects/Orbit-wt-fix/result'), 'utf8'), /mine/)
 
   // A mirrored folder does not have to be a repository, and a job at home gets the same treatment
   await mkdir(at('there/Projects/Tide'))
   const plain = planFor(machines({ mirrors: [mirror] }), { workload: 'cpu_build', project_id: 'Tide' })
-  assert.deepEqual(stages(plain), ['check', 'run'])
+  assert.deepEqual(stages(plain), ['check', 'run', 'fetch'])
   await sh(plain.steps[0].run)
   assert.equal((await run(planFor(fleet([book()]), build))).run, `it's new\nnice ${nice + 10}`)
 })
@@ -134,10 +139,12 @@ test('dispatch plan: names that a shell could run never reach a command, and log
     assert.ok(!/touch x|`id`|;id;|; id;/.test(text), text)
   }
   const spaced = planFor(fleet([book({ ram_free_gb: 27 }), mini()]), { workload: 'cpu_build', project_id: 'Night Sky' })
-  assert.deepEqual([spaced.host.workdir, stages(spaced)], ['<JOB_DIR>', ['sync', 'run']]) // no remote, so it is copied
+  assert.deepEqual([spaced.host.workdir, stages(spaced)], ['<JOB_DIR>', ['sync', 'run', 'fetch']]) // no remote, so it is copied
   const cloned = mini({ inventory: [{ kind: 'worktree', path: '~/x', repo: '~/code/Night Sky', bytes: 1 }] })
   const known = { projects: [{ project_id: 'Night Sky', has_remote: true, asset_state: 'clear' }] }
-  assert.match(planFor(fleet([book({ ram_free_gb: 27 }), cloned], known), { workload: 'cpu_build', project_id: 'Night Sky' }).steps[1].run, /\ncd ~\/"code\/Night Sky" \|\| exit\n/)
+  const night = planFor(fleet([book({ ram_free_gb: 27 }), cloned], known), { workload: 'cpu_build', project_id: 'Night Sky' })
+  assert.match(night.steps[1].run, /\ncd ~\/"code\/Night Sky" \|\| exit\n/)
+  assert.equal(night.steps[4].run, "scp -r 'mini:code/Night Sky/../<JOB_NAME>/<RESULTS>' .")
 })
 
 test('the report lines of a plan run as printed and make the machine’s release known to the next agent', { skip: process.platform === 'win32' }, async t => {
