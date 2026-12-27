@@ -6,6 +6,7 @@ export const TRANSCRIPT_MIN_CHARS = 50
 // Default needs in GiB. Explicit MCP minima override the workload defaults.
 export const COMPUTE_WORKLOADS = Object.freeze({
   cpu_build: { ram: 4, vram: 0 },
+  code_review: { ram: 2, vram: 0 },
   video_encode: { ram: 6, vram: 4 },
   blender_3d: { ram: 10, vram: 8 },
   cuda_12g: { ram: 8, vram: 12 },
@@ -117,12 +118,12 @@ export function buildRecallToolSpecs(handlers) {
     },
     {
       name: 'yunna_get_fleet_status',
-      description: 'Read physical devices, active tasks, release estimates, potential reclaim space and Colab/Flow balances. After using a cloud pool always request its postflight check.',
+      description: 'Read physical devices, active tasks, release estimates, space, opted-in cloud, storage and studio nodes. After using a cloud pool always request its postflight check.',
       annotations: { readOnlyHint: true },
       inputSchema: {
         type: 'object', additionalProperties: false,
         properties: {
-          refresh: { type: 'boolean', description: 'Bypass the 30 second snapshot and verify both cloud balances.' },
+          refresh: { type: 'boolean', description: 'Bypass the 30 second snapshot and verify enabled cloud balances.' },
           postflight: { type: 'string', enum: ['colab', 'flow'], description: 'Force a fresh after-use check of the named pool, even with a warm cache.' },
         },
       },
@@ -136,6 +137,7 @@ export function buildRecallToolSpecs(handlers) {
         type: 'object', additionalProperties: false,
         properties: {
           workload: { type: 'string', enum: Object.keys(COMPUTE_WORKLOADS) },
+          project_id: { type:'string', minLength:1, maxLength:160, description:'Local project family. Required for cloud sandbox eligibility on CPU builds and code reviews.' },
           min_ram_gb: { type: 'number', minimum: 0 },
           min_vram_gb: { type: 'number', minimum: 0 },
           min_disk_gb: { type: 'number', minimum: 0 },

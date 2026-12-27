@@ -2,13 +2,17 @@
 import { readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { projectFiles, assetState } from './collectors/project-files.mjs'
+import { serviceNodes } from './collectors/cloud-nodes.mjs'
+import { sandboxes } from './collectors/cloud-sandboxes.mjs'
+import { archivePolicy, archivePrompt, familyName } from './lib/archive.mjs'
 import { inspectCloudAccess } from './collectors/cloud-access.mjs'
 import { providerSetup } from './collectors/providers.mjs'
 import { readCloudQuota } from './collectors/cloud-quota.mjs'
 import { boundedProbe, probeDevice, PROBE_TIMEOUT_MS, runCommand } from './collectors/fleet-probe.mjs'
 import { redactEgressJson } from './lib/egress-redact.mjs'
 import { resolveYunnaHome } from './lib/paths.mjs'
-import { cleanupPrompt, projectDevice, recommendCompute } from './projections/fleet.mjs'
+import { cleanupPrompt, fleetLayers, projectDevice, projectServices, recommendCompute } from './projections/fleet.mjs'
 import { probeTailscaleStatus } from './tailscale.mjs'
 
 const TTL_MS = 30_000
@@ -96,6 +100,7 @@ export function createFleet({
 } = {}) {
   let cached
   let pending
+  const projectPaths = new WeakMap()
   let settingsStamp
   async function sample({ refresh, postflight }) {
     const observed = now()
@@ -106,14 +111,19 @@ export function createFleet({
     const hosts = fleetTopology({ hosts: cfg.hosts, tailscale: ts, aliases, hostId, platform })
     const pools = ['colab', 'flow'].filter(id => setup.selected.has(id))
     const agentRoots = ['claude', 'codex'].filter(id => setup.selected.has(id + '_worktrees'))
-    const [results, quota, recent, access] = await Promise.all([
+    const options = { setup, homeDir, yunnaHome, now:observed, run, timeout }
+    const repos = hosts.filter(h => h.local && Array.isArray(h.repos)).flatMap(h=>h.repos)
+    const [results, quota, recent, access, files, extra, boxes] = await Promise.all([
       Promise.allSettled(hosts.map(host => host.offline
         ? Promise.reject(new Error('offline'))
         : boundedProbe(signal => probeHost({ ...host, agentRoots }, signal, run), timeout))),
       pools.length ? readCloudQuota({ yunnaHome, now: observed, refresh, postflight, run, timeout, enabled: pools })
         : { pools: [], cache_error: null },
-      activity?.(observed) ?? { sessions: [], tasks: [] },
+      activity?.(observed, setup.selected) ?? { sessions: [], tasks: [] },
       pools.length ? probeAccess({ homeDir, run, pools }) : null,
+      boundedProbe(signal => projectFiles({ homeDir, setup, repos, signal }), Math.min(timeout,3000))
+        .catch(err=>({ projects:[], archives:[], paths:new Map(), error:err.message==='probe_timeout'?'project_timeout':'project_scan_failed' })),
+      serviceNodes(options), sandboxes(options),
     ])
     const devices = hosts.map((host, i) => projectDevice(deviceData(host, results[i]), recent, observed,
       [host.host_name, ...(host.local ? [hostId, ts?.self?.host_name] : [])].filter(Boolean)))
@@ -125,12 +135,17 @@ export function createFleet({
         : colab && mode === 'profile' && access.colab_profile_supported === false ? 'unsupported'
         : pool.online ? 'ready' : 'unverified'
     }
+    const services = projectServices([...boxes,...extra], files.projects, recent)
     const snapshot = {
+      services, projects:files.projects, layers:fleetLayers(devices,quota.pools,services),
+      archive_candidates:files.archives, project_error:'error' in files ? files.error : null,
       observed_ms: observed, devices, ...quota, access, config_error: cfg.config_error ?? setup.error, discovery: Boolean(ts?.running),
       reclaim_bytes: devices.reduce((sum, d) => sum + d.reclaim_bytes, 0),
       inventory_complete: devices.every(d => d.inventory_complete),
     }
-    return redactEgressJson(snapshot).value
+    const safe = redactEgressJson(snapshot).value
+    projectPaths.set(safe, { paths: files.paths, policy: archivePolicy(setup.policy), remote: setup.local.drive?.remote })
+    return safe
   }
 
   // Age is checked on demand; no refresh timers. Postflights cannot reuse a pending preflight.
@@ -155,11 +170,26 @@ export function createFleet({
       pending = null
     }
   }
-  return status
+  return async function fleet({ project_id = null, board = false, ...options } = {}) {
+    const snapshot = await status(options)
+    const name = familyName(project_id)
+    const { paths, policy, remote } = projectPaths.get(snapshot)
+    const root = paths.get(name)
+    const check = root && snapshot.projects.some(p=>p.project_id === name && p.has_remote)
+    const prompt = board ? archivePrompt(snapshot.archive_candidates,policy,remote) : null
+    if (!check && !prompt) return snapshot
+    const state = check ? await boundedProbe(signal => assetState(root,signal,run), Math.min(3000,timeout))
+      .catch(err=>err.message === 'probe_timeout' ? 'timeout' : 'unknown') : null
+    return { ...snapshot, archive_prompt:prompt,
+      projects: check ? snapshot.projects.map(p=>p.project_id===name?{...p,asset_state:state}:p) : snapshot.projects,
+    }
+  }
 }
 
 export function fleetForBoard(snapshot, args, mount = undefined) {
   return redactEgressJson({
+    services:[], projects:[], archive_candidates:[], archive_prompt:null,
+    layers:fleetLayers(snapshot.devices,snapshot.pools,snapshot.services ?? []),
     ...snapshot, mount,
     recommendation: recommendCompute(snapshot, args),
     cleanup_prompt: cleanupPrompt(snapshot.devices, snapshot.observed_ms),

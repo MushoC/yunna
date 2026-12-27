@@ -159,9 +159,16 @@ export const API_ROUTES = Object.freeze([
           && typeof node.online === 'boolean' && Array.isArray(node.inventory) && Array.isArray(node.releases)
           && (node.eta_s === null || Number.isFinite(node.eta_s))) &&
         Array.isArray(d.pools) && d.pools.every(p => isRecord(p) && ['colab', 'flow'].includes(p.id) && typeof p.online === 'boolean') &&
+        Array.isArray(d.services) && d.services.every(s => isRecord(s) && ['cloud','studio'].includes(s.layer)
+          && typeof s.id === 'string' && typeof s.online === 'boolean'
+          && (s.kind !== 'sandbox' || !('balance' in s || 'balance_credits' in s || 'balance_ccu' in s))) &&
+        isRecord(d.layers) && ['personal','cloud','studio'].every(layer => Array.isArray(d.layers[layer])
+          && d.layers[layer].every(id => typeof id === 'string')) &&
+        Array.isArray(d.projects) && d.projects.every(p => isRecord(p) && typeof p.project_id === 'string' && Array.isArray(p.domains)) &&
+        Array.isArray(d.archive_candidates) && (d.archive_prompt === null || typeof d.archive_prompt === 'string') &&
         isRecord(d.recommendation) && Array.isArray(d.recommendation.candidates) && Array.isArray(d.recommendation.excluded) &&
         Number.isFinite(d.reclaim_bytes) && (d.cleanup_prompt === null || typeof d.cleanup_prompt === 'string'),
-      'fleet.status', 'expected fleet snapshot, route and cleanup inventory')
+      'fleet.status', 'expected opted-in layers, projects, route and manifests')
     },
   },
   {

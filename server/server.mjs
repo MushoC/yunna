@@ -158,7 +158,7 @@ export function createYunnaServer({
   const startedAtMs = now()
   const getFleet = probeFleet ?? createFleet({
     yunnaHome, homeDir, hostId: hostDb.hostId, now, probeTailscale,
-    activity: ts => readFleetActivity(hostDb.db, ts),
+    activity: (ts,selected) => readFleetActivity(hostDb.db, ts,selected),
   })
   const resolveProject = createProjectResolver()
   const sseHub = createSseHub()
@@ -407,13 +407,18 @@ export function createYunnaServer({
         if (!Object.hasOwn(COMPUTE_WORKLOADS, workload) || (postflight && !['colab', 'flow'].includes(postflight))) {
           return sendJson(res, 400, { error: 'Unknown workload or cloud provider' }, cors)
         }
-        const snapshot = await getFleet({ refresh: url.searchParams.get('refresh') === 'true', postflight })
+        const project_id = url.searchParams.get('project_id')
+        if (project_id != null && (!project_id.trim() || project_id.length > 160 || /[\\/\x00-\x1f]/.test(project_id))) {
+          return sendJson(res, 400, { error:'Invalid project' }, cors)
+        }
+        const snapshot = await getFleet({ refresh: url.searchParams.get('refresh') === 'true', postflight, project_id,
+          board:isLoopbackAddress(req.socket.remoteAddress) })
         // A worktree checkout is usable without a global install. Only this machine can use its local paths.
         const mount = isLoopbackAddress(req.socket.remoteAddress) ? {
           command: process.execPath, args: [path.resolve(__dirname, '../bin/yunna-agy-bridge.mjs'), '--stdio'],
           env: { YUNNA_HOME: yunnaHome, YUNNA_PORT: String(req.socket.localPort) },
         } : undefined
-        return sendJson(res, 200, fleetForBoard(snapshot, { workload }, mount), cors)
+        return sendJson(res, 200, fleetForBoard(snapshot, { workload, project_id }, mount), cors)
       }
 
       // 7. Sessions & timelines & topic linking

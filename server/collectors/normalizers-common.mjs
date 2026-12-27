@@ -334,3 +334,19 @@ export function ingestNormalized(hostDb, normalized) {
     : { inserted: 0, ignored: 0 }
   return { events: eventsRes, links: linksRes }
 }
+
+// Preserve only numeric host quota signals. A missing quota remains unknown.
+export function hostWindows(raw) {
+  if (!raw || typeof raw !== 'object') return {}
+  const windows = []
+  for (const name of ['primary','secondary','five_hour','seven_day']) {
+    const data = raw[name]
+    const percent = data?.used_percent ?? data?.utilization
+    const minutes = data?.window_minutes ?? (name === 'five_hour' ? 300 : name === 'seven_day' ? 10080 : null)
+    const reset = typeof data?.resets_at === 'string' ? Date.parse(data.resets_at) : data?.resets_at * 1000
+    if (Number.isFinite(percent) && percent >= 0 && Number.isFinite(minutes) && minutes > 0 && Number.isFinite(reset)) {
+      windows.push({ minutes, used_percent: percent, reset_ms:reset })
+    }
+  }
+  return windows.length ? { host_windows: windows } : {}
+}

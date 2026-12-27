@@ -158,9 +158,10 @@ export async function providerSetup({ yunnaHome, homeDir, config = null, env = p
     const enabled = !settings.invalid && !local.invalid && opted && (d.independent || settings.enabled_collectors?.[d.host] !== false)
     return { ...d, enabled }
   })
+  const blocks = [local, settings].filter(s => Object.hasOwn(s, 'archive_blocklist')).map(s => s.archive_blocklist)
   const policy = {
     archive_allowlist: local.archive_allowlist ?? settings.archive_allowlist ?? [],
-    archive_blocklist: [local.archive_blocklist, settings.archive_blocklist].filter(a => a != null),
+    archive_blocklist: blocks.every(Array.isArray) ? blocks.flat() : null,
   }
   return {
     catalog: redactEgressJson(catalog).value, cli, commands, custom, local, policy,

@@ -10,6 +10,7 @@ import {
   extractTextFromContent,
   INFERRED_DURATION_MAX_MS,
   inferProviderFromModel,
+  hostWindows,
   isKnownApiSession,
   nullableFiniteInt,
   parseJsonLine,
@@ -283,6 +284,7 @@ export function normalizeCodexLine(lineOrObj, state, ctx = {}) {
       attrs_json: JSON.stringify({
         cwd: state.cwd,
         source_path: ctx.rawRef?.path ?? null,
+        ...hostWindows(payload.rate_limits),
         ...(inferredDurationMs !== null ? { duration_inferred: true } : {}),
         ...withTitle(codexTitleOf(ctx, state.sessionId)),
       }),
@@ -293,4 +295,3 @@ export function normalizeCodexLine(lineOrObj, state, ctx = {}) {
 
   return { events: [], links: [] }
 }
-

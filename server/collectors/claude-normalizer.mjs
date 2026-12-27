@@ -8,6 +8,7 @@ import {
   clipSummary,
   extractTextFromContent,
   inferProviderFromModel,
+  hostWindows,
   isKnownApiSession,
   nativeTitleOf,
   nullableFiniteInt,
@@ -227,6 +228,7 @@ export function normalizeClaudeLine(lineOrObj, ctx = {}) {
         request_id: obj.requestId ?? null,
         cwd: obj.cwd ?? ctx.cwd ?? null,
         source_path: ctx.rawRef?.path ?? null,
+        ...hostWindows(obj.rate_limits ?? msg.rate_limits ?? usage?.rate_limits),
         ...(isDuplicateCall ? { usage_of: dedupKey } : {}),
         ...(inferredDurationMs !== null ? { duration_inferred: true } : {}),
         ...withTitle(title),
@@ -238,4 +240,3 @@ export function normalizeClaudeLine(lineOrObj, ctx = {}) {
 
   return { events: [], links }
 }
-

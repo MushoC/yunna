@@ -701,12 +701,12 @@ function errorResult(text, extra = undefined) {
   return redactEgressJson({ isError: true, content: [{ type: 'text', text }], ...(extra ? { structuredContent: extra } : {}) }).value
 }
 
-async function fleetActivity(file, ts) {
+async function fleetActivity(file, ts, selected) {
   const [dbFile, wal, shm] = await Promise.all([file, file + '-wal', file + '-shm'].map(f => fs.promises.stat(f, { throwIfNoEntry: false })))
   if (!dbFile) return { sessions: [], tasks: [] }
   const db = openReadOnlyDb(file, !wal && !shm)
   try {
-    return readFleetActivity(db, ts)
+    return readFleetActivity(db, ts, selected)
   } finally {
     db.close()
   }
@@ -718,7 +718,7 @@ function recallFleet(file, env, now) {
   if (fleetCache?.file !== file || fleetCache.home !== home) {
     fleetCache = {
       file, home,
-      status: createFleet({ yunnaHome: home, hostId: env.YUNNA_HOST_ID, now, activity: ts => fleetActivity(file, ts) }),
+      status: createFleet({ yunnaHome: home, hostId: env.YUNNA_HOST_ID, now, activity: (ts,selected) => fleetActivity(file, ts, selected) }),
     }
   }
   return fleetCache.status
@@ -731,7 +731,7 @@ async function getFleetStatus(getFleet, args) {
 
 async function getRecommendation(getFleet, args) {
   computeNeeds(args)
-  const snapshot = await getFleet()
+  const snapshot = await getFleet(args.project_id ? { project_id:args.project_id } : undefined)
   return { observed_ms: snapshot.observed_ms, ...recommendCompute(snapshot, args) }
 }
 

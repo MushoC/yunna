@@ -1,4 +1,5 @@
 import { BRIDGE_NAMES, COMPUTE_WORKLOADS, FLOW_OPERATIONS } from '../contracts/recall-tools.mjs'
+import { familyName } from '../lib/archive.mjs'
 import { canonicalizeProjectName } from '../lib/canonical-project.mjs'
 import { redactEgressText } from '../lib/egress-redact.mjs'
 
@@ -6,7 +7,7 @@ const RECENT_MS = 10 * 60_000
 const valid = n => Number.isFinite(n) && n >= 0
 const sameHost = (a, b) => String(a).toLowerCase() === String(b).toLowerCase()
 
-export function readFleetActivity(db, now) {
+export function readFleetActivity(db, now, selected = new Set()) {
   const sessions = db.prepare(`
     SELECT origin_host, source_app, project_id, last_ms FROM sessions_view
     WHERE last_ms BETWEEN ? AND ? AND state NOT IN ('closed', 'archived', 'deleted', 'failed')
@@ -31,7 +32,51 @@ export function readFleetActivity(db, now) {
       if (!(err instanceof SyntaxError)) throw err
     }
   }
-  return { sessions, tasks }
+  const rolling = {}
+  for (const host of ['claude','codex']) {
+    if (!selected.has(host + '_cloud')) continue
+    const apps = host === 'claude' ? ['claude_code','claude_cli'] : ['codex_cli','codex']
+    const since = now - 7 * 86400_000
+    const totals = db.prepare(`SELECT COUNT(*) AS calls_7d, COUNT(*) FILTER (WHERE ts_ms >= ?) AS calls_5h
+      FROM trace_events INDEXED BY idx_te_source_ts WHERE source_kind='cli' AND source_app IN (?, ?)
+      AND kind='llm.call' AND ts_ms BETWEEN ? AND ?`).get(now-5*3600_000,...apps,since,now)
+    const latest = db.prepare(`SELECT ts_ms, attrs_json FROM trace_events INDEXED BY idx_te_source_ts
+      WHERE source_kind='cli' AND source_app IN (?, ?) AND ts_ms BETWEEN ? AND ?
+      AND kind='llm.call' AND instr(attrs_json, '"host_windows"') > 0 ORDER BY ts_ms DESC LIMIT 1`).get(...apps,since,now)
+    const raw = latest && JSON.parse(String(latest.attrs_json)).host_windows
+    const windows = Array.isArray(raw) ? raw.filter(w=>w?.reset_ms > now && valid(w.used_percent) && valid(w.minutes))
+      .map(w=>({ minutes:w.minutes, used_percent:w.used_percent, reset_ms:w.reset_ms })) : []
+    rolling[host] = { ...totals, windows, observed_ms: windows.length ? latest.ts_ms : null }
+  }
+  return { sessions, tasks, rolling }
+}
+
+export function projectServices(services, projects, activity) {
+  return services.map(node=>{
+    if (node.kind === 'sandbox') {
+      const host = node.host
+      const count = activity.sessions.filter(s=>s.source_app === host || s.source_app?.startsWith(host + '_')).length
+      const rolling = activity.rolling?.[host] ?? null
+      return { ...node, host_sessions:count, rolling, limited: Boolean(rolling?.windows.some(w=>w.used_percent>=100)) }
+    }
+    if (node.kind === 'port') {
+      const names = projects.filter(p=>p.code_port===node.id).map(p=>p.project_id)
+      return { ...node, projects:names, online:names.length>0 }
+    }
+    if (node.kind === 'egress') {
+      const domains = [...new Set(projects.flatMap(p=>p.egress?.[node.id] ?? []))]
+      return { ...node, domains, installed:node.online, online:node.online || domains.length>0 }
+    }
+    return node
+  })
+}
+
+export function fleetLayers(devices, pools, services) {
+  return {
+    personal: devices.map(d=>d.id),
+    cloud: [...pools.filter(p=>p.id==='colab'), ...services.filter(s=>s.layer==='cloud')].map(n=>n.id),
+    studio: [...pools.filter(p=>p.id==='flow'), ...services.filter(s=>s.layer==='studio')].map(n=>n.id),
+  }
 }
 
 function releaseFor(proc, tasks, now) {
@@ -99,6 +144,8 @@ export function computeNeeds(args) {
   if (args.flow_operation != null && (workload !== 'veo_video' || !FLOW_OPERATIONS.includes(args.flow_operation))) {
     throw new RangeError('invalid flow_operation')
   }
+  if (args.project_id != null && (typeof args.project_id !== 'string' || args.project_id.length > 160
+      || !canonicalizeProjectName(args.project_id))) throw new RangeError('invalid project_id')
   const preset = COMPUTE_WORKLOADS[workload]
   const ram = args.min_ram_gb ?? preset.ram
   const vram = args.min_vram_gb ?? preset.vram
@@ -142,7 +189,7 @@ function deviceSlot(node, needs) {
 export function recommendCompute(snapshot, args) {
   const needs = computeNeeds(args)
   const { workload, vram } = needs
-  const build = workload === 'cpu_build'
+  const build = workload === 'cpu_build' || workload === 'code_review'
   const candidates = []
   const excluded = []
   for (const node of snapshot.devices) {
@@ -157,7 +204,26 @@ export function recommendCompute(snapshot, args) {
     candidates.push({ id: node.id, ...slot, rank, preferred })
   }
   const provider = workload === 'veo_video' ? 'flow' : 'colab'
-  const pool = snapshot.pools.find(p => p.id === provider)
+  if (build) {
+    const name = familyName(args.project_id)
+    const project = snapshot.projects?.find(p=>p.project_id === name)
+    const local = snapshot.devices.find(d=>d.local)
+    const pressure = local?.online && valid(local.ram_free_gb) && valid(local.ram_total_gb)
+      && (local.ram_free_gb < local.ram_total_gb * .35 + needs.ram || (valid(local.memory_free_pct) && local.memory_free_pct < 35))
+    for (const box of snapshot.services?.filter(n=>n.kind==='sandbox') ?? []) {
+      const reason = !project ? 'unknown_project' : !project.has_remote ? 'no_remote'
+        : project.asset_state !== 'clear' ? project.asset_state === 'local_large_assets' ? 'local_large_assets' : 'assets_unverified'
+        : !pressure ? 'local_capacity' : vram > 0 ? 'cpu_only' : !box.online ? 'cli_unavailable'
+        : box.limited ? 'host_limit' : null
+      if (reason) { excluded.push({ id:box.id, reason }); continue }
+      const review = workload === 'code_review' && box.capabilities.ultrareview
+      candidates.push({ id:box.id, source:'sandbox', wait_s:null, rank:1, preferred:review,
+        host_sessions:box.host_sessions, check_window:!box.rolling?.windows.length,
+        cli:box.host === 'codex' ? 'codex exec --cloud' : review ? 'claude ultrareview --json' : 'claude --cloud',
+      })
+    }
+  }
+  const pool = !build && snapshot.pools.find(p => p.id === provider)
   if (pool) {
     const balance = pool.balance_ccu ?? pool.balance_credits
     const reason = !pool.online ? 'quota_unverified' : !(balance > pool.safe_watermark) ? 'watermark'
@@ -183,7 +249,7 @@ export function recommendCompute(snapshot, args) {
     : emergency && workload !== 'veo_video' ? 'relay' : first.source
   const cloud = first?.source === 'cloud'
   const relay = Boolean(args.flow_operation)
-  const route_mode = !first ? null : !cloud ? 'local_host' : relay ? 'antigravity_relay' : 'direct_cli'
+  const route_mode = !first ? null : first.source === 'sandbox' ? 'direct_cli' : !cloud ? 'local_host' : relay ? 'antigravity_relay' : 'direct_cli'
   const bridge = cloud ? {
     tool: relay ? BRIDGE_NAMES.relay : BRIDGE_NAMES[provider],
     arguments: relay ? { provider, operation: args.flow_operation } : provider === 'colab' ? { gpu: first.accelerator } : {},
@@ -192,7 +258,7 @@ export function recommendCompute(snapshot, args) {
     binding_status: pool.binding?.status ?? 'unbound', postflight: provider,
   } : null
   return {
-    workload, needs, mode, route_mode, bridge, target_id: first?.id ?? null, fallback_id: second?.id ?? null,
+    workload, needs, mode, route_mode, bridge, host_cli:first?.cli ?? null, target_id: first?.id ?? null, fallback_id: second?.id ?? null,
     wait_s: first?.wait_s ?? null, candidates: candidates.map(({ rank, preferred, ...c }) => c), excluded,
   }
 }
