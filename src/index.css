@@ -187,6 +187,12 @@
 }
 .board-header .board-ledger { margin-right: auto; font-size: var(--fs-13); gap: 20px; }
 .board-header h1 { font-size: 22px; }
+.usage-model-grid {
+  display: grid;
+  grid-template-columns: minmax(175px, 1.35fr) minmax(130px, 1fr) 62px 78px 84px 96px 76px 92px;
+  align-items: center;
+  gap: 12px;
+}
 .board-ledger {
   display: inline-flex;
   align-items: center;

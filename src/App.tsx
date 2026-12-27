@@ -201,11 +201,11 @@ export function App() {
             </button>
           </div>
           <button
-            onClick={() => void loadConfig(true)} title="采集源与引导设置"
+            onClick={() => void loadConfig(true)} title="采集源与节点"
             className="flex lg:w-full items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">采集源与引导设置</span>
+            <span className="hidden lg:inline">采集源与节点</span>
           </button>
           {setup && <Version setup={setup} active={ready && !showWizard} />}
         </div>

@@ -331,8 +331,13 @@ export interface TraceEventRow {
   tokens_cache_wr: number | null
   tokens_reasoning: number | null
   cost_usd: number | null
+  est_cost_usd?: number | null
   summary_text: string | null
   attrs_json: string | null
+  root_session_id?: string | null
+  session_title?: string | null
+  session_model?: string | null
+  resolved_project?: string | null
 }
 
 export interface CacheBucketMetrics {

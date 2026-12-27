@@ -4,6 +4,7 @@ import {
   formatClock,
   formatPercent,
   formatRelativeTime,
+  formatStepKind,
   formatTokens,
   formatToolLabel,
   formatUsd,
@@ -155,10 +156,10 @@ export function BoardPage({
       <div className="board-pulse">
         <div className="min-w-0">
           <div className="flex items-center justify-between gap-2 text-11 text-muted-foreground">
-            <h2 className="text-13 font-semibold text-foreground">24 小时活跃声波</h2>
-            <span>缓存命中 {formatPercent(board?.totals.cache_hit_rate)}
+            <h2 className="text-13 font-semibold text-foreground">24h 活跃声波</h2>
+            <span>命中 {formatPercent(board?.totals.cache_hit_rate)}
               {board?.totals.net_savings_usd != null && (
-                <span className="ml-2 text-ok">约省 {formatUsd(board.totals.net_savings_usd)}</span>
+                <span className="ml-2 text-ok">省 {formatUsd(board.totals.net_savings_usd)}</span>
               )}
             </span>
           </div>
@@ -201,14 +202,22 @@ export function BoardPage({
           </button>
           <div className="mt-2 space-y-1 text-12">
             {!latest.length && <span className="text-muted-foreground">{historyFailed ? '历史事件加载失败' : '暂无事件'}</span>}
-            {latest.map(ev => (
-              <div key={ev.event_id} className="pulse-event flex min-w-0 items-center gap-2">
-                <time className="shrink-0 whitespace-nowrap font-mono text-11 text-muted-foreground">{formatClock(ev.ts_ms)}</time>
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: routeColorVar(ev.source_app) }} />
-                <span className="min-w-0 max-w-[25%] shrink-0 truncate text-muted-foreground">{singleLine(ev.origin_host || formatToolLabel(ev.source_app), 48)}</span>
-                <span className="min-w-0 truncate" title={singleLine(ev.summary_text, 240)}>{singleLine(ev.summary_text || ev.model || ev.kind, 160)}</span>
-              </div>
-            ))}
+            {latest.map(ev => {
+              const headline = singleLine(
+                ev.session_title
+                  ? `${ev.session_title} · ${ev.summary_text || ev.model || formatStepKind(ev.kind)}`
+                  : (ev.summary_text || ev.model || formatStepKind(ev.kind)),
+                160,
+              )
+              return (
+                <div key={ev.event_id} className="pulse-event flex min-w-0 items-center gap-2">
+                  <time className="shrink-0 whitespace-nowrap font-mono text-11 tabular-nums text-muted-foreground">{formatClock(ev.ts_ms)}</time>
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: routeColorVar(ev.source_app) }} />
+                  <span className="min-w-0 max-w-[25%] shrink-0 truncate text-muted-foreground">{singleLine(ev.origin_host || formatToolLabel(ev.source_app), 48)}</span>
+                  <span className="min-w-0 truncate" title={headline}>{headline}</span>
+                </div>
+              )
+            })}
           </div>
         </section>
       </div>
@@ -326,7 +335,10 @@ const TopicHistory = memo(function TopicHistory({ board, onRefresh, projects, on
     <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-baseline gap-3 pt-1">
         <h2 className="text-14 font-semibold">话题追溯</h2>
-        <span className="text-12 text-muted-foreground">{board?.totals.active_sessions ?? 0} 个活跃会话 · {board?.totals.cross_device_topics ?? 0} 个跨设备话题</span>
+        <span className="text-12 text-muted-foreground">
+          {board?.totals.active_sessions ?? 0} 个活跃会话
+          {(board?.totals.cross_device_topics ?? 0) > 0 ? ` · ${board?.totals.cross_device_topics} 个跨设备` : ''}
+        </span>
       </div>
       <TopicFilters index={index} scope={current} onScope={next => setScope(resolveScope(index, next))}
         search={search} onSearch={setSearch} />
@@ -474,10 +486,10 @@ const TopicHistory = memo(function TopicHistory({ board, onRefresh, projects, on
                         <Laptop className="h-3 w-3 shrink-0" /> <span className="truncate">{singleLine(selectedTopic.hosts.join(' / '), 90)}</span>
                       </span>
                       {selectedTopic.cross_device && (
-                        <span className="rounded-full bg-info/15 px-2 py-0.5 font-medium text-info">跨设备同话题</span>
+                        <span className="rounded-full bg-info/15 px-2 py-0.5 font-medium text-info">跨设备</span>
                       )}
                       {selectedTopic.cross_tool && (
-                        <span className="rounded-full bg-primary/15 px-2 py-0.5 font-medium text-primary">跨产品换乘</span>
+                        <span className="rounded-full bg-primary/15 px-2 py-0.5 font-medium text-primary">多工具接力</span>
                       )}
                     </div>
                     <h2 className="topic-title mt-2 min-w-0 text-14 font-semibold leading-snug text-foreground">

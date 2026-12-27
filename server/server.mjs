@@ -165,9 +165,116 @@ export function createYunnaServer({
   const resolveProject = createProjectResolver()
   const sseHub = createSseHub()
 
+  function enrichEventsAttribution(rawRows) {
+    if (!Array.isArray(rawRows) || rawRows.length === 0 || !hostDb?.db) return rawRows
+    const sids = new Set()
+    const tids = new Set()
+    for (const r of rawRows) {
+      if (typeof r.session_id === 'string' && r.session_id && r.session_id !== 'default') sids.add(r.session_id)
+      if (typeof r.trace_id === 'string' && r.trace_id) tids.add(r.trace_id)
+    }
+    const bySession = new Map()
+    const byTrace = new Map()
+    try {
+      if (sids.size > 0) {
+        const found = hostDb.db.prepare(`
+          SELECT sv.session_id, sv.trace_id, sv.parent_session_id, sv.project_id, sv.cwd,
+                 sv.source_app, sv.title, sv.first_preview, sv.last_model
+          FROM json_each(?) AS j
+          JOIN sessions_view AS sv ON sv.session_id = j.value
+        `).all(JSON.stringify([...sids]))
+        for (const sv of found) {
+          bySession.set(sv.session_id, sv)
+          if (sv.trace_id && !byTrace.has(sv.trace_id)) byTrace.set(sv.trace_id, sv)
+        }
+        // Hop parent_session_id up to 3 levels so subagent turns inherit root conversation title & project
+        for (let hop = 0; hop < 3; hop += 1) {
+          const missingParents = []
+          for (const sv of bySession.values()) {
+            if (sv.parent_session_id && !bySession.has(sv.parent_session_id)) missingParents.push(sv.parent_session_id)
+          }
+          if (missingParents.length === 0) break
+          const parents = hostDb.db.prepare(`
+            SELECT sv.session_id, sv.trace_id, sv.parent_session_id, sv.project_id, sv.cwd,
+                   sv.source_app, sv.title, sv.first_preview, sv.last_model
+            FROM json_each(?) AS j
+            JOIN sessions_view AS sv ON sv.session_id = j.value
+          `).all(JSON.stringify([...new Set(missingParents)]))
+          if (parents.length === 0) break
+          for (const p of parents) bySession.set(p.session_id, p)
+        }
+      }
+      const unmappedTraces = [...tids].filter(t => !byTrace.has(t))
+      if (unmappedTraces.length > 0) {
+        const byTr = hostDb.db.prepare(`
+          SELECT sv.session_id, sv.trace_id, sv.parent_session_id, sv.project_id, sv.cwd,
+                 sv.source_app, sv.title, sv.first_preview, sv.last_model
+          FROM json_each(?) AS j
+          JOIN sessions_view AS sv ON sv.trace_id = j.value
+        `).all(JSON.stringify(unmappedTraces))
+        for (const sv of byTr) {
+          if (!bySession.has(sv.session_id)) bySession.set(sv.session_id, sv)
+          if (sv.trace_id && !byTrace.has(sv.trace_id)) byTrace.set(sv.trace_id, sv)
+        }
+      }
+    } catch (err) {
+      console.warn(`[yunna-events] session attribution lookup skipped: ${err instanceof Error ? err.message : String(err)}`)
+    }
+
+    const rootOf = sid => {
+      let cur = sid
+      const seen = new Set([cur])
+      while (bySession.has(cur)) {
+        const next = bySession.get(cur)?.parent_session_id
+        if (!next || seen.has(next)) break
+        seen.add(next)
+        cur = next
+      }
+      return cur
+    }
+
+    return rawRows.map((r, idx) => {
+      const sid = typeof r.session_id === 'string' && r.session_id && r.session_id !== 'default' ? r.session_id : null
+      const sv = (sid ? bySession.get(sid) : null) ?? (r.trace_id ? byTrace.get(r.trace_id) : null) ?? null
+      const rootSid = sid ? rootOf(sid) : (sv?.session_id ? rootOf(sv.session_id) : null)
+      const rootSv = rootSid ? bySession.get(rootSid) ?? sv : sv
+      const rawTitle = (rootSv?.title || sv?.title || rootSv?.first_preview || sv?.first_preview || '').trim()
+      const sessionTitle = rawTitle && rawTitle !== sid && rawTitle !== rootSid ? rawTitle : null
+      const sessionModel = r.model || sv?.last_model || rootSv?.last_model || null
+      let attrCwd = null
+      if (!rootSv?.cwd && !sv?.cwd && typeof r.attrs_json === 'string' && r.attrs_json.includes('"cwd"')) {
+        try {
+          const parsed = JSON.parse(r.attrs_json)
+          if (typeof parsed?.cwd === 'string') attrCwd = parsed.cwd
+        } catch (err) {
+          void err
+        }
+      }
+      const resolvedProject = resolveProject(
+        rootSv?.project_id ?? sv?.project_id ?? r.project_id,
+        rootSv?.cwd ?? sv?.cwd ?? attrCwd,
+      )
+      let estCostUsd = typeof r.cost_usd === 'number' && r.cost_usd > 0 ? r.cost_usd : null
+      if (estCostUsd === null && sessionModel && pricingService?.priceUsage &&
+          (r.tokens_in || r.tokens_out || r.tokens_cache_rd || r.tokens_cache_wr)) {
+        const priced = pricingService.priceUsage(sessionModel, r)
+        if (priced.priced && typeof priced.usd === 'number' && priced.usd > 0) estCostUsd = priced.usd
+      }
+      return {
+        id: typeof r.id === 'number' ? r.id : (typeof r.seq === 'number' ? r.seq : idx + 1),
+        ...r,
+        root_session_id: rootSid,
+        session_title: sessionTitle,
+        session_model: sessionModel,
+        resolved_project: resolvedProject ?? r.project_id ?? null,
+        est_cost_usd: estCostUsd,
+      }
+    })
+  }
+
   const onEventsCommitted = (events, meta = {}) => {
     if (!Array.isArray(events) || events.length === 0) return
-    sseHub.publishTraceEvents(events, meta)
+    sseHub.publishTraceEvents(enrichEventsAttribution(events), meta)
   }
 
   const syncEngine = createSyncDeltaEngine({
@@ -531,7 +638,7 @@ export function createYunnaServer({
         const q = (url.searchParams.get('q') || '').trim()
         const limit = parseIntParam(url, 'limit', 100, { min: 1, max: 500 })
         if (!q) return sendJson(res, 200, { events: [], total: 0 }, cors)
-        const hits = hostDb.searchEventsFts(q, limit)
+        const hits = enrichEventsAttribution(hostDb.searchEventsFts(q, limit))
         return sendJson(res, 200, { events: hits, total: hits.length }, cors)
       }
 
@@ -577,7 +684,7 @@ export function createYunnaServer({
         `).all(...params, limit)
         const lastRow = rows.length === limit ? rows[rows.length - 1] : null
         const nextCursor = lastRow ? `${lastRow.ts_ms}:${lastRow.seq}` : null
-        return sendJson(res, 200, { events: rows, next_cursor: nextCursor }, cors)
+        return sendJson(res, 200, { events: enrichEventsAttribution(rows), next_cursor: nextCursor }, cors)
       }
 
       // 9. Usage & Cache Analytics (two strictly separated ledgers + full-denominator cache hit rate)

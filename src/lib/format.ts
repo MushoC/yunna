@@ -100,3 +100,46 @@ export function singleLine(text: string | null | undefined, maxLen = 140): strin
   const cut = cleaned.charCodeAt(end)
   return cleaned.slice(0, cut >= 0xdc00 && cut <= 0xdfff ? end - 1 : end) + '…'
 }
+
+const STEP_LABELS: Record<string, string> = {
+  'turn.user': '用户提问',
+  'turn.assistant': '助手响应',
+  'llm.call': '模型推理',
+  'tool.call': '工具执行',
+  'tool.result': '工具返回',
+  'session.start': '开启会话',
+  'session.created': '新建会话',
+  'session.end': '结束会话',
+  'session.topic.linked': '话题归并',
+  'peer.run': '跨端委派',
+  'cloud.run': '云端算力',
+}
+
+export function formatStepKind(kind: string | null | undefined): string {
+  if (!kind) return '事件'
+  const k = kind.toLowerCase()
+  if (STEP_LABELS[k]) return STEP_LABELS[k]
+  if (k.startsWith('tool.')) return '工具调用'
+  if (k.startsWith('llm.')) return '模型推理'
+  if (k.startsWith('turn.')) return '对话轮次'
+  if (k.startsWith('session.')) return '会话事件'
+  return kind
+}
+
+export function inferVendorLabel(
+  provider: string | null | undefined,
+  model: string | null | undefined,
+  sourceApp: string | null | undefined,
+): string {
+  const p = (provider || '').toLowerCase()
+  const m = (model || '').toLowerCase()
+  const s = (sourceApp || '').toLowerCase()
+  if (p.includes('anthropic') || m.includes('claude') || s.includes('claude')) return 'Anthropic'
+  if (p.includes('openai') || m.includes('gpt') || m.includes('codex') || m.startsWith('o1') || m.startsWith('o3') || m.startsWith('o4') || s.includes('codex')) return 'OpenAI'
+  if (p.includes('google') || p.includes('gemini') || m.includes('gemini') || s.includes('antigravity') || s === 'agy') return 'Google'
+  if (p.includes('moonshot') || p.includes('kimi') || m.includes('kimi') || m.includes('moonshot') || s.includes('kimi')) return 'Moonshot'
+  if (p.includes('deepseek') || m.includes('deepseek')) return 'DeepSeek'
+  if (p.includes('zhipu') || m.includes('glm')) return 'Zhipu'
+  if (p.includes('minimax') || m.includes('minimax')) return 'MiniMax'
+  return provider ? singleLine(provider, 24) : formatToolLabel(sourceApp)
+}

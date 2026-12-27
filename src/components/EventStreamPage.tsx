@@ -1,6 +1,16 @@
 import { memo, useEffect, useMemo, useState } from 'react'
-import { ChevronDown, ChevronRight, Pause, Play, RefreshCw, Search, X } from 'lucide-react'
-import { formatClock, formatDurationMs, formatTokens, formatUsd, singleLine } from '../lib/format'
+import { ChevronDown, ChevronRight, FolderGit2, Laptop, Pause, Play, RefreshCw, Search, X } from 'lucide-react'
+import {
+  formatClock,
+  formatDurationMs,
+  formatPercent,
+  formatStepKind,
+  formatTokens,
+  formatToolLabel,
+  formatUsd,
+  inferVendorLabel,
+  singleLine,
+} from '../lib/format'
 import { yunnaApi, type TraceEventRow } from '../lib/stream-client'
 import { SelectPopover } from './SelectPopover'
 import { VendorBadge } from './VendorMark'
@@ -11,7 +21,168 @@ interface EventStreamPageProps {
   knownHosts: string[]
 }
 
+interface ParsedAttrs {
+  toolName: string | null
+  command: string | null
+  filePath: string | null
+  cwd: string | null
+  gitBranch: string | null
+  promptPreview: string | null
+}
+
+function parseEventAttrs(raw: string | null): ParsedAttrs {
+  const empty: ParsedAttrs = {
+    toolName: null,
+    command: null,
+    filePath: null,
+    cwd: null,
+    gitBranch: null,
+    promptPreview: null,
+  }
+  if (!raw || raw === '{}') return empty
+  try {
+    const o: unknown = JSON.parse(raw)
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return empty
+    const rec: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(o)) rec[k] = v
+    const str = (key: string) => (typeof rec[key] === 'string' && String(rec[key]).trim() ? String(rec[key]).trim() : null)
+    return {
+      toolName: str('tool_name') ?? str('tool') ?? str('name'),
+      command: str('command') ?? str('cmd'),
+      filePath: str('file_path') ?? str('path') ?? str('target_file'),
+      cwd: str('cwd'),
+      gitBranch: str('git_branch') ?? str('branch'),
+      promptPreview: str('prompt') ?? str('text') ?? str('message') ?? str('task_title'),
+    }
+  } catch (err) {
+    void err
+    return empty
+  }
+}
+
+const ULID_LIKE_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/i
+const INLINE_TOOL_RE = /^\[tool:([^\]]+)\]$/i
+
+interface StepSemantics {
+  label: string
+  tone: 'prompt' | 'llm' | 'tool' | 'plumbing' | 'error'
+  inlineTools: string | null
+}
+
+function classifyStepSemantics(ev: TraceEventRow, attrs: ParsedAttrs): StepSemantics {
+  const sum = (ev.summary_text || '').trim()
+  const hasHumanSum = Boolean(sum && !ULID_LIKE_RE.test(sum))
+  const toolMatch = INLINE_TOOL_RE.exec(sum)
+  const inlineTools = toolMatch ? toolMatch[1].trim() : null
+
+  if (ev.status === 'error') {
+    return { label: formatStepKind(ev.kind), tone: 'error', inlineTools }
+  }
+  if (ev.kind === 'turn.user') {
+    if (hasHumanSum || attrs.promptPreview) {
+      return { label: '用户提问', tone: 'prompt', inlineTools: null }
+    }
+    return { label: '工具回传', tone: 'plumbing', inlineTools: null }
+  }
+  if (ev.kind === 'turn.assistant') {
+    if (inlineTools || attrs.toolName) {
+      return { label: '工具调用', tone: 'tool', inlineTools }
+    }
+    if (hasHumanSum) {
+      return { label: '助手响应', tone: 'llm', inlineTools: null }
+    }
+    return { label: '思维块', tone: 'plumbing', inlineTools: null }
+  }
+  if (ev.kind === 'llm.call') {
+    return { label: '模型推理', tone: 'llm', inlineTools: null }
+  }
+  if (ev.kind.startsWith('tool.')) {
+    return { label: formatStepKind(ev.kind), tone: 'tool', inlineTools }
+  }
+  return { label: formatStepKind(ev.kind), tone: 'plumbing', inlineTools }
+}
+
+function humanizeStepDetail(ev: TraceEventRow, attrs: ParsedAttrs, insideGroup = false): string {
+  const sum = (ev.summary_text || '').trim()
+  const sem = classifyStepSemantics(ev, attrs)
+  if (sem.inlineTools) {
+    const target = attrs.command ?? attrs.filePath ?? ''
+    return singleLine(target ? `${sem.inlineTools} · ${target}` : `调用 ${sem.inlineTools}`, 180)
+  }
+  if (sum && !ULID_LIKE_RE.test(sum)) {
+    const parts: string[] = [sum]
+    if (attrs.command && !sum.includes(attrs.command)) parts.push(attrs.command)
+    else if (attrs.filePath && !sum.includes(attrs.filePath)) parts.push(attrs.filePath)
+    return singleLine(parts.join(' · '), 180)
+  }
+  if (attrs.toolName) {
+    const target = attrs.command ?? attrs.filePath ?? ''
+    return singleLine(target ? `${attrs.toolName} · ${target}` : `调用 ${attrs.toolName}`, 180)
+  }
+  if (attrs.promptPreview) return singleLine(attrs.promptPreview, 180)
+  if (ev.kind === 'llm.call' && (ev.model || ev.session_model)) {
+    const tokIn = (ev.tokens_in ?? 0) + (ev.tokens_cache_rd ?? 0) + (ev.tokens_cache_wr ?? 0)
+    return singleLine(`${ev.model || ev.session_model} · 输入 ${formatTokens(tokIn)} / 输出 ${formatTokens(ev.tokens_out)}`, 180)
+  }
+  if (ev.kind === 'turn.user') return '工具执行结果回传上下文'
+  if (ev.kind === 'turn.assistant') return '内部推理思维块'
+  if (!insideGroup && ev.session_title) return singleLine(`${sem.label} · ${ev.session_title}`, 180)
+  return sem.label
+}
+
+interface AttributedGroup {
+  key: string
+  project: string | null
+  title: string
+  sourceApp: string
+  vendor: string
+  primaryModel: string | null
+  models: string[]
+  hosts: string[]
+  gitBranch: string | null
+  cwd: string | null
+  sessionId: string | null
+  latestTsMs: number
+  firstTsMs: number
+  errorCount: number
+  steps: TraceEventRow[]
+  totalTokensIn: number
+  totalTokensOut: number
+  totalCacheRd: number
+  totalCacheWr: number
+  cacheHitRate: number | null
+  apiCostUsd: number
+  estSubCostUsd: number
+  totalDurationMs: number
+  flowSummary: string
+}
+
+const GROUP_STEP_PAGE = 50
+
+function buildFlowSummary(steps: TraceEventRow[]): string {
+  let prompts = 0
+  let llmCalls = 0
+  let toolCalls = 0
+  for (const s of steps) {
+    if (s.kind === 'llm.call') {
+      llmCalls += 1
+    } else if (s.kind === 'turn.user') {
+      const sum = (s.summary_text || '').trim()
+      if (sum && !ULID_LIKE_RE.test(sum)) prompts += 1
+    } else if (s.kind.startsWith('tool.') || (s.summary_text && s.summary_text.includes('[tool:'))) {
+      toolCalls += 1
+    }
+  }
+  const parts: string[] = []
+  if (prompts > 0) parts.push(`提问 ${prompts}`)
+  if (llmCalls > 0) parts.push(`推理 ${llmCalls}`)
+  if (toolCalls > 0) parts.push(`工具 ${toolCalls}`)
+  if (parts.length === 0) parts.push(`${steps.length} 步`)
+  return parts.join(' · ')
+}
+
 export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: EventStreamPageProps) {
+  const [viewMode, setViewMode] = useState<'grouped' | 'timeline'>('grouped')
   const [historyEvents, setHistoryEvents] = useState<TraceEventRow[]>([])
   const [loading, setLoading] = useState(false)
   const [paused, setPaused] = useState(false)
@@ -20,13 +191,15 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: Event
   const [filterTool, setFilterTool] = useState('')
   const [filterHost, setFilterHost] = useState('')
   const [filterStatus, setFilterStatus] = useState('')
-  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [expandedGroupKey, setExpandedGroupKey] = useState<string | null>(null)
+  const [expandedStepId, setExpandedStepId] = useState<string | null>(null)
+  const [groupStepLimits, setGroupStepLimits] = useState<Record<string, number>>({})
 
   const loadHistory = async () => {
     setLoading(true)
     try {
       const res = await yunnaApi.getEvents({
-        limit: 200,
+        limit: 250,
         source_app: filterTool || undefined,
         origin_host: filterHost || undefined,
         status: filterStatus || undefined,
@@ -50,7 +223,7 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: Event
     }
     setLoading(true)
     try {
-      const res = await yunnaApi.searchEvents(q, 150)
+      const res = await yunnaApi.searchEvents(q, 180)
       setSearchResults(res.events)
     } finally {
       setLoading(false)
@@ -71,8 +244,149 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: Event
     for (const ev of historyEvents) {
       if (!byId.has(ev.event_id)) byId.set(ev.event_id, ev)
     }
-    return [...byId.values()].sort((a, b) => (b.ts_ms || 0) - (a.ts_ms || 0)).slice(0, 300)
+    return [...byId.values()].sort((a, b) => (b.ts_ms || 0) - (a.ts_ms || 0)).slice(0, 320)
   }, [searchResults, paused, liveEvents, historyEvents, filterTool, filterHost, filterStatus])
+
+  const groups = useMemo((): AttributedGroup[] => {
+    const map = new Map<string, {
+      key: string
+      steps: TraceEventRow[]
+      explicitTitle: string | null
+      fallbackTitle: string | null
+      project: string | null
+      sourceApp: string
+      modelCounts: Map<string, number>
+      provider: string | null
+      hosts: Set<string>
+      gitBranch: string | null
+      cwd: string | null
+      sessionId: string | null
+    }>()
+
+    for (const ev of displayedEvents) {
+      const rootSid = ev.root_session_id && ev.root_session_id !== 'default'
+        ? ev.root_session_id
+        : (ev.session_id && ev.session_id !== 'default' ? ev.session_id : null)
+      const proj = ev.resolved_project ?? ev.project_id ?? null
+      const key = rootSid
+        ? `sess:${rootSid}`
+        : ev.session_id === 'default' && proj
+          ? `def:${proj}:${ev.source_app}`
+          : `trace:${ev.trace_id}`
+
+      let bucket = map.get(key)
+      if (!bucket) {
+        bucket = {
+          key,
+          steps: [],
+          explicitTitle: null,
+          fallbackTitle: null,
+          project: null,
+          sourceApp: ev.source_app,
+          modelCounts: new Map(),
+          provider: ev.provider,
+          hosts: new Set(),
+          gitBranch: null,
+          cwd: null,
+          sessionId: rootSid ?? ev.session_id,
+        }
+        map.set(key, bucket)
+      }
+
+      bucket.steps.push(ev)
+      if (!bucket.project && proj) bucket.project = proj
+      if (!bucket.explicitTitle && ev.session_title) bucket.explicitTitle = ev.session_title
+      const sum = (ev.summary_text || '').trim()
+      if (!bucket.fallbackTitle && sum && !ULID_LIKE_RE.test(sum) && !sum.startsWith('[tool:')) {
+        bucket.fallbackTitle = sum
+      }
+      const m = ev.model || ev.session_model
+      if (m && m !== 'unknown') bucket.modelCounts.set(m, (bucket.modelCounts.get(m) ?? 0) + 1)
+      if (!bucket.provider && ev.provider) bucket.provider = ev.provider
+      if (ev.origin_host) bucket.hosts.add(ev.origin_host)
+
+      if (!bucket.gitBranch || !bucket.cwd) {
+        const attrs = parseEventAttrs(ev.attrs_json)
+        if (!bucket.gitBranch && attrs.gitBranch) bucket.gitBranch = attrs.gitBranch
+        if (!bucket.cwd && attrs.cwd) bucket.cwd = attrs.cwd
+      }
+    }
+
+    const out: AttributedGroup[] = []
+    for (const b of map.values()) {
+      const chronological = [...b.steps].sort((a, c) => (a.ts_ms || 0) - (c.ts_ms || 0))
+      const sortedModels = [...b.modelCounts.entries()].sort((a, c) => c[1] - a[1]).map(([m]) => m)
+      const primaryModel = sortedModels[0] ?? null
+      const vendor = inferVendorLabel(b.provider, primaryModel, b.sourceApp)
+
+      let tokIn = 0
+      let tokOut = 0
+      let cacheRd = 0
+      let cacheWr = 0
+      let apiUsd = 0
+      let estSubUsd = 0
+      let durMs = 0
+      let errCnt = 0
+
+      for (const s of chronological) {
+        if (s.status === 'error') errCnt += 1
+        if (s.billing_source !== 'proxied_dedup') {
+          tokIn += s.tokens_in ?? 0
+          tokOut += s.tokens_out ?? 0
+          cacheRd += s.tokens_cache_rd ?? 0
+          cacheWr += s.tokens_cache_wr ?? 0
+          if (typeof s.cost_usd === 'number' && s.cost_usd > 0) {
+            if (s.billing_source === 'subscription') estSubUsd += s.cost_usd
+            else apiUsd += s.cost_usd
+          } else if (typeof s.est_cost_usd === 'number' && s.est_cost_usd > 0) {
+            if (s.billing_source === 'api') apiUsd += s.est_cost_usd
+            else estSubUsd += s.est_cost_usd
+          }
+        }
+        if (typeof s.duration_ms === 'number' && s.duration_ms > 0) durMs += s.duration_ms
+      }
+
+      const totalInput = tokIn + cacheRd + cacheWr
+      const hitRate = totalInput > 0 && (cacheRd > 0 || cacheWr > 0) ? cacheRd / totalInput : null
+      const firstStep = chronological[0]
+      const lastStep = chronological[chronological.length - 1]
+      const title = singleLine(
+        b.explicitTitle
+          || b.fallbackTitle
+          || (b.project ? `${b.project} · ${formatToolLabel(b.sourceApp)} 会话` : `${formatToolLabel(b.sourceApp)} 会话`),
+        110,
+      )
+
+      out.push({
+        key: b.key,
+        project: b.project,
+        title,
+        sourceApp: b.sourceApp,
+        vendor,
+        primaryModel,
+        models: sortedModels,
+        hosts: [...b.hosts],
+        gitBranch: b.gitBranch,
+        cwd: b.cwd,
+        sessionId: b.sessionId,
+        firstTsMs: firstStep?.ts_ms ?? 0,
+        latestTsMs: lastStep?.ts_ms ?? 0,
+        errorCount: errCnt,
+        steps: chronological,
+        totalTokensIn: totalInput,
+        totalTokensOut: tokOut,
+        totalCacheRd: cacheRd,
+        totalCacheWr: cacheWr,
+        cacheHitRate: hitRate,
+        apiCostUsd: apiUsd,
+        estSubCostUsd: estSubUsd,
+        totalDurationMs: durMs,
+        flowSummary: buildFlowSummary(chronological),
+      })
+    }
+
+    return out.sort((a, c) => c.latestTsMs - a.latestTsMs)
+  }, [displayedEvents])
 
   const toolOptions = useMemo(() => {
     const set = new Set<string>(['claude_code', 'codex_cli', 'kimi_cli', 'antigravity'])
@@ -84,21 +398,52 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: Event
 
   return (
     <div className="events-page min-w-0 space-y-4">
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <h1 className="text-20 font-semibold text-foreground">事件流</h1>
-          <span className="text-11 text-muted-foreground">{paused ? '已暂停' : liveConnected ? '实时' : '重连中'}</span>
+        <div className="flex min-w-0 items-baseline gap-2.5">
+          <h1 className="text-20 font-semibold tracking-tight text-foreground">事件流</h1>
+          <span className="font-mono text-11 text-muted-foreground">
+            {paused ? '已暂停' : liveConnected ? '实时' : '重连中'}
+            {' · '}
+            {viewMode === 'grouped' ? `${groups.length} 组对话 / ${displayedEvents.length} 步` : `${displayedEvents.length} 条`}
+          </span>
         </div>
-        <div className="flex items-center gap-2">
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-md border border-border bg-card p-0.5 text-12" role="group" aria-label="事件流视图">
+            <button
+              type="button"
+              aria-pressed={viewMode === 'grouped'}
+              onClick={() => setViewMode('grouped')}
+              className={`rounded px-2.5 py-1 transition-colors ${
+                viewMode === 'grouped' ? 'bg-secondary font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              按对话归因
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === 'timeline'}
+              onClick={() => setViewMode('timeline')}
+              className={`rounded px-2.5 py-1 transition-colors ${
+                viewMode === 'timeline' ? 'bg-secondary font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              逐条时间线
+            </button>
+          </div>
+
           <button
+            type="button"
             onClick={() => setPaused(p => !p)}
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-12 font-medium text-foreground hover:bg-secondary"
           >
             {paused ? <Play className="h-3.5 w-3.5 text-ok" /> : <Pause className="h-3.5 w-3.5 text-primary" />}
-            <span>{paused ? '继续推流' : '暂停推流'}</span>
+            <span>{paused ? '继续' : '暂停'}</span>
           </button>
           <button
-            onClick={loadHistory}
+            type="button"
+            onClick={() => void loadHistory()}
             disabled={loading}
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-12 font-medium text-foreground hover:bg-secondary"
           >
@@ -114,8 +459,12 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: Event
           <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
           <input
             value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
-            aria-label="搜索事件" placeholder="搜索事件、模型或工具"
+            onChange={e => {
+              setSearchQuery(e.target.value)
+              if (!e.target.value.trim()) setSearchResults(null)
+            }}
+            aria-label="搜索事件"
+            placeholder="搜索对话标题、内容、模型或工具"
             className="w-full rounded-md border border-border bg-background py-1.5 pl-8 pr-8 text-12 text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
           />
           {searchResults !== null && (
@@ -135,7 +484,7 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: Event
           onChange={setFilterTool}
           options={[
             { value: '', label: '全部工具' },
-            ...toolOptions.map(t => ({ value: t, label: singleLine(t, 32) })),
+            ...toolOptions.map(t => ({ value: t, label: singleLine(formatToolLabel(t), 32) })),
           ]}
         />
 
@@ -156,26 +505,313 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: Event
           alignRight
           options={[
             { value: '', label: '全部状态' },
-            { value: 'ok', label: 'ok' },
-            { value: 'error', label: 'error' },
+            { value: 'ok', label: '正常' },
+            { value: 'error', label: '异常' },
           ]}
         />
       </div>
 
-      {/* Events Table */}
-      <div className="overflow-hidden rounded-lg border border-border bg-card">
-        {displayedEvents.length === 0 ? (
-          <div className="px-6 py-10 text-center text-13 text-muted-foreground">
-            {searchResults !== null ? '未命中匹配的历史事件。' : '当前筛选条件下暂无事件。'}
+      {/* Main Content: Grouped Attribution Cards vs Raw Timeline */}
+      {displayedEvents.length === 0 ? (
+        <div className="rounded-lg border border-border bg-card px-6 py-10 text-center text-13 text-muted-foreground">
+          {searchResults !== null ? '未找到匹配事件' : '暂无事件记录'}
+        </div>
+      ) : viewMode === 'grouped' ? (
+        <div className="space-y-2.5" role="list" aria-label="按对话归因的事件组">
+          {groups.map(group => {
+            const open = expandedGroupKey === group.key
+            const limit = groupStepLimits[group.key] ?? GROUP_STEP_PAGE
+            const hiddenCount = Math.max(0, group.steps.length - limit)
+            const visibleSteps = hiddenCount > 0 ? group.steps.slice(hiddenCount) : group.steps
+            const hasErr = group.errorCount > 0
+
+            return (
+              <div key={group.key} role="listitem" className="overflow-hidden rounded-xl border border-border bg-card">
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  onClick={() => setExpandedGroupKey(cur => (cur === group.key ? null : group.key))}
+                  className="flex w-full min-w-0 flex-col gap-1.5 px-4 py-3 text-left transition-colors hover:bg-secondary/35"
+                >
+                  {/* Top Attribution Line: Title + Project + Vendor + Model + Cost/Time */}
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      {open ? (
+                        <ChevronDown size={14} className="shrink-0 text-muted-foreground" />
+                      ) : (
+                        <ChevronRight size={14} className="shrink-0 text-muted-foreground" />
+                      )}
+                      <span className={`shrink-0 text-12 ${hasErr ? 'text-destructive' : 'text-ok'}`} aria-hidden="true">
+                        {hasErr ? '✕' : '✓'}
+                      </span>
+                      {group.project && (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded bg-secondary px-2 py-0.5 text-11 font-medium text-foreground">
+                          <FolderGit2 className="h-3 w-3 text-muted-foreground" />
+                          {singleLine(group.project, 28)}
+                        </span>
+                      )}
+                      <span className="min-w-0 flex-1 truncate text-13 font-semibold text-foreground" title={group.title}>
+                        {group.title}
+                      </span>
+                    </div>
+
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      <span className="rounded bg-secondary/75 px-2 py-0.5 text-11 font-medium text-muted-foreground">
+                        {group.vendor}
+                      </span>
+                      <VendorBadge sourceApp={group.sourceApp} compact />
+                      {group.primaryModel && (
+                        <span
+                          className="max-w-[190px] truncate rounded border border-border bg-background/70 px-2 py-0.5 font-mono text-11 text-foreground"
+                          title={group.models.join(' · ')}
+                        >
+                          {group.primaryModel}
+                          {group.models.length > 1 ? ` +${group.models.length - 1}` : ''}
+                        </span>
+                      )}
+                      <time className="font-mono text-11 tabular-nums text-muted-foreground">
+                        {formatClock(group.latestTsMs)}
+                      </time>
+                    </div>
+                  </div>
+
+                  {/* Second Metadata Line: Steps + Flow + Host + Cache + Spend/Tokens */}
+                  <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 pl-6 text-11 text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-foreground/85">{group.steps.length} 步</span>
+                      <span>·</span>
+                      <span>{group.flowSummary}</span>
+                      {hasErr && <span className="text-destructive">· {group.errorCount} 步异常</span>}
+                      {group.hosts.length > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded bg-secondary/65 px-1.5 py-0.5 font-mono">
+                          <Laptop className="h-3 w-3" />
+                          {group.hosts.join(' / ')}
+                        </span>
+                      )}
+                      {group.gitBranch && (
+                        <span className="rounded bg-secondary/65 px-1.5 py-0.5 font-mono">{singleLine(group.gitBranch, 28)}</span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-3 font-mono tabular-nums">
+                      {group.cacheHitRate !== null && (
+                        <span>命中 <b className="text-foreground">{formatPercent(group.cacheHitRate)}</b></span>
+                      )}
+                      {group.totalTokensIn + group.totalTokensOut > 0 && (
+                        <span>{formatTokens(group.totalTokensIn + group.totalTokensOut)} Token</span>
+                      )}
+                      {group.apiCostUsd > 0 && (
+                        <span className="text-ledger-api">{formatUsd(group.apiCostUsd)}</span>
+                      )}
+                      {group.estSubCostUsd > 0 && (
+                        <span className="text-ledger-sub">≈{formatUsd(group.estSubCostUsd)}</span>
+                      )}
+                    </div>
+                  </div>
+                </button>
+
+                {/* Detailed Chronological Step Breakdown */}
+                {open && (
+                  <div className="border-t border-border bg-background/55 px-4 py-3 space-y-3">
+                    {/* Group Attribution Summary Header */}
+                    <div className="grid grid-cols-2 gap-2 rounded-lg border border-border/70 bg-card/80 px-3.5 py-2.5 font-mono text-11 tabular-nums sm:grid-cols-4">
+                      <div>
+                        <span className="text-muted-foreground">时间跨度 </span>
+                        <span className="text-foreground">{formatClock(group.firstTsMs)} – {formatClock(group.latestTsMs)}</span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground">模型 </span>
+                        <span className="text-foreground">{group.models.join(', ') || '—'}</span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground">输入 / 缓存读 </span>
+                        <span className="text-foreground">{formatTokens(group.totalTokensIn)} / {formatTokens(group.totalCacheRd)}</span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground">输出 / 累计耗时 </span>
+                        <span className="text-foreground">{formatTokens(group.totalTokensOut)} / {group.totalDurationMs > 0 ? formatDurationMs(group.totalDurationMs) : '—'}</span>
+                      </div>
+                      {group.cwd && (
+                        <div className="col-span-2 truncate text-muted-foreground sm:col-span-4" title={group.cwd}>
+                          工作目录 <span className="text-foreground/90">{group.cwd}</span>
+                        </div>
+                      )}
+                    </div>
+
+                    {hiddenCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setGroupStepLimits(prev => ({ ...prev, [group.key]: limit + GROUP_STEP_PAGE }))}
+                        className="w-full rounded-md border border-border bg-card py-1.5 text-center text-12 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                      >
+                        显示更早的 {Math.min(GROUP_STEP_PAGE, hiddenCount)} 步（共隐藏 {hiddenCount} 步）
+                      </button>
+                    )}
+
+                    <div className="space-y-1.5">
+                      {visibleSteps.map((step, idx) => (
+                        <DetailedStepCard
+                          key={step.event_id}
+                          ev={step}
+                          stepNumber={hiddenCount + idx + 1}
+                          totalSteps={group.steps.length}
+                          open={expandedStepId === step.event_id}
+                          onToggle={setExpandedStepId}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-lg border border-border bg-card divide-y divide-border">
+          {displayedEvents.map(ev => (
+            <EventRow key={ev.event_id} ev={ev} open={expandedStepId === ev.event_id} toggle={setExpandedStepId} />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const DetailedStepCard = memo(function DetailedStepCard({
+  ev,
+  stepNumber,
+  totalSteps,
+  open,
+  onToggle,
+}: {
+  ev: TraceEventRow
+  stepNumber: number
+  totalSteps: number
+  open: boolean
+  onToggle: (id: string | null) => void
+}) {
+  const attrs = useMemo(() => parseEventAttrs(ev.attrs_json), [ev.attrs_json])
+  const sem = useMemo(() => classifyStepSemantics(ev, attrs), [ev, attrs])
+  const detail = useMemo(() => humanizeStepDetail(ev, attrs, true), [ev, attrs])
+  const model = ev.model || ev.session_model
+  const vendor = inferVendorLabel(ev.provider, model, ev.source_app)
+  const cost = (typeof ev.cost_usd === 'number' && ev.cost_usd > 0) ? ev.cost_usd : (ev.est_cost_usd ?? null)
+  const isSub = ev.billing_source !== 'api'
+  const hasUsage = Boolean(ev.tokens_in || ev.tokens_out || ev.tokens_cache_rd || ev.tokens_cache_wr || ev.duration_ms || cost)
+  const badgeTool = attrs.toolName || sem.inlineTools
+  const toneClass = sem.tone === 'error'
+    ? 'text-destructive'
+    : sem.tone === 'prompt'
+      ? 'text-primary'
+      : sem.tone === 'llm'
+        ? 'text-ok'
+        : sem.tone === 'tool'
+          ? 'text-foreground'
+          : 'text-muted-foreground'
+
+  return (
+    <div className={`rounded-lg border transition-colors ${open ? 'border-primary/60 bg-card' : 'border-border/70 bg-card/65 hover:bg-card'}`}>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => onToggle(open ? null : ev.event_id)}
+        className="flex w-full min-w-0 flex-col gap-1 px-3 py-2 text-left text-12"
+      >
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            {open ? <ChevronDown size={13} className="shrink-0 text-muted-foreground" /> : <ChevronRight size={13} className="shrink-0 text-muted-foreground" />}
+            <span className="shrink-0 font-mono text-11 tabular-nums text-muted-foreground">
+              #{stepNumber}/{totalSteps}
+            </span>
+            <time className="shrink-0 font-mono text-11 tabular-nums text-muted-foreground">{formatClock(ev.ts_ms)}</time>
+            <span className={`shrink-0 text-11 font-semibold ${toneClass}`}>
+              {sem.label}
+            </span>
+            <span className="shrink-0 font-mono text-10 text-muted-foreground">{ev.kind}</span>
+            {badgeTool && (
+              <span className="rounded bg-primary/15 px-1.5 py-0.5 font-mono text-10 font-medium text-primary">
+                {singleLine(badgeTool, 36)}
+              </span>
+            )}
           </div>
-        ) : (
-          <div className="divide-y divide-border">
-            {displayedEvents.map(ev => (
-              <EventRow key={ev.event_id} ev={ev} open={expandedId === ev.event_id} toggle={setExpandedId} />
-            ))}
+
+          <div className="flex shrink-0 flex-wrap items-center gap-2 font-mono text-11 tabular-nums text-muted-foreground">
+            <span>{vendor}</span>
+            {model && <span className="text-foreground/90">{singleLine(model, 36)}</span>}
+            {ev.origin_host && <span className="rounded bg-secondary px-1.5 py-0.5 text-10">{ev.origin_host}</span>}
+          </div>
+        </div>
+
+        <div className="min-w-0 truncate pl-5 text-12 text-foreground" title={detail}>
+          {detail}
+        </div>
+
+        {hasUsage && (
+          <div className="flex flex-wrap items-center gap-3 pl-5 font-mono text-11 tabular-nums text-muted-foreground">
+            {ev.duration_ms != null && <span>耗时 {formatDurationMs(ev.duration_ms)}</span>}
+            {ev.tokens_in != null && <span>净入 {formatTokens(ev.tokens_in)}</span>}
+            {ev.tokens_cache_rd != null && ev.tokens_cache_rd > 0 && (
+              <span className="text-ok">缓存读 {formatTokens(ev.tokens_cache_rd)}</span>
+            )}
+            {ev.tokens_cache_wr != null && ev.tokens_cache_wr > 0 && (
+              <span>缓存写 {formatTokens(ev.tokens_cache_wr)}</span>
+            )}
+            {ev.tokens_out != null && (
+              <span>
+                输出 {formatTokens(ev.tokens_out)}
+                {ev.tokens_reasoning ? ` (推理 ${formatTokens(ev.tokens_reasoning)})` : ''}
+              </span>
+            )}
+            {cost !== null && (
+              <span className={isSub ? 'text-ledger-sub' : 'text-ledger-api'}>
+                {isSub ? `≈${formatUsd(cost)}` : formatUsd(cost)}
+              </span>
+            )}
           </div>
         )}
+      </button>
+
+      {open && <RawEventPayload ev={ev} />}
+    </div>
+  )
+})
+
+function RawEventPayload({ ev }: { ev: TraceEventRow }) {
+  const formattedJson = useMemo(() => {
+    if (!ev.attrs_json || ev.attrs_json === '{}') return null
+    try {
+      return JSON.stringify(JSON.parse(ev.attrs_json), null, 2)
+    } catch (err) {
+      void err
+      return ev.attrs_json.replace(/\r\n?/g, '\n')
+    }
+  }, [ev.attrs_json])
+
+  return (
+    <div className="event-detail min-w-0 border-t border-border/60 bg-background/70 px-4 py-3 font-mono text-11">
+      <div className="event-fields grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-4">
+        <div>厂商 {inferVendorLabel(ev.provider, ev.model || ev.session_model, ev.source_app)}</div>
+        <div>模型 {singleLine(ev.model || ev.session_model, 120) || '—'}</div>
+        <div>计费 {ev.billing_source === 'subscription' ? '订阅折算' : ev.billing_source === 'api' ? 'API 实付' : (singleLine(ev.billing_source, 48) || '—')}</div>
+        <div>项目 {singleLine(ev.resolved_project || ev.project_id, 120) || '—'}</div>
+        <div>净输入 {formatTokens(ev.tokens_in)}</div>
+        <div>缓存读 {formatTokens(ev.tokens_cache_rd)}</div>
+        <div>缓存写 {formatTokens(ev.tokens_cache_wr)}</div>
+        <div>输出/推理 {formatTokens(ev.tokens_out)} / {formatTokens(ev.tokens_reasoning)}</div>
       </div>
+      <dl className="event-ids mt-3 grid min-w-0 gap-x-3 gap-y-1 text-muted-foreground">
+        {(['trace_id', 'span_id', 'parent_span_id', 'session_id'] as const).map(field => (
+          <div key={field} className="contents">
+            <dt>{field}</dt>
+            <dd>{singleLine(ev[field], 320) || '—'}</dd>
+          </div>
+        ))}
+      </dl>
+      {formattedJson && (
+        <pre className="event-attrs mt-3 min-w-0 rounded bg-secondary/70 p-3 font-mono text-10 text-foreground">
+          {formattedJson}
+        </pre>
+      )}
     </div>
   )
 }
@@ -183,55 +819,34 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: Event
 const EventRow = memo(function EventRow({ ev, open, toggle }: {
   ev: TraceEventRow; open: boolean; toggle: (id: string | null) => void
 }) {
-  const summary = singleLine(ev.summary_text || ev.model || ev.event_id, 180)
-  const kind = singleLine(ev.kind, 100)
+  const attrs = useMemo(() => parseEventAttrs(ev.attrs_json), [ev.attrs_json])
+  const sem = useMemo(() => classifyStepSemantics(ev, attrs), [ev, attrs])
+  const detail = useMemo(() => humanizeStepDetail(ev, attrs, false), [ev, attrs])
+  const titlePrefix = ev.session_title ? `${singleLine(ev.session_title, 42)} · ` : ''
+  const summary = singleLine(`${titlePrefix}${detail}`, 180)
+  const kindLabel = sem.label
+  const cost = (typeof ev.cost_usd === 'number' && ev.cost_usd > 0) ? ev.cost_usd : (ev.est_cost_usd ?? null)
   return (
     <div className="min-w-0 transition-colors hover:bg-secondary/35">
       <button className="event-row text-left text-12" type="button" aria-expanded={open}
         onClick={() => toggle(open ? null : ev.event_id)}>
         {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-        <time className="font-mono text-11 text-muted-foreground">{formatClock(ev.ts_ms)}</time>
+        <time className="font-mono text-11 tabular-nums text-muted-foreground">{formatClock(ev.ts_ms)}</time>
         <VendorBadge sourceApp={ev.source_app} compact />
         <span className="truncate font-mono text-11 text-muted-foreground">{singleLine(ev.origin_host || 'local', 48)}</span>
-        <span title={kind} className={`event-kind truncate font-mono text-11 ${ev.status === 'error' ? 'text-destructive' : 'text-ok'}`}>
-          {kind}
+        <span title={ev.kind} className={`event-kind truncate text-11 font-medium ${ev.status === 'error' ? 'text-destructive' : 'text-ok'}`}>
+          {kindLabel}
         </span>
         <span className="event-summary truncate" title={summary}>{summary}</span>
-        <span className="event-ledger font-mono text-11">
+        <span className="event-ledger font-mono text-11 tabular-nums">
           <span className="truncate text-muted-foreground">
             {ev.tokens_cache_rd ? `缓存 ${formatTokens(ev.tokens_cache_rd)}` : formatTokens(ev.tokens_in)}
           </span>
-          <span className="truncate">{formatUsd(ev.cost_usd)}</span>
+          <span className="truncate">{cost !== null ? (ev.billing_source === 'api' ? formatUsd(cost) : `≈${formatUsd(cost)}`) : '—'}</span>
         </span>
       </button>
 
-      {open && (
-        <div className="event-detail min-w-0 border-t border-border/60 bg-background/60 px-4 py-3 font-mono text-11">
-          <div className="event-fields grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-4">
-            <div>模型 {singleLine(ev.model, 120) || '—'}</div>
-            <div>计费来源 {singleLine(ev.billing_source, 64) || '—'}</div>
-            <div>耗时 {formatDurationMs(ev.duration_ms)}</div>
-            <div>项目 {singleLine(ev.project_id, 120) || '—'}</div>
-            <div>净输入 {formatTokens(ev.tokens_in)}</div>
-            <div>缓存读 {formatTokens(ev.tokens_cache_rd)}</div>
-            <div>缓存写 {formatTokens(ev.tokens_cache_wr)}</div>
-            <div>输出/推理 {formatTokens(ev.tokens_out)} / {formatTokens(ev.tokens_reasoning)}</div>
-          </div>
-          <dl className="event-ids mt-3 grid min-w-0 gap-x-3 gap-y-1 text-muted-foreground">
-            {(['trace_id', 'span_id', 'session_id'] as const).map(field => (
-              <div key={field} className="contents">
-                <dt>{field}</dt>
-                <dd>{singleLine(ev[field], 320) || '—'}</dd>
-              </div>
-            ))}
-          </dl>
-          {ev.attrs_json && (
-            <pre className="event-attrs mt-3 min-w-0 rounded bg-secondary/70 p-3 font-mono text-10 text-foreground">
-              {ev.attrs_json.replace(/\r\n?/g, '\n')}
-            </pre>
-          )}
-        </div>
-      )}
+      {open && <RawEventPayload ev={ev} />}
     </div>
   )
 })

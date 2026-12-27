@@ -334,8 +334,8 @@ export function queryCacheAnalytics(
   if (topSavings) {
     insights.push({
       kind: 'savings',
-      title: `最省缓存主力：${topSavings.family}`,
-      detail: `命中率 ${pct(topSavings.cache_hit_rate)}，估算净省 $${topSavings.net_savings_usd.toFixed(2)} est（共 ${topSavings.calls.toLocaleString()} 次调用）`,
+      title: `缓存省费主力 · ${topSavings.family}`,
+      detail: `命中 ${pct(topSavings.cache_hit_rate)} · 省 $${topSavings.net_savings_usd.toFixed(2)} · ${topSavings.calls.toLocaleString()} 次`,
     })
   }
   const lowHitHeavy = byModelFamily
@@ -344,8 +344,8 @@ export function queryCacheAnalytics(
   if (lowHitHeavy) {
     insights.push({
       kind: 'warn',
-      title: `缓存命中偏低：${lowHitHeavy.family}`,
-      detail: `命中率仅 ${pct(lowHitHeavy.cache_hit_rate)}，可检查是否频繁变动 System Prompt 或短上下文反复冷启`,
+      title: `命中偏低 · ${lowHitHeavy.family}`,
+      detail: `命中 ${pct(lowHitHeavy.cache_hit_rate)} · ${lowHitHeavy.calls.toLocaleString()} 次调用`,
     })
   }
   const writeHeavy = byModelFamily
@@ -354,8 +354,8 @@ export function queryCacheAnalytics(
   if (writeHeavy) {
     insights.push({
       kind: 'info',
-      title: `缓存写入溢价已扣除：${writeHeavy.family}`,
-      detail: `读省 $${(writeHeavy.gross_savings_usd ?? 0).toFixed(2)}，扣写入溢价 $${writeHeavy.write_premium_usd.toFixed(2)}，净省 $${(writeHeavy.net_savings_usd ?? 0).toFixed(2)} est`,
+      title: `写入开销 · ${writeHeavy.family}`,
+      detail: `读省 $${(writeHeavy.gross_savings_usd ?? 0).toFixed(2)} · 写扣 $${writeHeavy.write_premium_usd.toFixed(2)} · 净省 $${(writeHeavy.net_savings_usd ?? 0).toFixed(2)}`,
     })
   }
 
