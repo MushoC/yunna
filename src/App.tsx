@@ -91,22 +91,25 @@ export function App() {
   }, [])
 
   return (
-    <div className="flex min-h-screen bg-background text-foreground">
+    <div className="flex min-h-screen flex-col bg-background text-foreground lg:flex-row">
       {/* Sidebar */}
-      <aside className="flex w-56 shrink-0 flex-col border-r border-sidebar-border bg-sidebar p-3">
-        <div className="mb-5 px-2 pt-1">
-          <div className="flex items-center justify-between">
-            <span className="text-14 font-semibold tracking-tight text-foreground">Yunna</span>
-            <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-10 text-muted-foreground">
-              {syncRole}
-            </span>
-          </div>
-          <div className="mt-1 truncate font-mono text-11 text-muted-foreground" title={hostId}>
-            {hostId}
-          </div>
+      <aside className="yunna-nav bg-sidebar">
+        <div className="yunna-brand">
+          <svg width="30" height="30" viewBox="0 0 32 32" fill="none" strokeWidth="3" aria-hidden="true">
+            <path d="m6 6 8 9a8 8 0 0 1 2 5v6" className="stroke-primary" />
+            <path d="m26 6-8 9a8 8 0 0 0-2 5v6" className="stroke-foreground" />
+            <circle cx="6" cy="6" r="3" className="fill-sidebar stroke-primary" />
+            <circle cx="26" cy="6" r="3" className="fill-sidebar stroke-foreground" />
+            <circle cx="16" cy="26" r="3" className="fill-sidebar stroke-foreground" />
+          </svg>
+          <span className="text-20 font-semibold tracking-tight">Yunna</span>
+        </div>
+        <div className="yunna-host text-muted-foreground" title={hostId}>
+          <span className="truncate">{hostId}</span>
+          <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-10">{syncRole}</span>
         </div>
 
-        <nav className="flex-1 space-y-1">
+        <nav aria-label="主导航">
           {NAV_ITEMS.map(item => {
             const Icon = item.icon
             const active = page === item.id
@@ -114,7 +117,8 @@ export function App() {
               <button
                 key={item.id}
                 onClick={() => setPage(item.id)}
-                className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-13 transition-colors ${
+                aria-current={active ? 'page' : undefined}
+                className={`flex items-center gap-2 rounded-md px-2.5 py-2 text-13 transition-colors ${
                   active
                     ? 'bg-secondary font-medium text-foreground'
                     : 'text-muted-foreground hover:bg-secondary/50 hover:text-foreground'
@@ -127,7 +131,7 @@ export function App() {
           })}
         </nav>
 
-        <div className="mt-4 space-y-1.5 border-t border-sidebar-border pt-3 text-11">
+        <div className="yunna-tools text-12">
           <div className="flex items-center justify-between px-2 py-1 text-muted-foreground">
             <span className="inline-flex items-center gap-1.5">
               <span className={`h-2 w-2 rounded-full ${liveConnected ? 'bg-ok' : 'bg-muted-foreground'}`} />
@@ -135,24 +139,24 @@ export function App() {
             </span>
             <button
               onClick={() => setDark(d => !d)}
-              className="rounded p-1 hover:bg-secondary hover:text-foreground"
+              className="rounded p-2 hover:bg-secondary hover:text-foreground"
               title="切换深/浅主题"
             >
               {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
             </button>
           </div>
           <button
-            onClick={() => setShowWizard(true)}
-            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
+            onClick={() => setShowWizard(true)} title="采集源与引导设置"
+            className="flex lg:w-full items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span>采集源与引导设置</span>
+            <span className="hidden lg:inline">采集源与引导设置</span>
           </button>
         </div>
       </aside>
 
       {/* Main Content */}
-      <main className="min-w-0 flex-1 overflow-y-auto p-6">
+      <main className="min-w-0 flex-1 p-4 md:p-6 xl:px-8">
         <div className="mx-auto max-w-6xl">
           {page === 'board' && (
             <BoardPage
@@ -160,7 +164,10 @@ export function App() {
               loading={boardLoading}
               error={boardError}
               windowHours={windowHours}
-              onChangeWindowHours={h => { setWindowHours(h); void loadBoard(h) }}
+              liveEvents={liveEvents}
+              liveConnected={liveConnected}
+              onShowEvents={() => setPage('events')}
+              onChangeWindowHours={setWindowHours}
               onRefresh={() => void loadBoard()}
             />
           )}

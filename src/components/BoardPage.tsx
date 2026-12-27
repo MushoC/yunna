@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { ChevronDown, ChevronRight, FolderGit2, Laptop, Link2, RefreshCw, Search, Unlink } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Activity, ArrowUpRight, ChevronDown, ChevronRight, FolderGit2, Laptop, Link2, RefreshCw, Search, Unlink } from 'lucide-react'
 import {
   formatClock,
   formatPercent,
@@ -10,7 +10,8 @@ import {
   routeColorVar,
   singleLine,
 } from '../lib/format'
-import { yunnaApi, type BoardSummary, type BoardTopic, type TopicCandidate } from '../lib/stream-client'
+import { yunnaApi, type BoardSummary, type BoardTopic, type FleetSnapshot, type TopicCandidate, type TopicSlice, type TraceEventRow, type Workload } from '../lib/stream-client'
+import { FleetPanel } from './FleetPanel'
 import { TopicTransitMap } from './TopicTransitMap'
 import { LedgerPair, VendorBadge } from './VendorMark'
 
@@ -21,6 +22,14 @@ interface BoardPageProps {
   windowHours: number
   onChangeWindowHours: (hours: number) => void
   onRefresh: () => void
+  liveEvents: TraceEventRow[]
+  liveConnected: boolean
+  onShowEvents: () => void
+}
+
+function TopicLedger({ item }: { item: BoardTopic | TopicSlice }) {
+  const tokens = (item.tokens_in ?? 0) + (item.tokens_cache_rd ?? 0) + (item.tokens_cache_wr ?? 0) + (item.tokens_out ?? 0)
+  return <LedgerPair apiUsd={item.api_cost_usd} subUsd={item.sub_cost_usd} tokens={tokens} />
 }
 
 function MiniTopicWave({ topic }: { topic: BoardTopic }) {
@@ -55,7 +64,38 @@ export function BoardPage({
   windowHours,
   onChangeWindowHours,
   onRefresh,
+  liveEvents,
+  liveConnected,
+  onShowEvents,
 }: BoardPageProps) {
+  const [fleet, setFleet] = useState<FleetSnapshot | null>(null)
+  const [workload, setWorkload] = useState<Workload>('blender_3d')
+  const [fleetLoading, setFleetLoading] = useState(true)
+  const [fleetFailed, setFleetFailed] = useState(false)
+  const [history, setHistory] = useState<TraceEventRow[]>([])
+  const [historyFailed, setHistoryFailed] = useState(false)
+  const request = useRef(0)
+  const loadFleet = async (job: Workload, refresh = false) => {
+    const id = ++request.current
+    setWorkload(job)
+    setFleetLoading(true)
+    setFleetFailed(false)
+    try {
+      const result = await yunnaApi.getFleet(job, refresh)
+      if (request.current === id) setFleet(result)
+    } catch {
+      if (request.current === id) setFleetFailed(true)
+    } finally {
+      if (request.current === id) setFleetLoading(false)
+    }
+  }
+  useEffect(() => {
+    void loadFleet('blender_3d')
+    void yunnaApi.getEvents({ limit: 2 }).then(res => setHistory(res.events), () => setHistoryFailed(true))
+    return () => { request.current++ }
+  }, [])
+  const latest = [...new Map([...history, ...liveEvents.slice(0, 2)].map(ev => [ev.event_id, ev])).values()]
+    .sort((a, b) => b.ts_ms - a.ts_ms).slice(0, 2)
   const [selectedProject, setSelectedProject] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null)
@@ -152,17 +192,11 @@ export function BoardPage({
   }
 
   return (
-    <div className="space-y-4">
-      {/* Compact Header & Scope Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-20 font-semibold tracking-tight text-foreground">多 AI 追溯看板</h1>
-          <p className="mt-0.5 text-12 text-muted-foreground">
-            {board?.known_hosts.length ?? 1} 台设备 · {board?.projects.length ?? 0} 个项目 · {board?.totals.topics ?? 0} 个主题 · 左选事单、右看多产品换乘图
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
+    <div className="board-page space-y-4">
+      <div className="board-header">
+        <h1 className="text-20 font-semibold tracking-tight text-foreground">追溯看板</h1>
+        <LedgerPair apiUsd={board?.totals.api_cost_usd} subUsd={board?.totals.sub_cost_usd} tokens={board?.totals.total_tokens} />
+        <div className="flex items-center gap-2">
           <div className="inline-flex rounded-md border border-border bg-card p-0.5 text-12">
             {[
               { h: 24, label: '近 24h' },
@@ -182,11 +216,11 @@ export function BoardPage({
             ))}
           </div>
           <button
-            onClick={onRefresh}
-            disabled={loading}
+            onClick={() => { onRefresh(); void loadFleet(workload, true) }}
+            disabled={loading || fleetLoading}
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-12 font-medium text-foreground hover:bg-secondary disabled:opacity-50"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${loading || fleetLoading ? 'animate-spin' : ''}`} />
             <span>刷新</span>
           </button>
         </div>
@@ -198,38 +232,20 @@ export function BoardPage({
         </div>
       )}
 
-      {/* Compact Summary Strip + 24h Activity Waveform */}
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-[1.2fr_1.8fr]">
-        <div className="grid grid-cols-2 gap-2.5 rounded-lg border border-border bg-card p-3.5">
-          <div>
-            <div className="text-11 text-muted-foreground">活跃 / 跨设备主题</div>
-            <div className="mt-1 font-mono text-14 font-semibold text-foreground">
-              <span className="text-ok">{board?.totals.active_sessions ?? 0}</span> 活跃 ·{' '}
-              <span className="text-info">{board?.totals.cross_device_topics ?? 0}</span> 跨设备
-            </div>
-          </div>
-          <div>
-            <div className="text-11 text-muted-foreground">全口径缓存命中</div>
-            <div className="mt-1 font-mono text-14 font-semibold text-foreground">
-              {formatPercent(board?.totals.cache_hit_rate)}
-              {board?.totals.net_savings_usd != null && (
-                <span className="ml-1.5 text-11 font-normal text-ok">
-                  省 {formatUsd(board.totals.net_savings_usd)} est
-                </span>
-              )}
-            </div>
-          </div>
-          <div className="col-span-2 border-t border-border/70 pt-2">
-            <LedgerPair apiUsd={board?.totals.api_cost_usd} subUsd={board?.totals.sub_cost_usd} />
-          </div>
-        </div>
+      <FleetPanel fleet={fleet} workload={workload} onChange={job => void loadFleet(job)}
+        loading={fleetLoading} failed={fleetFailed} />
 
-        <div className="flex flex-col justify-between rounded-lg border border-border bg-card p-3.5">
-          <div className="flex items-center justify-between text-11 text-muted-foreground">
-            <span className="font-medium text-foreground">24 小时活跃声波（12 色按产品）</span>
-            <span className="font-mono">48 槽 · 每柱 30 分钟</span>
+      <div className="board-pulse">
+        <div className="min-w-0">
+          <div className="flex items-center justify-between gap-2 text-11 text-muted-foreground">
+            <h2 className="text-13 font-semibold text-foreground">24 小时活跃声波</h2>
+            <span>缓存命中 {formatPercent(board?.totals.cache_hit_rate)}
+              {board?.totals.net_savings_usd != null && (
+                <span className="ml-2 text-ok">约省 {formatUsd(board.totals.net_savings_usd)}</span>
+              )}
+            </span>
           </div>
-          <div className="mt-2 flex h-12 items-end gap-0.5">
+          <div className="mt-3 flex h-10 items-end gap-0.5">
             {(board?.waveform ?? []).map(bucket => {
               const entries = Object.entries(bucket.by_tool)
               const totalPct = Math.max(bucket.total > 0 ? 12 : 4, (bucket.total / maxWave) * 100)
@@ -260,9 +276,30 @@ export function BoardPage({
             })}
           </div>
         </div>
+        <section className="min-w-0">
+          <button className="flex w-full items-center gap-2 text-13 font-semibold hover:text-primary" onClick={onShowEvents}>
+            <Activity size={15} className={liveConnected ? 'text-ok' : 'text-muted-foreground'} />
+            实时事件流
+            <ArrowUpRight size={15} className="ml-auto" />
+          </button>
+          <div className="mt-2 space-y-1 text-12">
+            {!latest.length && <span className="text-muted-foreground">{historyFailed ? '历史事件加载失败' : '暂无事件'}</span>}
+            {latest.map(ev => (
+              <div key={ev.event_id} className="flex min-w-0 items-center gap-2">
+                <time className="font-mono text-11 text-muted-foreground">{formatClock(ev.ts_ms)}</time>
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: routeColorVar(ev.source_app) }} />
+                <span className="max-w-[25%] shrink-0 truncate text-muted-foreground">{ev.origin_host || formatToolLabel(ev.source_app)}</span>
+                <span className="truncate" title={ev.summary_text ?? undefined}>{ev.summary_text || ev.model || ev.kind}</span>
+              </div>
+            ))}
+          </div>
+        </section>
       </div>
 
-      {/* Filter Bar */}
+      <div className="flex flex-wrap items-baseline gap-3 pt-1">
+        <h2 className="text-14 font-semibold">话题追溯</h2>
+        <span className="text-12 text-muted-foreground">{board?.totals.active_sessions ?? 0} 个活跃会话 · {board?.totals.cross_device_topics ?? 0} 个跨设备话题</span>
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
           <button
@@ -306,12 +343,12 @@ export function BoardPage({
       {/* A7 Master-Detail Dual-Pane Workspace */}
       {filteredTopics.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border bg-card/50 px-6 py-12 text-center text-13 text-muted-foreground">
-          当前筛选下暂无主题。启动本机 AI 工具或通过 OTLP 发送调用后将自动汇总于此。
+          暂无匹配话题
         </div>
       ) : (
-        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(300px,380px)_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(310px,34%)_minmax(0,1fr)]">
           {/* Left Pane: Project-Grouped Topic List */}
-          <div className="max-h-[calc(100vh-290px)] space-y-3 overflow-y-auto pr-1">
+          <div className="min-w-0 max-h-[38vh] space-y-3 overflow-y-auto pr-1 lg:max-h-[calc(100vh-220px)]">
             {groupedMain.map(([projName, topics]) => {
               const collapsed = Boolean(collapsedGroups[projName])
               return (
@@ -367,15 +404,10 @@ export function BoardPage({
                               <span>{topic.session_count} 段</span>
                               {topic.cross_device && <span className="text-info">· 跨设备</span>}
                               {topic.cross_tool && <span className="text-primary">· 换乘</span>}
-                              <span className="ml-auto font-mono text-11">
-                                {topic.api_cost_usd > 0
-                                  ? formatUsd(topic.api_cost_usd)
-                                  : topic.sub_cost_usd > 0
-                                    ? `≈${formatUsd(topic.sub_cost_usd)}`
-                                    : formatPercent(topic.cache_hit_rate)}
-                              </span>
+                              <span className="ml-auto font-mono">{formatPercent(topic.cache_hit_rate)}</span>
                             </div>
 
+                            <div className="mt-2"><TopicLedger item={topic} /></div>
                             <MiniTopicWave topic={topic} />
                           </button>
                         )
@@ -396,7 +428,7 @@ export function BoardPage({
                 >
                   <span className="inline-flex items-center gap-1.5">
                     {showSingletons ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                    <span>零散单次会话（点击展开）</span>
+                    <span>零散会话</span>
                   </span>
                   <span className="font-mono">{singletons.length}</span>
                 </button>
@@ -436,7 +468,7 @@ export function BoardPage({
 
           {/* Right Pane: Sticky Detail Workspace */}
           {selectedTopic && (
-            <div className="sticky top-4 space-y-4 rounded-xl border border-border bg-card p-5">
+            <div className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-3.5 sm:p-5 lg:sticky lg:top-4">
               {/* Topic Header */}
               <div className="space-y-2 border-b border-border pb-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -467,7 +499,7 @@ export function BoardPage({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <LedgerPair apiUsd={selectedTopic.api_cost_usd} subUsd={selectedTopic.sub_cost_usd} />
+                  <TopicLedger item={selectedTopic} />
                   <div className="flex items-center gap-3 font-mono text-11 text-muted-foreground">
                     <span>
                       总输入 {formatTokens(selectedTopic.tokens_in + selectedTopic.tokens_cache_rd + selectedTopic.tokens_cache_wr)}
@@ -486,8 +518,7 @@ export function BoardPage({
               {/* Chronological Slices & Topic Merging */}
               <div className="space-y-2 border-t border-border pt-4">
                 <div className="flex items-center justify-between text-12 font-medium text-foreground">
-                  <span>先后经过的会话切片 ({selectedTopic.slices.length})</span>
-                  <span className="text-11 font-normal text-muted-foreground">支持手动归并前后脚或撤销</span>
+                  <span>会话切片 ({selectedTopic.slices.length})</span>
                 </div>
 
                 <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
@@ -523,7 +554,7 @@ export function BoardPage({
                                 disabled={busySession === slice.session_id}
                                 className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-11 text-muted-foreground hover:text-foreground"
                               >
-                                <Link2 className="h-3 w-3" /> 查前后脚归并
+                                <Link2 className="h-3 w-3" /> 查找归并
                               </button>
                             )}
                           </div>
@@ -531,7 +562,7 @@ export function BoardPage({
 
                         <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
                           <span className="truncate text-12 text-foreground">{singleLine(slice.title, 80)}</span>
-                          <LedgerPair apiUsd={slice.api_cost_usd} subUsd={slice.sub_cost_usd} />
+                          <TopicLedger item={slice} />
                         </div>
 
                         {cands && (

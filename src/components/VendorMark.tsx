@@ -1,4 +1,4 @@
-import { formatToolLabel, routeColorVar } from '../lib/format'
+import { formatTokens, formatToolLabel, formatUsd, routeColorVar } from '../lib/format'
 
 export function VendorBadge({ sourceApp, compact = false }: { sourceApp: string; compact?: boolean }) {
   const color = routeColorVar(sourceApp)
@@ -16,27 +16,23 @@ export function VendorBadge({ sourceApp, compact = false }: { sourceApp: string;
 }
 
 export function LedgerPair({
-  apiUsd,
-  subUsd,
+  apiUsd, subUsd, tokens,
 }: {
   apiUsd: number | null | undefined
   subUsd: number | null | undefined
+  tokens: number | undefined
 }) {
-  const fmt = (v: number | null | undefined) => {
-    if (v === null || v === undefined || !Number.isFinite(v) || v === 0) return '—'
-    if (v < 0.005) return '<$0.01'
-    return `$${v.toFixed(2)}`
-  }
+  const short = (n: number | null | undefined) => n && n >= 10000
+    ? `$${(n / 1000).toFixed(1)}K` : formatUsd(n)
   return (
-    <div className="inline-flex items-center gap-3 font-mono text-12">
-      <span className="inline-flex items-center gap-1 text-ledger-api" title="API 实付（实心账，真金白银）">
-        <span className="inline-block h-2 w-2 rounded-sm bg-ledger-api" />
-        <span>API {fmt(apiUsd)}</span>
+    <span className="board-ledger" data-ledger="">
+      <span className="text-ledger-api" title={`API 实付 ${formatUsd(apiUsd)}`}>
+        <i className="bg-ledger-api" />API <b>{short(apiUsd)}</b>
       </span>
-      <span className="inline-flex items-center gap-1 text-ledger-sub" title="订阅折算参考（空心账，非实付，绝不与 API 混加）">
-        <span className="inline-block h-2 w-2 rounded-sm border border-ledger-sub bg-transparent" />
-        <span>订阅折算 {fmt(subUsd)}</span>
+      <span className="text-ledger-sub" title={`订阅折算 ${formatUsd(subUsd)}`}>
+        <i className="border border-ledger-sub" />订阅折算 <b>{short(subUsd)}</b>
       </span>
-    </div>
+      <span title={tokens?.toLocaleString()}><b>{formatTokens(tokens)}</b> Token</span>
+    </span>
   )
 }

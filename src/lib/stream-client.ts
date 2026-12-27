@@ -134,6 +134,7 @@ export interface BoardSummary {
     sessions: number
     active_sessions: number
     cross_device_topics: number
+    total_tokens: number
     api_cost_usd: number
     sub_cost_usd: number
     cache_hit_rate: number | null
@@ -142,6 +143,72 @@ export interface BoardSummary {
   waveform: WaveformBucket[]
   projects: BoardProject[]
   topics: BoardTopic[]
+}
+
+export type Workload = 'cpu_build' | 'video_encode' | 'blender_3d' | 'cuda_12g' | 'cloud_gpu_24g_plus' | 'veo_video'
+
+export interface FleetDevice {
+  id: string
+  label: string
+  role: string
+  os: 'macos' | 'windows'
+  local: boolean
+  online: boolean
+  reason: string | null
+  state: 'idle' | 'active' | 'busy' | 'owner_gaming_or_active' | 'releasing' | 'offline' | 'unknown'
+  ram_total_gb: number | null
+  ram_free_gb: number | null
+  memory_free_pct: number | null
+  swap_used_gb: number | null
+  locked: boolean | null
+  gpu: { name: string; free_gb: number; total_gb: number; utilization_pct: number | null } | null
+  disks: { mount: string; total_gb: number; free_gb: number }[]
+  models: { name: string; size_gb: number; state: string; unload_in_s: number | null }[]
+  processes: { name: string; pid: number; workload: string; ram_gb: number | null; vram_gb: number | null; cpu_pct: number | null; on_gpu?: boolean }[]
+  sessions: { source_app: string; project_id: string | null; last_ms: number }[]
+  releases: { name: string; eta_s: number; source: string; ram_gb: number | null; vram_gb: number | null }[]
+  eta_s: number | null
+  inventory: { kind: string; path: string; bytes: number; repo: string | null }[]
+  inventory_complete: boolean
+  reclaim_bytes: number
+  cleanup_prompt: string | null
+}
+
+export interface CloudPool {
+  id: 'colab' | 'flow'
+  label: string
+  online: boolean
+  source: 'cli' | 'ledger' | 'unverified'
+  balance_ccu?: number | null
+  balance_credits?: number | null
+  active_sessions?: number | null
+  burn_rate_ccu_per_hour?: number | null
+  safe_watermark: number
+  last_checked_at: string | null
+  last_spent_at?: string | null
+  skip_preflight: boolean
+  postflight_confirmed: boolean
+  cold_start_s: number | null
+}
+
+export interface FleetSnapshot {
+  observed_ms: number
+  devices: FleetDevice[]
+  pools: CloudPool[]
+  inventory_complete: boolean
+  reclaim_bytes: number
+  cleanup_prompt: string | null
+  cache_error: string | null
+  config_error: string | null
+  recommendation: {
+    workload: Workload
+    mode: 'wait' | 'ready' | 'cloud' | 'relay' | 'unavailable'
+    target_id: string | null
+    fallback_id: string | null
+    wait_s: number | null
+    candidates: { id: string; wait_s: number | null; source: string; accelerator?: string | null }[]
+    excluded: { id: string; reason: string }[]
+  }
 }
 
 export interface TopicCandidate {
@@ -307,6 +374,8 @@ export const yunnaApi = {
     }),
   detectCollectors: () => apiJson<{ collectors: CollectorInfo[] }>('collectors.detect', API_PATHS.collectorsDetect),
   rescanCollectors: () => apiJson<{ ok: boolean }>('collectors.rescan', API_PATHS.collectorsRescan, { method: 'POST' }),
+  getFleet: (workload: Workload, refresh = false) =>
+    apiJson<FleetSnapshot>('fleet.status', `${API_PATHS.fleet}?workload=${workload}&refresh=${refresh}`),
   getBoardSummary: (windowHours = 168) =>
     apiJson<BoardSummary>('board.summary', `${API_PATHS.boardSummary}?window_hours=${windowHours}`),
   getTopicCandidates: (sessionId: string) =>

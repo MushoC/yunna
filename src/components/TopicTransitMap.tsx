@@ -74,7 +74,7 @@ export function TopicTransitMap({ topic, activeSliceId = null, onSelectSlice }: 
 
   const onKeyDown = (e: ReactKeyboardEvent<SVGSVGElement>) => {
     const n = layout.points.length
-    if (n === 0) return
+    if (n === 0 || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
     let next: number | null = null
     if (e.key === 'ArrowRight') next = focusedIdx === null ? 0 : Math.min(n - 1, focusedIdx + 1)
     else if (e.key === 'ArrowLeft') next = focusedIdx === null ? n - 1 : Math.max(0, focusedIdx - 1)
@@ -91,22 +91,21 @@ export function TopicTransitMap({ topic, activeSliceId = null, onSelectSlice }: 
     <div className="space-y-1.5">
       <div className="flex items-center justify-between text-11 text-muted-foreground">
         <span>
-          多产品换乘图 · {layout.points.length} 站 · {layout.tools.length} 家工具
-          {layout.points.length > 1 ? '（点进图里按 ← / → 逐站走）' : ''}
+          换乘图 · {layout.points.length} 站 · {layout.tools.length} 家工具
         </span>
         <span className="font-mono">
           {formatClock(topic.first_event_ms)} – {formatClock(topic.last_event_ms)}
         </span>
       </div>
 
-      <div className="overflow-x-auto rounded-lg border border-border bg-background/60 p-1">
+      <div className="rounded-lg border border-border bg-background/60 p-1">
         <svg
           role="group"
           tabIndex={0}
           aria-label={`${topic.title} 多产品换乘路线图`}
           viewBox={`0 0 ${layout.width} ${layout.height}`}
-          className="block w-full min-w-[420px] select-none rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          style={{ height: layout.height }}
+          className="block w-full select-none rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          style={{ maxHeight: layout.height }}
           onKeyDown={onKeyDown}
           onBlur={() => setFocusedIdx(null)}
         >
@@ -185,7 +184,7 @@ export function TopicTransitMap({ topic, activeSliceId = null, onSelectSlice }: 
       </div>
 
       {/* Stable readout line (no layout shift) */}
-      <div className="min-h-[1.25rem] truncate text-12 text-foreground">
+      <div className="min-h-[1.25rem] text-12 text-foreground">
         {shown ? (
           <span>
             <span className="font-mono text-muted-foreground">第 {shown.idx + 1}/{layout.points.length} 站 · </span>
@@ -203,7 +202,7 @@ export function TopicTransitMap({ topic, activeSliceId = null, onSelectSlice }: 
             </span>
           </span>
         ) : (
-          <span className="text-11 text-muted-foreground">悬停或点击任意站点查看该段详情与归并操作</span>
+          <span className="text-11 text-muted-foreground">{topic.hosts.join(' → ')}</span>
         )}
       </div>
     </div>
