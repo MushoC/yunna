@@ -221,6 +221,10 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
     networkPricing: false,
     allowSystemHostProbe: false,
     now: fixedNow,
+    upgradeService: {
+      check: async () => ({ current: '0.1.0', latest: '0.2.0', available: true, code: 'available' }),
+      upgrade: async ({ version }) => ({ ok: version === '0.2.0', code: 'restart' }),
+    },
     probeFleet: async () => ({
       observed_ms: FIXED_NOW_MS, devices: [], reclaim_bytes: 0, inventory_complete: true,
       pools: [
@@ -265,6 +269,12 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
 
     // 1. Control & Discovery routes
     const health = await fetchContractJson(coveredRoutes, 'health', `${hub.endpoint.url}${API_PATHS.health}`)
+    const upgradeUrl = hub.endpoint.url + API_PATHS.upgrade
+    const release = await fetchContractJson(coveredRoutes, 'upgrade.status', upgradeUrl)
+    const installation = await fetchContractJson(coveredRoutes, 'upgrade.install', upgradeUrl, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: release.latest }),
+    })
+    assert.equal(installation.ok, true)
     const cfgGet = await fetchContractJson(coveredRoutes, 'config.get', `${spoke.endpoint.url}${API_PATHS.config}`)
     const cfgPut = await fetchContractJson(coveredRoutes, 'config.put', `${spoke.endpoint.url}${API_PATHS.config}`, {
       method: 'PUT',

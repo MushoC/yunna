@@ -32,6 +32,7 @@ import { createYunnaServer } from './server.mjs'
  *     now?: () => number,
  *     probeTailscale?: (opts?: any) => Promise<any>,
  *     allowSystemHostProbe?: boolean,
+ *     upgradeService?: { check: () => Promise<object>, upgrade: (opts: object) => Promise<object> },
  *     probeFleet?: (opts?: object) => Promise<object>,
  *   },
  * }} [opts]
@@ -121,6 +122,7 @@ export async function startYunnaStack({
     now: effectiveNow,
     probeTailscale: effectiveProbeTailscale,
     probeFleet: probes.probeFleet,
+    upgradeService: probes.upgradeService,
   })
 
   async function restartCollectors(currentCfg) {

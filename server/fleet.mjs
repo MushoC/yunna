@@ -80,6 +80,18 @@ export function fleetTopology({ hosts, tailscale, aliases, hostId, platform }) {
   return [...map.values()]
 }
 
+// Share discovery with the explicit CLI push, without running inventory or any provider probes.
+export async function fleetPeers({ yunnaHome = resolveYunnaHome(), homeDir = os.homedir(), probeTailscale = probeTailscaleStatus } = {}) {
+  const [cfg, aliases, tailscale] = await Promise.all([
+    readHosts(yunnaHome), sshAliases(homeDir),
+    boundedProbe(signal => probeTailscale({ signal })).catch(() => ({ peers: [] })),
+  ])
+  const offline = new Set(tailscale.peers.filter(peer => peer.online === false).map(peer => lower(peer.host_name)))
+  return fleetTopology({ hosts: cfg.hosts, tailscale, aliases, hostId: null, platform: process.platform })
+    .filter(host => !host.local && !host.offline && !offline.has(lower(host.host_name || host.id)) &&
+      typeof host.ssh === 'string' && /^[\w][\w.@-]*$/.test(host.ssh))
+}
+
 function deviceData(host, result) {
   const online = result.status === 'fulfilled'
   const metrics = online ? result.value : {

@@ -26,14 +26,16 @@ jobs:
       - name: Pack release tarball and checksum
         id: pack
         run: |
-          TARBALL=$(npm pack --silent)
+          TARBALL=$(npm pack --silent | tail -n 1)
           sha256sum "$TARBALL" > "${TARBALL}.sha256"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Publish to npm (when NPM_TOKEN is configured)
-        if: ${{ secrets.NPM_TOKEN != '' }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --provenance --access public
+        run: |
+          if [ -n "$NODE_AUTH_TOKEN" ]; then
+            npm publish --provenance --access public
+          fi
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

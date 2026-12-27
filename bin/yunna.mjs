@@ -46,8 +46,11 @@ Yunna — Local-first, read-only multi-AI observability board
 
 Usage:
   yunna [options]
+  yunna upgrade [--check] [--fleet] [--home <dir>]
 
 Options:
+  --check             Check the latest Release without installing
+  --fleet             Include online SSH peers in the check or upgrade
   --port, -p <port>   HTTP listen port (default: 18900, or YUNNA_PORT)
   --bind <addr>       Bind address (default: 127.0.0.1; 0.0.0.0 with --hub)
   --hub               Start as Tailscale Hub node (generates sync token if absent)
@@ -81,6 +84,19 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2))
   if (opts.help) {
     printHelp()
+    return
+  }
+
+  if (process.argv[2] === 'upgrade') {
+    const { parseArgs: parseUpgradeArgs } = await import('node:util')
+    const { values } = parseUpgradeArgs({ args: process.argv.slice(3), options: {
+      check: { type: 'boolean' }, fleet: { type: 'boolean' }, home: { type: 'string' },
+    } })
+    const { createUpgrade } = await import('../server/upgrade.mjs')
+    const service = createUpgrade({ yunnaHome: opts.yunnaHome })
+    const result = values.check ? await service.check(values.fleet) : await service.upgrade({ fleet: values.fleet })
+    console.log(JSON.stringify(result))
+    if (result.ok === false || ['release_unavailable', 'gh_missing'].includes(result.code)) process.exitCode = 1
     return
   }
 
@@ -130,6 +146,6 @@ async function main() {
 }
 
 main().catch(err => {
-  console.error(`[yunna] fatal: ${err?.message || err}`)
+  console.error(process.argv[2] === 'upgrade' ? '[yunna] upgrade_failed' : `[yunna] fatal: ${err?.message || err}`)
   process.exit(1)
 })

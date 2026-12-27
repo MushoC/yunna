@@ -26,6 +26,7 @@ export const SSE_TRACE_EVENT_NAME = 'trace_event'
 
 export const API_PATHS = Object.freeze({
   health: '/api/v1/health',
+  upgrade: '/api/v1/upgrade',
   stream: '/api/v1/stream',
   config: '/api/v1/config',
   collectorsDetect: '/api/v1/collectors/detect',
@@ -64,6 +65,7 @@ export function sessionTopicLinkPath(sessionId) {
  * auth values:
  *   - 'public'           : always allowed (e.g. /api/v1/health)
  *   - 'local_or_hub'     : loopback always allowed; remote allowed only in hub mode with a valid sync token (any method)
+ *   - 'loopback'         : local socket and same origin only. Sync tokens never authorize upgrades.
  *   - 'sync_token'       : requires valid sync token (or loopback when no token configured)
  */
 export const API_ROUTES = Object.freeze([
@@ -74,6 +76,25 @@ export const API_ROUTES = Object.freeze([
     auth: 'public',
     validateResponse(d) {
       expect(isRecord(d) && d.ok === true && d.service === 'yunna' && typeof d.host_id === 'string' && typeof d.events_count === 'number', 'health', 'expected { ok:true, service:"yunna", host_id, events_count }')
+    },
+  },
+  {
+    id: 'upgrade.status',
+    methods: ['GET'],
+    path: API_PATHS.upgrade,
+    auth: 'loopback',
+    validateResponse(d) {
+      expect(isRecord(d) && typeof d.current === 'string' && (d.latest === null || typeof d.latest === 'string') &&
+        typeof d.available === 'boolean' && typeof d.code === 'string', 'upgrade.status', 'expected release status')
+    },
+  },
+  {
+    id: 'upgrade.install',
+    methods: ['POST'],
+    path: API_PATHS.upgrade,
+    auth: 'loopback',
+    validateResponse(d) {
+      expect(isRecord(d) && typeof d.ok === 'boolean' && typeof d.code === 'string', 'upgrade.install', 'expected { ok, code }')
     },
   },
   {

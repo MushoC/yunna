@@ -2,6 +2,7 @@ export declare const SSE_TRACE_EVENT_NAME: 'trace_event'
 
 export declare const API_PATHS: Readonly<{
   health: '/api/v1/health'
+  upgrade: '/api/v1/upgrade'
   stream: '/api/v1/stream'
   config: '/api/v1/config'
   collectorsDetect: '/api/v1/collectors/detect'
@@ -32,7 +33,7 @@ export interface ApiRouteContract {
   paths?: readonly string[]
   pattern?: RegExp
   paramNames?: readonly string[]
-  auth: 'public' | 'local_or_hub' | 'sync_token'
+  auth: 'loopback' | 'public' | 'local_or_hub' | 'sync_token'
   isSse?: boolean
   validateResponse: (data: unknown) => void
 }

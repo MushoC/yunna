@@ -16,6 +16,7 @@ import { customNodes, providerFlags, providerSetup, setupCollectors } from './co
 import { ingestNormalized } from './collectors/normalizers-common.mjs'
 import { normalizeOtlpTracesPayload } from './collectors/otlp-normalizer.mjs'
 import { COMPUTE_WORKLOADS } from './contracts/recall-tools.mjs'
+import { createUpgrade } from './upgrade.mjs'
 import { createFleet, fleetForBoard } from './fleet.mjs'
 import { readFleetActivity } from './projections/fleet.mjs'
 import { createProjectResolver } from './lib/canonical-project.mjs'
@@ -109,8 +110,8 @@ function isOriginAllowedForRequest(req) {
   return false
 }
 
-async function readJsonBody(req) {
-  const buf = await readRawBody(req)
+async function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
+  const buf = await readRawBody(req, maxBytes)
   if (buf.length === 0) return {}
   const ct = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'].toLowerCase() : ''
   if (ct && !ct.includes('application/json') && !ct.includes('+json')) {
@@ -154,6 +155,7 @@ export function createYunnaServer({
   now = () => Date.now(),
   probeTailscale = opts => probeTailscaleStatus(opts),
   probeFleet = undefined,
+  upgradeService = createUpgrade(),
 } = {}) {
   const startedAtMs = now()
   const getFleet = probeFleet ?? createFleet({
@@ -189,6 +191,12 @@ export function createYunnaServer({
   function isLocalOrAuthorized(req, pathname, matched) {
     const auth = matched?.route.auth ?? null
     if (auth === 'public') return true
+    if (auth === 'loopback') {
+      const { host, origin, forwarded } = req.headers
+      return isLoopbackAddress(req.socket?.remoteAddress) && !!host && isLoopbackHostHeader(host) &&
+        forwarded === undefined && req.headers['x-forwarded-for'] === undefined &&
+        (origin === undefined || origin === `http://${host}` || origin === `https://${host}`)
+    }
     if (auth === 'sync_token') return isSyncAuthorized(req)
     if (isLoopbackAddress(req.socket?.remoteAddress)) return true
     const cfg = readConfig(yunnaHome, { cached: true, now })
@@ -272,6 +280,18 @@ export function createYunnaServer({
       const routeId = matched?.route.id ?? null
       const routeParams = matched?.params ?? {}
 
+      if (routeId === 'upgrade.status') return sendJson(res, 200, await upgradeService.check())
+      if (routeId === 'upgrade.install') {
+        if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '') || url.search) {
+          return sendJson(res, 400, { error: 'Expected local release version' })
+        }
+        const body = await readJsonBody(req, 256)
+        if (!body || Object.keys(body).length !== 1 || typeof body.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(body.version)) {
+          return sendJson(res, 400, { error: 'Expected local release version' })
+        }
+        return sendJson(res, 200, await upgradeService.upgrade({ version: body.version }))
+      }
+
       // 1. Health
       if (routeId === 'health') {
         const cfg = readConfig(yunnaHome, { cached: true, now })
@@ -301,6 +321,7 @@ export function createYunnaServer({
         const setup = await providerSetup({ homeDir, yunnaHome, config: cfg })
         return sendJson(res, 200, {
           host_id: hostDb.hostId,
+          version: YUNNA_VERSION, local: isLoopbackAddress(req.socket.remoteAddress),
           config: { ...sanitizeConfigForClient(cfg), custom_nodes: setup.custom },
           providers: setup.catalog, provider_error: setup.error,
           config_warning: getConfigWarning(yunnaHome, { publicOnly: true }),
