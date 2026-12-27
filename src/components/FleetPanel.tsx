@@ -1,19 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Box, Check, ChevronDown, Clock3, Copy, CornerDownRight,
-  Cpu, Film, HardDrive, LoaderCircle, Video, Zap,
+  Cpu, Film, HardDrive, LoaderCircle, Video, Zap, Cloud, CodeXml, Earth, GitBranch, Images,
+  Laptop, Paintbrush, ScanSearch, Server, Terminal, Triangle,
 } from 'lucide-react'
 import { useDismiss } from '../lib/use-dismiss'
-import type { BridgeClient, CloudPool, FleetDevice, FleetSnapshot, Workload } from '../lib/stream-client'
+import type { BridgeClient, CloudPool, FleetDevice, FleetService, FleetSnapshot, Workload } from '../lib/stream-client'
 import { formatClock, formatToolLabel } from '../lib/format'
 import { SelectPopover } from './SelectPopover'
 
 const jobs = [
   ['blender_3d', '3D 烘焙', Box], ['video_encode', '视频编码', Film], ['veo_video', 'Veo 视频', Video],
   ['cuda_12g', 'CUDA 12 GB', Cpu], ['cloud_gpu_24g_plus', '云 GPU 24 GB+', Zap], ['cpu_build', '构建与测试', Cpu],
+  ['code_review', '代码审核', ScanSearch],
 ] as const
 
-type Node = FleetDevice | CloudPool
+type Provider = CloudPool | FleetService
+type Node = FleetDevice | Provider
 const labels: Record<string, string> = { macbook: 'MacBook', mac_mini: 'Mac mini', mac: 'Mac', windows: 'Windows' }
 const inventoryKinds: Record<string, string> = { worktree: 'Worktree', video: '视频试片', bake: '3D 烘焙', browser: '无头浏览器' }
 const states = {
@@ -31,7 +34,7 @@ function nameOf(node: Node) {
 }
 
 function cloudState(pool: CloudPool) {
-  if (!pool.online) return '待核验'
+  if (!pool.online) return '待连接'
   if ((pool.active_sessions ?? 0) > 0 || (pool.burn_rate_ccu_per_hour ?? 0) > 0) return '运行中'
   if ((pool.balance_ccu ?? pool.balance_credits ?? 0) <= pool.safe_watermark) return '余额偏低'
   return '可用'
@@ -82,10 +85,9 @@ function StationIcon({ kind }: { kind: string }) {
 }
 
 function Station({ node, primary, backup, open, onSelect }: {
-  node: Node; primary: boolean; backup: boolean; open: boolean; onSelect: () => void
+  node: FleetDevice; primary: boolean; backup: boolean; open: boolean; onSelect: () => void
 }) {
-  const device = 'os' in node
-  const state = device ? states[node.state] : cloudState(node)
+  const state = states[node.state]
   const tone = !node.online || state === '待核验' ? 'muted' : state === '空闲' || state === '可用' ? 'free'
     : state === '轻载' ? 'light' : state === '即将释放' ? 'soon' : 'busy'
   return (
@@ -94,7 +96,7 @@ function Station({ node, primary, backup, open, onSelect }: {
       aria-label={`${nameOf(node)} · ${state} · ${open ? '收起' : '展开'}明细`}
       aria-expanded={open} onClick={onSelect}>
       <span className="station-orbit">
-        <StationIcon kind={device ? node.role : node.id} />
+        <StationIcon kind={node.role} />
         <span className="station-lamp" />
       </span>
       <span className="station-name" title={node.label}>
@@ -140,6 +142,7 @@ function Decision({ fleet, nodes }: { fleet: FleetSnapshot; nodes: Node[] }) {
   const timing = route.mode === 'wait' ? `${seconds(route.wait_s)}后释放${target && 'gpu' in target && target.gpu ? '显存' : '内存'}`
     : route.mode === 'relay' && lost ? `${nameOf(lost)} ${diverted?.reason === 'offline' ? '离线' : '前台占用'}`
     : lead?.source === 'cloud' ? (lead.wait_s == null ? '额度充足' : `冷启动${seconds(lead.wait_s)}`)
+    : lead?.source === 'sandbox' ? (lead.check_window ? '宿主窗口待核验' : '宿主窗口可用')
     : target ? '现在可接单' : '暂无可用节点'
   return (
     <div className="fleet-choice" aria-live="polite">
@@ -155,8 +158,8 @@ function Decision({ fleet, nodes }: { fleet: FleetSnapshot; nodes: Node[] }) {
   )
 }
 
-function Cleanup({ prompt, bytes, complete, global = false }: {
-  prompt: string | null; bytes: number; complete: boolean; global?: boolean
+function PromptRow({ prompt, bytes, complete, global = false, archive = false }: {
+  prompt: string | null; bytes: number; complete: boolean; global?: boolean; archive?: boolean
 }) {
   const [expanded, setExpanded] = useState(false)
   const [feedback, setFeedback] = useState<'copied' | 'failed' | null>(null)
@@ -178,12 +181,13 @@ function Cleanup({ prompt, bytes, complete, global = false }: {
     }
   }
   return (
-    <div className="fleet-cleanup" ref={root}>
+    <div className="fleet-cleanup" ref={root} data-archive={archive}>
       <div className="cleanup-row">
         <div className="flex min-w-0 items-center gap-2">
           <HardDrive size={16} className="shrink-0 text-muted-foreground" />
           <span>{global && <span className="cleanup-category">空间巡检</span>}
-            {bytes > 0 ? <>疑似可回收 <strong>{volume(bytes)}</strong></> : complete ? '未发现可回收目录' : '巡检未完成'}
+            {archive ? prompt ? <>可归档 <strong>{volume(bytes)}</strong></> : complete ? '暂无归档候选' : '巡检未完成'
+              : bytes > 0 ? <>疑似可回收 <strong>{volume(bytes)}</strong></> : complete ? '未发现可回收目录' : '巡检未完成'}
             {!complete && bytes > 0 && ' · 部分'}
           </span>
         </div>
@@ -193,7 +197,7 @@ function Cleanup({ prompt, bytes, complete, global = false }: {
           </button>
           <button className="fleet-copy" disabled={!prompt} onClick={copy} aria-live="polite">
             {feedback === 'copied' ? <Check size={14} /> : <Copy size={14} />}
-            {feedback === 'copied' ? '已复制' : feedback === 'failed' ? '请手动复制' : '复制清理 Prompt'}
+            {feedback === 'copied' ? '已复制' : feedback === 'failed' ? '请手动复制' : archive ? '复制归档 Prompt' : '复制清理 Prompt'}
           </button>
         </div>
       </div>
@@ -222,8 +226,8 @@ function mountConfig(fleet: FleetSnapshot, client: BridgeClient) {
 function BridgeRow({ fleet, client }: { fleet: FleetSnapshot; client: BridgeClient }) {
   const [feedback, setFeedback] = useState<'copied' | 'failed' | null>(null)
   const name = client === 'claude' ? 'Claude Code' : 'Codex'
-  const configured = fleet.access.configured[client]
-  const installed = fleet.access.cli[client]
+  const configured = fleet.access?.configured[client]
+  const installed = fleet.access?.cli[client]
   const config = mountConfig(fleet, client)
   useEffect(() => {
     if (feedback !== 'copied') return
@@ -260,6 +264,7 @@ const presence = (v: boolean | null) => v == null ? '待核验' : v ? '已安装
 
 function CloudDetail({ node, fleet }: { node: CloudPool; fleet: FleetSnapshot }) {
   const { access } = fleet
+  if (!access) return <div className="p-4 text-12">待连接</div>
   const { binding } = node
   const colab = node.id === 'colab'
   const cli = colab ? 'colab' : 'gflow'
@@ -301,7 +306,127 @@ function CloudDetail({ node, fleet }: { node: CloudPool; fleet: FleetSnapshot })
   )
 }
 
+function serviceState(node: Provider) {
+  if (!('kind' in node)) return cloudState(node)
+  if (!node.online) return node.kind === 'port' ? '未关联' : '待连接'
+  switch (node.kind) {
+    case 'sandbox': return node.limited ? '窗口已满' : node.host_sessions ? `宿主 ${node.host_sessions} 个会话` : '已检出'
+    case 'storage': return node.free_bytes == null ? '已连接' : '余 ' + volume(node.free_bytes)
+    case 'images': return `${node.count} 张`
+    case 'port': return `${node.projects?.length} 个项目`
+    case 'egress': return node.domains?.length ? `${node.domains.length} 个出口` : '已检出'
+    case 'extension': return '已检出'
+    case 'tripo': return node.balance === 0 ? '余额用尽' : '可用'
+    default: return node.status === 'busy' ? '忙碌' : node.status === 'idle' ? '空闲' : '可用'
+  }
+}
+
+function ServiceDetail({ node, fleet }: { node: FleetService; fleet: FleetSnapshot }) {
+  const { capabilities: caps, rolling, activity } = node
+  const format = (n?: number | null) => n == null ? '—' : n.toLocaleString()
+  const size = (bytes?: number | null) => bytes == null ? '—' : volume(bytes)
+  const sums = fleet.archive_candidates.map(group => ({
+    name: group.project_id, bytes: group.files.reduce((sum,f) => sum + f.bytes, 0),
+  }))
+  const metrics: Record<string, string> = { count: '数量', balance: '余额', frozen: '冻结', used: '已用', total: '总量', remaining: '剩余' }
+  const claude = node.host === 'claude'
+  return <>
+    <div className="fleet-detail">
+      <section>
+        <h3>{node.label} · {serviceState(node)}</h3>
+        {caps && <>
+          <Stat label={claude ? 'claude --cloud' : 'codex exec --cloud'} value={caps.cloud ? '支持' : '未检出'} />
+          {claude ? <>
+            <Stat label="--teleport" value={caps.teleport ? '支持' : '未检出'} />
+            <Stat label="ultrareview --json" value={caps.ultrareview ? '支持' : '未检出'} />
+          </> : <Stat label="--env" value={caps.environment ? '支持' : '未检出'} />}
+          <Stat label="活跃会话" value={format(node.host_sessions)} />
+          <Stat label={claude ? '活跃 Agent' : '近 10 分钟线程'} value={format(activity?.active_agents ?? activity?.recent_threads)} />
+          <Stat label={claude ? '云端 Agent' : '云端线程'} value={format(activity?.cloud_agents ?? activity?.cloud_threads)} />
+        </>}
+        {node.kind === 'storage' && <>
+          <Stat label="已用 / 总计" value={size(node.used_bytes) + ' / ' + size(node.total_bytes)} />
+          <Stat label="可用" value={size(node.free_bytes)} />
+          <Stat label="上次检查" value={node.checked_ms ? formatClock(node.checked_ms) : '—'} />
+        </>}
+        {node.kind === 'tripo' && <>
+          <Stat label="余额" value={format(node.balance)} />
+          <Stat label="冻结" value={format(node.frozen)} />
+        </>}
+        {node.kind === 'images' && <Stat label="generated_images" value={format(node.count)} />}
+        {node.kind === 'extension' && <Stat label="宿主" value="Claude" />}
+        {node.projects?.map(p => <Stat key={p} label={p} value={node.label} />)}
+        {node.domains?.map(d => <Stat key={d} label={d} value={fleet.projects.filter(p => p.domains.includes(d)).map(p => p.project_id).join(' · ')} />)}
+        {Object.entries(node.metrics ?? {}).map(([key,n]) => <Stat key={key} label={metrics[key] ?? key} value={format(n)} />)}
+      </section>
+      {caps && <section>
+        <h3>{claude ? 'Claude' : 'Codex'} · 宿主窗口</h3>
+        <Stat label="近 5 小时调用" value={format(rolling?.calls_5h)} />
+        <Stat label="近 7 天调用" value={format(rolling?.calls_7d)} />
+        {!rolling?.windows.length && <Stat label="已用比例" value="—" />}
+        {rolling?.windows.map((w, i) => <Stat key={i} label={w.minutes % 60 ? w.minutes + ' 分钟' : w.minutes / 60 + ' 小时'}
+          value={w.used_percent + '% · ' + time(new Date(w.reset_ms).toISOString()) + ' 重置'} />)}
+      </section>}
+      {node.kind === 'storage' && <section>
+        <h3>/Project-Archive/</h3>
+        {sums.map(p => <Stat key={p.name} label={p.name} value={volume(p.bytes)} />)}
+      </section>}
+    </div>
+    {node.kind === 'storage' && <PromptRow archive prompt={fleet.archive_prompt}
+      bytes={sums.reduce((sum,p) => sum + p.bytes, 0)} complete={!fleet.project_error} />}
+  </>
+}
+
+function ServiceLayer({ layer, nodes, route, expanded, onSelect, domains }: {
+  layer: 'cloud' | 'studio'; nodes: Provider[]; route: FleetSnapshot['recommendation']
+  expanded: string | null; onSelect: (id: string) => void; domains: string[]
+}) {
+  const cloud = layer === 'cloud'
+  const endpoint = (n: Provider): n is FleetService => 'kind' in n && (n.kind === 'port' || n.kind === 'egress')
+  const ports = nodes.filter(endpoint)
+  const extra = cloud ? [...new Set(domains)].filter(d => !ports.some(n => n.domains?.includes(d))) : []
+  const tools = nodes.filter(n => !ports.some(p => p.id === n.id))
+  const trigger = (n: Provider) => ({
+    'aria-expanded': n.id === expanded, 'data-node': n.id, 'data-online': n.online, onClick: () => onSelect(n.id),
+  })
+  return (
+    <div className="service-layer">
+      <h3 className="tier-name">{cloud ? <Cloud size={16} /> : <Paintbrush size={15} />}{cloud ? '云服务' : '生产力工坊'}</h3>
+      <div className="min-w-0">
+        {tools.length > 0 && <div className="service-nodes">
+          {tools.map(n => {
+            const primary = n.id === route.target_id, backup = n.id === route.fallback_id
+            const service = 'kind' in n ? n : null
+            const Icon = n.id === 'drive' ? Triangle : n.id === 'tripo' ? Box : service?.kind === 'sandbox'
+              ? n.id === 'codex_cloud' ? Terminal : CodeXml
+              : service?.kind === 'images' ? Images : cloud ? Server : Paintbrush
+            const name = service ? n.label : n.id === 'colab' ? 'Google Colab' : 'Google Flow'
+            return (
+              <button key={n.id} className="service-node" {...trigger(n)} title={name}
+                data-route={primary ? 'primary' : backup ? 'backup' : undefined}>
+                <span className="service-icon">{service ? <Icon size={18} /> : <StationIcon kind={n.id} />}<i /></span>
+                <span className="min-w-0">
+                  <span className="service-name truncate">{name}</span>
+                  <span className="service-state truncate">{primary ? '首选 · ' : backup ? '接力 · ' : ''}{serviceState(n)}</span>
+                </span>
+              </button>
+            )
+          })}
+        </div>}
+        {(ports.length > 0 || extra.length > 0) && <div className="port-strip">
+          {ports.map(n => <button key={n.id} className="port-node" {...trigger(n)} title={n.label + ' · ' + serviceState(n)}>
+            {n.kind === 'port' ? <GitBranch size={12} /> : <Earth size={12} />}{n.label}
+            {!!n.domains?.length && <span className="project-domain truncate">{n.domains[0]}{n.domains.length > 1 && ' +' + (n.domains.length - 1)}</span>}
+          </button>)}
+          {extra.map(domain => <span key={domain} className="project-domain"><Earth size={12} /><span className="truncate">{domain}</span></span>)}
+        </div>}
+      </div>
+    </div>
+  )
+}
+
 function NodeDetail({ node, fleet }: { node: Node; fleet: FleetSnapshot }) {
+  if ('kind' in node) return <ServiceDetail node={node} fleet={fleet} />
   if (!('os' in node)) return <CloudDetail node={node} fleet={fleet} />
   if (!node.online) return <div className="p-4 text-13">{node.id} · {node.reason === 'ssh_timeout' ? 'SSH 超时' : node.reason === 'probe_failed' ? '探测失败' : '离线'}</div>
   return (
@@ -336,7 +461,7 @@ function NodeDetail({ node, fleet }: { node: Node; fleet: FleetSnapshot }) {
           {node.inventory.map(item => <Stat key={item.path} label={`${inventoryKinds[item.kind]} · ${item.path}`} value={volume(item.bytes)} />)}
         </section>
       </div>
-      {node.cleanup_prompt && <Cleanup prompt={node.cleanup_prompt} bytes={node.reclaim_bytes} complete={node.inventory_complete} />}
+      {node.cleanup_prompt && <PromptRow prompt={node.cleanup_prompt} bytes={node.reclaim_bytes} complete={node.inventory_complete} />}
     </>
   )
 }
@@ -346,55 +471,69 @@ export function FleetPanel({ fleet, workload, onChange, loading, failed }: {
 }) {
   const [expanded, setExpanded] = useState<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
-  useDismiss(root, expanded != null, '.fleet-popover, .fleet-station', () => setExpanded(null))
+  useDismiss(root, expanded != null, '.fleet-popover, [data-node]', () => setExpanded(null))
+  const toggle = (id: string) => setExpanded(cur => cur === id ? null : id)
   const rank: Record<string, number> = { macbook: 1, mac_mini: 2, windows: 4 }
-  const nodes: Node[] = fleet ? [
-    ...fleet.devices.slice().sort((a, b) => (rank[a.role] ?? 3) - (rank[b.role] ?? 3)), ...fleet.pools,
-  ] : []
-  const detail = nodes.find(n => n.id === expanded)
+  const devices = fleet?.devices.slice().sort((a, b) => (rank[a.role] ?? 3) - (rank[b.role] ?? 3)) ?? []
+  const providers: Provider[] = fleet ? [...fleet.pools, ...fleet.services] : []
+  const nodes = [...devices, ...providers]
+  const detail = (items: Node[]) => {
+    const node = items.find(n => n.id === expanded)
+    return node && fleet && <div className="fleet-popover" role="region" aria-label={nameOf(node) + ' 明细'}>
+      <NodeDetail key={node.id} node={node} fleet={fleet} />
+    </div>
+  }
   const job = jobs.find(([id]) => id === workload) ?? jobs[0]
   const Icon = job[2]
   return (
     <section className="fleet-panel" aria-label="算力调度" aria-busy={loading}>
       <div ref={root}>
-        <div className="fleet-main">
-          <div className="fleet-dispatch">
-            <SelectPopover
-              ariaLabel="任务类型"
-              className="fleet-job"
-              value={workload}
-              icon={<Icon size={15} />}
-              options={jobs.map(([id, title]) => ({ value: id, label: title }))}
-              onChange={val => {
-                const next = jobs.find(([id]) => id === val)
-                if (next) {
-                  setExpanded(null)
-                  onChange(next[0])
-                }
-              }}
-            />
-            {failed ? <span role="alert">算力探测失败</span> : !fleet || fleet.recommendation.workload !== workload
-              ? <span className="flex items-center gap-2 text-13 text-muted-foreground"><LoaderCircle size={15} className="animate-spin" />正在探测</span>
-              : <Decision fleet={fleet} nodes={nodes} />}
+        <div className="fleet-tier" data-layer="personal">
+          <div className="fleet-main">
+            <div className="fleet-dispatch">
+              <h3 className="tier-name"><Laptop size={16} />个人设备</h3>
+              <SelectPopover
+                ariaLabel="任务类型"
+                className="fleet-job"
+                value={workload}
+                icon={<Icon size={15} />}
+                options={jobs.map(([id, title]) => ({ value: id, label: title }))}
+                onChange={val => {
+                  const next = jobs.find(([id]) => id === val)
+                  if (next) {
+                    setExpanded(null)
+                    onChange(next[0])
+                  }
+                }}
+              />
+              {failed ? <span role="alert">算力探测失败</span> : !fleet || fleet.recommendation.workload !== workload
+                ? <span className="flex items-center gap-2 text-13 text-muted-foreground"><LoaderCircle size={15} className="animate-spin" />正在探测</span>
+                : <Decision fleet={fleet} nodes={nodes} />}
+            </div>
+            {fleet && devices.length > 0 && <div className="fleet-map">
+              <Tracks nodes={devices} route={fleet.recommendation} />
+              {devices.map(n => (
+                <Station key={n.id} node={n} primary={n.id === fleet.recommendation.target_id}
+                  backup={n.id === fleet.recommendation.fallback_id} open={n.id === expanded}
+                  onSelect={() => toggle(n.id)} />
+              ))}
+            </div>}
+            {fleet && <span className="fleet-observed">
+              {fleet.project_error && '巡检未完成 · '}{fleet.config_error && '配置异常 · '}{fleet.cache_error && '账本异常 · '}
+              {loading ? '更新中' : formatClock(fleet.observed_ms)}
+            </span>}
           </div>
-          {fleet && <div className="fleet-map">
-            <Tracks nodes={nodes} route={fleet.recommendation} />
-            {nodes.map(n => (
-              <Station key={n.id} node={n} primary={n.id === fleet.recommendation.target_id}
-                backup={n.id === fleet.recommendation.fallback_id} open={n.id === expanded}
-                onSelect={() => setExpanded(cur => cur === n.id ? null : n.id)} />
-            ))}
-          </div>}
-          {fleet && <span className="fleet-observed">
-            {fleet.config_error && '配置异常 · '}{fleet.cache_error && '账本异常 · '}
-            {loading ? '更新中' : formatClock(fleet.observed_ms)}
-          </span>}
+          {detail(devices)}
         </div>
-        {detail && fleet && <div className="fleet-popover" role="region" aria-label={nameOf(detail) + ' 明细'}>
-          <NodeDetail key={detail.id} node={detail} fleet={fleet} />
-        </div>}
+        {fleet && (['cloud', 'studio'] as const).map(layer => {
+          const items = providers.filter(n => fleet.layers[layer].includes(n.id))
+          return items.length > 0 && <div key={layer} className="fleet-tier" data-layer={layer}>
+            <ServiceLayer layer={layer} nodes={items} route={fleet.recommendation} expanded={expanded} onSelect={toggle} domains={fleet.projects.flatMap(p => p.domains)} />
+            {detail(items)}
+          </div>
+        })}
       </div>
-      {fleet && <Cleanup key={fleet.observed_ms} prompt={fleet.cleanup_prompt} bytes={fleet.reclaim_bytes} complete={fleet.inventory_complete} global />}
+      {fleet && <PromptRow key={fleet.observed_ms} prompt={fleet.cleanup_prompt} bytes={fleet.reclaim_bytes} complete={fleet.inventory_complete} global />}
     </section>
   )
 }

@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, ArrowUpRight, ChevronDown, ChevronRight, FolderGit2, Laptop, Link2, RefreshCw, Unlink } from 'lucide-react'
+import { Activity, ArrowUpRight, ChevronDown, ChevronRight, Earth, FolderGit2, Laptop, Link2, RefreshCw, Unlink } from 'lucide-react'
 import {
   formatClock,
   formatPercent,
@@ -10,7 +10,7 @@ import {
   routeColorVar,
   singleLine,
 } from '../lib/format'
-import { yunnaApi, type BoardSummary, type BoardTopic, type FleetSnapshot, type TopicCandidate, type TopicSlice, type TraceEventRow, type Workload } from '../lib/stream-client'
+import { yunnaApi, type BoardSummary, type BoardTopic, type FleetProject, type FleetSnapshot, type TopicCandidate, type TopicSlice, type TraceEventRow, type Workload } from '../lib/stream-client'
 import { FleetPanel } from './FleetPanel'
 import { filterTopics, projectIndex, resolveScope, type Scope } from '../lib/topic-filters'
 import { TopicFilters } from './TopicFilters'
@@ -73,6 +73,8 @@ export function BoardPage({
 }: BoardPageProps) {
   const [fleet, setFleet] = useState<FleetSnapshot | null>(null)
   const [workload, setWorkload] = useState<Workload>('blender_3d')
+  const [project, setProject] = useState<string | null>(null)
+  const targetProject = workload === 'cpu_build' || workload === 'code_review' ? project : null
   const [fleetLoading, setFleetLoading] = useState(true)
   const [fleetFailed, setFleetFailed] = useState(false)
   const [history, setHistory] = useState<TraceEventRow[]>([])
@@ -80,11 +82,10 @@ export function BoardPage({
   const request = useRef(0)
   const loadFleet = async (job: Workload, refresh = false) => {
     const id = ++request.current
-    setWorkload(job)
     setFleetLoading(true)
     setFleetFailed(false)
     try {
-      const result = await yunnaApi.getFleet(job, refresh)
+      const result = await yunnaApi.getFleet(job, refresh, targetProject)
       if (request.current === id) setFleet(result)
     } catch {
       if (request.current === id) setFleetFailed(true)
@@ -95,7 +96,7 @@ export function BoardPage({
   useEffect(() => {
     void loadFleet(workload)
     return () => { request.current++ }
-  }, [fleetRevision])
+  }, [fleetRevision, workload, targetProject])
   useEffect(() => {
     void yunnaApi.getEvents({ limit: 2 }).then(res => setHistory(res.events), () => setHistoryFailed(true))
   }, [])
@@ -147,7 +148,7 @@ export function BoardPage({
         </div>
       )}
 
-      <FleetPanel fleet={fleet} workload={workload} onChange={job => void loadFleet(job)}
+      <FleetPanel fleet={fleet} workload={workload} onChange={setWorkload}
         loading={fleetLoading} failed={fleetFailed} />
 
       <div className="board-pulse">
@@ -211,12 +212,27 @@ export function BoardPage({
         </section>
       </div>
 
-      <TopicHistory board={board} onRefresh={onRefresh} />
+      <TopicHistory board={board} onRefresh={onRefresh} projects={fleet?.projects} onProject={setProject} />
     </div>
   )
 }
 
-const TopicHistory = memo(function TopicHistory({ board, onRefresh }: Pick<BoardPageProps, 'board' | 'onRefresh'>) {
+function ProjectBadges({ info }: { info?: FleetProject }) {
+  if (!info?.code_port && !info?.domains.length) return null
+  return <span className="project-badges">
+    {info.code_port && <span className="project-port">{{ github:'GitHub', gitee:'Gitee', gitcode:'GitCode', gitlab:'GitLab', cnb:'CNB' }[info.code_port]}</span>}
+    {info.domains.length > 0 && <span className="project-domain" title={info.domains.join(' · ')}>
+      <Earth size={11} /><span className="truncate">{info.domains[0]}</span>
+      {info.domains.length > 1 && '+' + (info.domains.length - 1)}
+    </span>}
+  </span>
+}
+
+const TopicHistory = memo(function TopicHistory({ board, onRefresh, projects, onProject }: Pick<BoardPageProps, 'board' | 'onRefresh'> & {
+  projects?: FleetProject[]; onProject: (name: string | null) => void
+}) {
+  const lookup = useMemo(() => new Map(projects?.map(p => [p.project_id.toLowerCase(),p])), [projects])
+  const info = (id: string | null) => lookup.get(id?.replace(/-wt(?:-.*)?$/i,'').toLowerCase() ?? '')
   const index = useMemo(() => projectIndex(board?.projects ?? [], board?.known_hosts ?? []), [board])
   const [scope, setScope] = useState<Scope>({ project: null, host: null })
   const current = useMemo(() => resolveScope(index, scope), [index, scope])
@@ -279,6 +295,12 @@ const TopicHistory = memo(function TopicHistory({ board, onRefresh }: Pick<Board
     }
   }, [selectedTopic, selectedTopicId])
 
+  const activeProject = selectedTopic?.project_id ?? null
+  const name = info(activeProject)?.project_id ?? activeProject
+  useEffect(() => {
+    onProject(name && !/[\\/]/.test(name) ? name : null)
+  }, [name, onProject])
+
   const loadCandidates = async (sessionId: string) => {
     setBusySession(sessionId)
     try {
@@ -326,10 +348,11 @@ const TopicHistory = memo(function TopicHistory({ board, onRefresh }: Pick<Board
                     onClick={() => setCollapsedGroups(prev => ({ ...prev, [projName]: !prev[projName] }))}
                     className="flex w-full items-center justify-between px-1.5 py-1 text-11 font-medium text-muted-foreground hover:text-foreground"
                   >
-                    <span className="inline-flex items-center gap-1.5">
+                    <span className="project-heading">
                       {collapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
                       <FolderGit2 className="h-3.5 w-3.5" />
-                      <span>{projName}</span>
+                      <span className="truncate" title={projName}>{projName}</span>
+                      <ProjectBadges info={info(projName)} />
                     </span>
                     <span className="font-mono">{topics.length}</span>
                   </button>
@@ -445,6 +468,7 @@ const TopicHistory = memo(function TopicHistory({ board, onRefresh }: Pick<Board
                       <span className="inline-flex items-center gap-1 rounded bg-secondary px-2 py-0.5 font-medium text-foreground">
                         <FolderGit2 className="h-3 w-3" /> {selectedTopic.project_id || '临时 / 未归类'}
                       </span>
+                      <ProjectBadges info={info(selectedTopic.project_id)} />
                       <span className="inline-flex min-w-0 max-w-full items-center gap-1">
                         <Laptop className="h-3 w-3 shrink-0" /> <span className="truncate">{singleLine(selectedTopic.hosts.join(' / '), 90)}</span>
                       </span>

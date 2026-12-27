@@ -175,7 +175,7 @@ export interface BoardSummary {
   topics: BoardTopic[]
 }
 
-export type Workload = 'cpu_build' | 'video_encode' | 'blender_3d' | 'cuda_12g' | 'cloud_gpu_24g_plus' | 'veo_video'
+export type Workload = 'code_review' | 'cpu_build' | 'video_encode' | 'blender_3d' | 'cuda_12g' | 'cloud_gpu_24g_plus' | 'veo_video'
 
 export interface FleetDevice {
   id: string
@@ -235,11 +235,46 @@ export interface CloudPool {
   cold_start_s: number | null
 }
 
+export interface FleetProject {
+  project_id: string
+  code_port: string | null
+  domains: string[]
+}
+
+export interface FleetService extends CustomNode {
+  kind: 'sandbox' | 'port' | 'egress' | 'storage' | 'images' | 'extension' | 'tripo' | 'custom'
+  online: boolean
+  host?: string
+  host_sessions?: number
+  limited?: boolean
+  capabilities?: { cloud: boolean; ultrareview: boolean; teleport: boolean; environment: boolean }
+  activity?: { active_agents?: number; cloud_agents?: number; recent_threads?: number; cloud_threads?: number | null } | null
+  rolling?: { calls_5h: number; calls_7d: number; windows: { minutes: number; used_percent: number; reset_ms: number }[] } | null
+  projects?: string[]
+  domains?: string[]
+  installed?: boolean
+  count?: number
+  total_bytes?: number | null
+  used_bytes?: number
+  free_bytes?: number | null
+  checked_ms?: number
+  balance?: number
+  frozen?: number | null
+  status?: string | null
+  metrics?: Record<string, number>
+}
+
 export interface FleetSnapshot {
+  layers: { personal: string[]; cloud: string[]; studio: string[] }
+  services: FleetService[]
+  projects: FleetProject[]
+  project_error: string | null
+  archive_prompt: string | null
+  archive_candidates: { project_id: string; root: string; files: { path: string; bytes: number }[] }[]
   observed_ms: number
   devices: FleetDevice[]
   pools: CloudPool[]
-  access: CloudAccess
+  access: CloudAccess | null
   mount?: { command: string; args: string[]; env: Record<string, string> }
   inventory_complete: boolean
   reclaim_bytes: number
@@ -249,11 +284,12 @@ export interface FleetSnapshot {
   recommendation: {
     route_mode: 'direct_cli' | 'antigravity_relay' | 'local_host' | null
     workload: Workload
-    mode: 'wait' | 'ready' | 'cloud' | 'relay' | 'unavailable'
+    host_cli: string | null
+    mode: 'sandbox' | 'wait' | 'ready' | 'cloud' | 'relay' | 'unavailable'
     target_id: string | null
     fallback_id: string | null
     wait_s: number | null
-    candidates: { id: string; wait_s: number | null; source: string; accelerator?: string | null }[]
+    candidates: { id: string; wait_s: number | null; source: string; accelerator?: string | null; check_window?: boolean }[]
     excluded: { id: string; reason: string }[]
   }
 }
@@ -425,8 +461,11 @@ export const yunnaApi = {
     }),
   detectCollectors: () => apiJson<{ collectors: CollectorInfo[] }>('collectors.detect', API_PATHS.collectorsDetect),
   rescanCollectors: () => apiJson<{ ok: boolean }>('collectors.rescan', API_PATHS.collectorsRescan, { method: 'POST' }),
-  getFleet: (workload: Workload, refresh = false) =>
-    apiJson<FleetSnapshot>('fleet.status', `${API_PATHS.fleet}?workload=${workload}&refresh=${refresh}`),
+  getFleet: (workload: Workload, refresh = false, project?: string | null) => {
+    const params = new URLSearchParams({ workload, refresh: String(refresh) })
+    if (project && project.length <= 160 && (workload === 'cpu_build' || workload === 'code_review')) params.set('project_id', project)
+    return apiJson<FleetSnapshot>('fleet.status', API_PATHS.fleet + '?' + params)
+  },
   getBoardSummary: (windowHours = 168) =>
     apiJson<BoardSummary>('board.summary', `${API_PATHS.boardSummary}?window_hours=${windowHours}`),
   getTopicCandidates: (sessionId: string) =>

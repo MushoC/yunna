@@ -122,7 +122,7 @@ If you run Yunna with `--home <dir>`, give the MCP server the same location via 
 
 ### Compute recommendations and space review
 
-The Board and `yunna_get_fleet_status({})` sample the local machine, macOS and Windows peers discovered through Tailscale, and two cloud balances on demand. Each process caches a snapshot for 30 seconds without polling. A host has three seconds to respond. SSH uses existing identities and trusted host keys. Windows uses native OpenSSH on port 22.
+The Board and `yunna_get_fleet_status({})` sample the local machine, macOS and Windows peers discovered through Tailscale, and enabled cloud services and studios on demand. Each process caches a snapshot for 30 seconds without polling. A host has three seconds to respond. SSH uses existing identities and trusted host keys. Windows uses native OpenSSH on port 22.
 
 Use `~/.yunna/fleet.json` (or `$YUNNA_HOME/fleet.json`) to map a Tailscale `host_name` to an SSH alias, name a device, or narrow the scan. Set `id` to the Yunna host ID used by its events. For example, two host overrides can share this file.
 
@@ -140,10 +140,41 @@ Use `~/.yunna/fleet.json` (or `$YUNNA_HOME/fleet.json`) to map a Tailscale `host
 
 By default Yunna checks secondary worktrees of repositories directly under `~/Projects` and recognizable temporary render and headless browser directories. `repos` accepts main checkout paths. `cache_dirs` accepts `bake`, `video` and `browser` directories. The Board copies a review prompt with paths and measured sizes. Yunna never removes files or submits jobs.
 
-- `yunna_recommend_compute({"workload":"blender_3d"})` ranks eligible slots and returns the wait, backup and exclusions. Other workloads are `cpu_build`, `video_encode`, `cuda_12g`, `cloud_gpu_24g_plus` and `veo_video`. Optional `min_ram_gb`, `min_vram_gb` and `min_disk_gb` override the defaults. Macs reserve at least 35% of memory after placement.
+- `yunna_recommend_compute({"workload":"blender_3d"})` ranks eligible slots and returns the wait, backup and exclusions. Other workloads are `cpu_build`, `code_review`, `video_encode`, `cuda_12g`, `cloud_gpu_24g_plus` and `veo_video`. Optional `min_ram_gb`, `min_vram_gb` and `min_disk_gb` override the defaults. Macs reserve at least 35% of memory after placement.
 - For measured progress, send existing OTLP trace spans named `fleet.progress` with `workload`, `pid`, fractional `progress` and optional `elapsed_s`, `ram_gb` and `vram_gb`. Matching `fleet.completed` durations on the same host supply a historical mean. Unknown release times stay `null`.
 - The local `cloud-quota-ledger.json` under the Yunna home caches results from authenticated `colab usage`, `colab sessions` and `gflow credits user`. Default `safe_watermark` values are 50 CCU and 300 credits. Colab's `cold_start_s` defaults to a 90-second estimate. A cached Colab balance requires zero sessions and zero burn. Flow expires after 24 hours or at its `billing_cycle_reset_day`.
-- Use `yunna_get_fleet_status({"refresh":true})` to recheck both pools. **After every external cloud job**, call `yunna_get_fleet_status({"postflight":"colab"})` or use `"flow"`. The named check always bypasses the cache. Verify `postflight_confirmed` before relying on the result. No cloud capacity is reserved by a recommendation.
+- Use `yunna_get_fleet_status({"refresh":true})` to recheck the enabled pools. **After every external cloud job**, call `yunna_get_fleet_status({"postflight":"colab"})` or use `"flow"`. The named check always bypasses the cache. Verify `postflight_confirmed` before relying on the result. No cloud capacity is reserved by a recommendation.
+
+### Opt-in services, studios and archiving
+
+Select local hosts and their tools in **采集源与节点**. Discovery checks configuration key names, local directories and executable presence. Cloud and studio nodes start off. The Claude and Codex worktree switches include `~/.claude/worktrees` and `~/.codex/worktrees` in the device inventory. The Codex image switch counts files in `~/.codex/generated_images`.
+
+Pass `project_id` with `cpu_build` or `code_review`. Under local memory pressure, a host CLI with cloud support can become a candidate if the main project has a remote origin and no unverified local assets of 100 MiB or more. The detail panel shows the host's sessions and observed limits. Unknown usage windows remain unknown. Project port and domain badges come from origin URLs, Wrangler routes, CNAME and optional local mappings. They do not test network availability.
+
+Optional local configuration in `~/.yunna/providers.json` can add project roots, Drive settings, archive policy, domains and read-only probes.
+
+```json
+{
+  "projects": ["~/Projects/demo"],
+  "drive": { "remote": "drive" },
+  "archive_allowlist": ["demo"],
+  "archive_blocklist": ["private"],
+  "egress_domains": { "demo": { "cloudflare": ["app.example.org"] } },
+  "nodes": [
+    { "id": "render_lab", "label": "Render Lab", "layer": "studio", "command": ["render-lab", "status", "--json"] }
+  ]
+}
+```
+
+Custom nodes accept `cloud` or `studio`. Enable them in settings or set `enabled` to `true` in the file. Saved UI choices take precedence. Only local configuration can supply trusted read-only commands. They run without a shell and return a single JSON line with `status`, `online` or numeric `balance`, `frozen`, `used`, `total`, `remaining` or `count`. A UI-created node can use a command defined under the same ID.
+
+Drive uses an existing rclone remote, gws or gdrive login. Set `drive.client_id` for a personal OAuth client. Checks, including rate limits, are cached for 45 minutes. Only explicitly allowed main projects under the home directory are eligible for a local `/Project-Archive/` prompt. Blocked paths, worktrees, links, credential files, private records and session databases are excluded. Review the file list before approving a copy in another agent. Yunna performs no upload.
+
+### Release upgrades
+
+`yunna upgrade --check` inspects the package's upstream GitHub Release via `gh` independently of project ports. Private releases require a signed-in CLI. The version dot opens a local-only update action. `yunna upgrade` checks the matching tarball and `.sha256` before a global npm installation with lifecycle scripts disabled. Restart Yunna to run the installed version. A source checkout is unchanged.
+
+`yunna upgrade --check --fleet` lists reachable SSH targets with Node.js 24 or later. `yunna upgrade --fleet` also sends the verified bytes to those devices and verifies them again before installation. Only the CLI supports fleet pushes.
 
 ### Optional execution bridge
 
