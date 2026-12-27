@@ -140,7 +140,7 @@ export function createFleet({
     const [results, recent, [links], [quota, access, files, extra, boxes]] = await Promise.all([
       Promise.allSettled(hosts.map(host => host.offline
         ? Promise.reject(new Error('offline'))
-        : boundedProbe(signal => probeHost({ ...host, agentRoots, role: host.role || roles.get(host.id), sizes: sizes.get(host.id) }, signal, run), timeout))),
+        : boundedProbe(signal => probeHost({ ...host, agentRoots, role: host.role || roles.get(host.id), sizes: sizes.get(host.id) }, signal, run), host.local ? timeout : 2 * timeout))),
       activity?.(observed, setup.selected) ?? { sessions: [], tasks: [] },
       Promise.allSettled(hosts.some(h => !h.local && h.ssh) ? [boundedProbe(signal => folderMirrors(signal, run, homeDir), timeout)] : []),
       known?.rest ?? Promise.all([

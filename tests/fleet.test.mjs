@@ -92,6 +92,8 @@ test('Windows uses native SSH port 22 and encoded PowerShell, merges GPU process
   assert.deepEqual(result.disks.map(d => d.mount), ['C:', 'D:', 'E:'])
   assert.equal(result.gpu.total_gb, 12)
   assert.equal(result.gpu.utilization_pct, 83)
+  const load = gpu => parseWindowsMetrics(JSON.stringify({ ...winData, gpu: [gpu] })).gpu.utilization_pct
+  assert.deepEqual([load('RTX, 12288, 9400, 29, 210, 3105'), load('RTX, 12288, 4300, 96, 2700, 3105'), load('RTX, 12288, 4300, [N/A], 210, 3105')], [2, 83, null])
   assert.equal(result.processes.length, 2)
   assert.equal(result.processes[0].vram_gb, 5427 / 1024)
   assert.equal(result.processes[1].vram_gb, null)
@@ -334,7 +336,7 @@ test('lazy single-flight probes expire at 30s and one rejected or hanging host d
   const p = Promise.all([status(), status()])
   await started.promise
   assert.equal(count, 3)
-  t.mock.timers.tick(2999)
+  t.mock.timers.tick(5999)
   assert.equal(aborted, 0)
   t.mock.timers.tick(1)
   const [a, b] = await p
@@ -350,7 +352,7 @@ test('lazy single-flight probes expire at 30s and one rejected or hanging host d
   started = Promise.withResolvers()
   const expired = status()
   await started.promise
-  t.mock.timers.tick(3000)
+  t.mock.timers.tick(6000)
   assert.notEqual(await expired, a)
   assert.equal(count, 6)
   assert.equal(aborted, 2)

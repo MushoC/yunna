@@ -30,7 +30,8 @@ export const commandPath = () => [process.env.PATH, path.join(os.homedir(), '.lo
 
 export async function runCommand(file, args, signal, variables = {}) {
   const result = exec(file, args, {
-    signal, timeout: PROBE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 2 * 1024 * 1024,
+    // A machine at full load answers late. One that is off still fails after the ConnectTimeout of ssh
+    signal, timeout: file === 'ssh' ? 2 * PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 2 * 1024 * 1024,
     windowsHide: true, encoding: 'utf8',
     env: { ...process.env, ...variables, PATH: commandPath() },
   })
@@ -156,7 +157,7 @@ $t=Get-Date
 $gpu=@()
 $apps=@()
 if(Get-Command nvidia-smi -ErrorAction SilentlyContinue){
-  $gpu=@(nvidia-smi --query-gpu=name,memory.total,memory.free,utilization.gpu --format=csv,noheader,nounits)
+  $gpu=@(nvidia-smi --query-gpu=name,memory.total,memory.free,utilization.gpu,clocks.gr,clocks.max.gr --format=csv,noheader,nounits)
   $apps=@(nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader,nounits)
 }
 $dt=[math]::Max(0.01,((Get-Date)-$t).TotalSeconds)
@@ -188,9 +189,11 @@ export function parseWindowsMetrics(raw) {
     proc.vram_gb = used == null ? null : used / 1024
     proc.on_gpu = true
   }
-  const [name, totalMb, freeMb, util] = (data.gpu?.[0] ?? '').split(/,\s*/)
+  const [name, totalMb, freeMb, util, clock, maxClock] = (data.gpu?.[0] ?? '').split(/,\s*/)
+  // An idle card runs at a tenth of its clock. Drawing the desktop then reads as a load of 20 to 30 %
+  const pace = number(clock) && number(maxClock) ? Math.min(1, +clock / +maxClock) : 1
   const gpu = number(totalMb) && number(freeMb) != null && +freeMb <= +totalMb
-    ? { name, total_gb: +totalMb / 1024, free_gb: +freeMb / 1024, utilization_pct: number(util) }
+    ? { name, total_gb: +totalMb / 1024, free_gb: +freeMb / 1024, utilization_pct: number(util) == null ? null : Math.round(+util * pace) }
     : null
   return {
     chip: null, cpu_cores: number(data.cores), gpu_cores: null,
@@ -379,7 +382,7 @@ export async function probeDevice(host, signal, run = runCommand) {
     host.sizes ?? boundedProbe(inner => {
       return hostCommand(host, win ? windowsInventory(roots) : MAC_INVENTORY,
         roots.flatMap(r => [r.kind, r.path]), AbortSignal.any([inner, signal]), run).then(out => parseInventory(out, win, host.agentRoots ?? []))
-    }, 2650),
+    }, host.local ? 2650 : 5300),
   ])
   if (metrics.status === 'rejected') throw metrics.reason
   return redactEgressJson({
