@@ -162,19 +162,23 @@ export function startCollectorManager({
     let pendingLinks = []
     let totalCommitted = 0
 
-    const flushBatch = () => {
-      if (pendingEvents.length === 0 && pendingLinks.length === 0) return
-      const res = ingestNormalized(hostDb, { events: pendingEvents, links: pendingLinks })
-      totalCommitted += res.events?.inserted ?? 0
-      if (onEventsCommitted && pendingEvents.length > 0 && (res.events?.inserted ?? 0) > 0) {
-        try {
-          onEventsCommitted(pendingEvents, { is_replayed: false })
-        } catch (err) {
-          console.warn(`[yunna-collector] onEventsCommitted failed: ${err instanceof Error ? err.message : String(err)}`)
-        }
-      }
+    // 写入攒下的一批；有新插入时返回这批事件（提交后再推给订阅方）
+    const writeBatch = () => {
+      if (pendingEvents.length === 0 && pendingLinks.length === 0) return null
+      const events = pendingEvents
+      const res = ingestNormalized(hostDb, { events, links: pendingLinks })
       pendingEvents = []
       pendingLinks = []
+      totalCommitted += res.events?.inserted ?? 0
+      return events.length > 0 && (res.events?.inserted ?? 0) > 0 ? events : null
+    }
+    const notify = events => {
+      if (!events || !onEventsCommitted) return
+      try {
+        onEventsCommitted(events, { is_replayed: false })
+      } catch (err) {
+        console.warn(`[yunna-collector] onEventsCommitted failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
     }
 
     await tailer.tailFile(filePath, {
@@ -194,7 +198,7 @@ export function startCollectorManager({
           console.warn(`[yunna-collector:${plugin.id}] skipped malformed line (${filePath}:${meta.lineNo}): ${err instanceof Error ? err.message : String(err)}`)
         }
         if (pendingEvents.length >= TAIL_COMMIT_BATCH || pendingLinks.length >= TAIL_COMMIT_BATCH) {
-          flushBatch()
+          notify(writeBatch())
         }
       },
       onOversizedLine: meta => {
@@ -204,8 +208,15 @@ export function startCollectorManager({
         })
         if (skipped) pendingEvents.push(skipped)
       },
+      // 最后一批事件和游标同一个事务提交：事件没写进去（库忙、写失败）游标就不前进，下次从原位置重读，确定性 event_id 保证不重复
+      onCommit: (_cursor, persistCursor) => {
+        notify(hostDb.withTransaction(() => {
+          const written = writeBatch()
+          persistCursor()
+          return written
+        }))
+      },
     })
-    flushBatch()
     return { committed: totalCommitted }
   }
 

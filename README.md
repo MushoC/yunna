@@ -58,7 +58,7 @@ npm run build
 npm start
 ```
 
-Yunna starts on `http://127.0.0.1:18900` and opens the web board automatically.
+Yunna starts on `http://127.0.0.1:18900` (or the next free port if 18900 is busy — see the startup log, or pin it with `--port`) and opens the web board automatically.
 
 ### Headless Hub Mode (for Tailscale Cross-Device Sync)
 
@@ -69,10 +69,10 @@ npm run start:hub
 # or: node ./bin/yunna.mjs --headless --hub --port 18900
 ```
 
-Then open **Sync** on your laptop:
-1. Select **Spoke** role.
-2. Click your detected Tailscale Hub node (or paste its Tailnet HTTPS / HTTP URL) and enter the Hub sync token.
-3. Click **Save & Sync** to perform vector-clock delta sync over your private Tailnet.
+Then open **跨设备同步** (Sync) on your laptop (the web UI is currently Simplified Chinese):
+1. Select the **Spoke（随身笔记本）** role.
+2. Click your detected Tailscale Hub node (or paste its Tailnet HTTPS / HTTP URL) and enter the Hub sync token (stored as `sync.token` in the Hub's `~/.yunna/config.json`).
+3. Click **保存并立即握手同步** (Save & Sync) to perform vector-clock delta sync over your private Tailnet.
 
 ---
 
@@ -94,7 +94,7 @@ Honesty over vanity metrics:
 
 - **Full-denominator Cache Hit Rate**:
   $$\text{Hit Rate} = \frac{\text{cache\_read}}{\text{uncached\_input} + \text{cache\_read} + \text{cache\_write}}$$
-  Every collector normalizes `tokens_in` to net uncached input before storage, making Anthropic, OpenAI, Gemini, DeepSeek, and Kimi directly comparable on one scale.
+  Every collector normalizes `tokens_in` to net uncached input before storage, making Anthropic, OpenAI, Gemini, DeepSeek, and Kimi directly comparable on one scale. Only calls that report cache fields enter the denominator (the same scope as the API's `formula` field); calls without cache telemetry are excluded rather than counted as misses.
 - **Estimated Net Cache Savings (`est`)**:
   - Gross read savings = $\text{cache\_read} \times (\text{price}_{\text{input}} - \text{price}_{\text{cache\_read}})$.
   - When a model incurs cache write overhead (e.g., Anthropic `cache_create`), Yunna subtracts the write premium $\text{cache\_write} \times (\text{price}_{\text{cache\_create}} - \text{price}_{\text{input}})$ and labels it clearly as `est`.
@@ -117,6 +117,8 @@ Expose your local `~/.yunna/host.db` history to MCP-compatible AI clients (stric
   }
 }
 ```
+
+If you run Yunna with `--home <dir>`, give the MCP server the same location via `"env": { "YUNNA_HOME": "<dir>" }` (or point `YUNNA_HOST_DB` at the database file).
 
 ---
 

@@ -1,7 +1,9 @@
 // SQLite schema & versioned migrations for Yunna host.db.
 // Preserves legacy tables (tickets_view, deliveries, session_leases) for zero-downtime compatibility with existing host.db files.
 
-export const CLAUDE_USAGE_PREDICATE = `source_app = 'claude_cli' AND kind = 'llm.call'
+// 内置采集器与旧版单行解析器写入不同的来源名，同一回复的分块使用同一组消息和请求 ID。
+export const CLAUDE_USAGE_APPS = Object.freeze(['claude_code', 'claude_cli'])
+export const CLAUDE_USAGE_PREDICATE = `source_app IN ('${CLAUDE_USAGE_APPS.join("', '")}') AND kind = 'llm.call'
   AND billing_source IS NOT 'proxied_dedup' AND json_valid(attrs_json)`
 export const CLAUDE_MESSAGE = "json_extract(attrs_json, '$.message_id')"
 export const CLAUDE_REQUEST = "json_extract(attrs_json, '$.request_id')"
@@ -10,7 +12,7 @@ const LEGACY_CHAT_USAGE = `source_app = 'desk-chat' AND kind = 'chat.assistant'
   AND billing_source = 'subscription' AND duration_ms > 0`
 const NATIVE_CHAT_BODIES = new Map([['claude_cli', 'claude-cli'], ['codex_cli', 'codex-cli'], ['kimi_cli', 'kimi-cli']])
 // 用量投影补到了哪条事件。投影多出一张表（或口径变了）就换一个键名：老库打开时找不到新键，按全部历史事件重算一遍
-const USAGE_SEQ_KEY = 'projected_seq_v3'
+const USAGE_SEQ_KEY = 'projected_seq_v4'
 
 // Secondary indexes for core-emitted events by kind (shared by fresh schema and v1 -> v2 migration).
 const DESK_CORE_INDEX_SQL = `
@@ -297,7 +299,7 @@ CREATE TABLE IF NOT EXISTS plugin_kv (
 const SCHEMA_MIGRATIONS = [
   DESK_CORE_INDEX_SQL, // 1 → 2
   // 2 → 3：表是空的，历史由用量投影重算补齐；进度键一并清掉，退回版本 2 再升上来也会重算
-  `${SESSION_MODEL_USAGE_SQL}\nDELETE FROM plugin_kv WHERE plugin_id = '_system.usage' AND ns_key = '${USAGE_SEQ_KEY}';`,
+  `${SESSION_MODEL_USAGE_SQL}\nDELETE FROM plugin_kv WHERE plugin_id = '_system.usage' AND ns_key = 'projected_seq_v3';`,
   TOPIC_RELATION_INDEX_SQL, // 3 → 4：补齐 span_id 与主题关联 kind 局部索引，消除 readTopicRelations 全表扫描
 ]
 export const HOST_DB_SCHEMA_VERSION = SCHEMA_MIGRATIONS.length + 1 // 存原始事件与状态表，用 PRAGMA user_version 管版本迁移

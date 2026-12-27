@@ -62,7 +62,7 @@ export function sessionTopicLinkPath(sessionId) {
  * Canonical route contract table.
  * auth values:
  *   - 'public'           : always allowed (e.g. /api/v1/health)
- *   - 'local_or_hub'     : loopback always allowed; remote allowed in hub mode (GET open, mutating requires sync token)
+ *   - 'local_or_hub'     : loopback always allowed; remote allowed only in hub mode with a valid sync token (any method)
  *   - 'sync_token'       : requires valid sync token (or loopback when no token configured)
  */
 export const API_ROUTES = Object.freeze([

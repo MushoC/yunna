@@ -3,7 +3,7 @@
 export const TRANSCRIPT_MAX_CHARS = 100_000
 export const TRANSCRIPT_MIN_CHARS = 50
 
-const SOURCE_APP_HINT = 'Source tool filter, exact match: claude_cli / codex_cli / antigravity / kimi_cli, or imported archives (chatgpt_archive / claude_archive / deepseek_archive / gemini_archive / markdown_archive)'
+const SOURCE_APP_HINT = 'Source tool filter, exact match: claude_code / codex_cli / antigravity / kimi_cli, or imported archives (chatgpt_archive / claude_archive / deepseek_archive / gemini_archive / markdown_archive)'
 const ARCHIVED_HINT = 'Include archived or imported sessions (default: true)'
 
 export function buildRecallToolSpecs(handlers) {

@@ -1,4 +1,4 @@
-// 外部 AI 官方导出归档包的离线导入器：ChatGPT / Claude Web / DeepSeek / Gemini（Google Takeout）/ Markdown → host.db（R9）。
+// 外部 AI 官方导出归档包的离线导入器：ChatGPT / Claude Web / DeepSeek / Gemini（Google Takeout）/ Markdown → host.db。
 //
 // 职责：
 //   1. 认格式：单个 .json / .md、解开的导出目录、或官方 .zip（用系统 unzip 读，不加 npm 依赖）；
@@ -35,6 +35,7 @@ const TITLE_MAX_CHARS = 120 // 与采集器的原生会话标题上限一致
 const SUMMARY_MAX_CHARS = 240 // 与 host-db.mjs 的摘要上限一致
 const WRITE_BATCH = 500 // 每个写事务最多这么多条：Desk 开着时不长时间占写锁
 const SKIP_DIRS = new Set(['node_modules', '__MACOSX'])
+const MAX_DATE_MS = 8.64e15 // Date 能表示的最大毫秒数
 
 const sha256 = text => crypto.createHash('sha256').update(text, 'utf8').digest('hex')
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -42,9 +43,12 @@ const sourceAppOf = format => `${format}_archive`
 const oneLine = text => String(text ?? '').replace(/\s+/g, ' ').trim()
 const stripBom = text => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)
 
-// 秒（ChatGPT 的 create_time）或毫秒的数字、ISO 字符串 → 毫秒；认不出返回 null
+// 秒（ChatGPT 的 create_time）或毫秒的数字、ISO 字符串 → 毫秒；认不出或超出 Date 范围（写进库后整库读不出来）返回 null
 function toMs(value) {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return Math.trunc(value < 1e11 ? value * 1000 : value)
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    const ms = Math.trunc(value < 1e11 ? value * 1000 : value)
+    return ms <= MAX_DATE_MS ? ms : null
+  }
   if (typeof value === 'string' && value.trim()) {
     const parsed = Date.parse(value)
     return Number.isFinite(parsed) ? parsed : null
@@ -200,14 +204,17 @@ export function parseDeepseekExport(data) {
 
 const HTML_ENTITIES = Object.freeze({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' })
 
+// 数字实体超出 Unicode 范围（> 0x10FFFF）时原样保留，不让一个坏实体抛 RangeError 中断整次导入
+const fromCodePointOr = (whole, code) => (code <= 0x10ffff ? String.fromCodePoint(code) : whole)
+
 // Takeout 里的回答是一段 HTML：块级标签换成换行，其余标签去掉，常见实体还原
 function htmlToText(html) {
   return String(html ?? '')
     .replace(/<\s*br\s*\/?>/gi, '\n')
     .replace(/<\/\s*(?:p|div|li|h[1-6]|tr|pre|blockquote)\s*>/gi, '\n')
     .replace(/<[^>]*>/g, '')
-    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, code) => String.fromCodePoint(Number.parseInt(code, 16)))
+    .replace(/&#(\d+);/g, (whole, code) => fromCodePointOr(whole, Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (whole, code) => fromCodePointOr(whole, Number.parseInt(code, 16)))
     .replace(/&([a-z]+);/gi, (whole, name) => HTML_ENTITIES[name.toLowerCase()] ?? whole)
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
@@ -257,8 +264,10 @@ const MD_ASSISTANT_RE = /^(?:assistant|ai|bot|model|answer|response|chatgpt|gpt|
 const MD_ROLE_REST_RE = /^\s*(?:said|says|说)?\s*[:：]?\s*(?:[(（[].*[)）\]]|[\d\s\-–—:/.,TZ]+(?:[AP]M)?)?\s*[:：]?\s*$/i
 const MD_DATE_LINE_RE = /^\s*(?:[-*]\s*)?\**(?:date|created(?:[ _]at)?|time|exported(?:[ _]at)?|日期|时间|创建时间|导出时间)\**\s*[:：]\s*\**\s*(.+?)\s*\**\s*$/i
 
-// 一行是不是角色分段标记（`## User`、`### 助手：`、`**Assistant:**`、`## You said:`）；是就返回角色
-function markdownRoleOf(line) {
+// 一行是不是角色分段标记（`## User`、`### 助手：`、`**Assistant:**`、`## You said:`）；是就返回角色。
+// 连续空白先并成一个空格：下面的正则里空白都是 \s* / \s+，判定结果不变，但长空白串不会再让多个相邻空白量词回溯到秒级
+function markdownRoleOf(rawLine) {
+  const line = rawLine.replace(/\s+/g, ' ')
   const heading = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line)
   const bold = heading ? null : /^\*\*(.+?)\*\*\s*[:：]?\s*$/.exec(line)
   const label = (heading?.[1] ?? bold?.[1] ?? '').replace(/^[^\p{L}\p{N}]+/u, '').replace(/\*+/g, '')
@@ -484,7 +493,16 @@ export function loadArchive(inputPath, { format = 'auto', maxBytes = DEFAULT_MAX
   for (const source of listSources(inputPath, budget, { format, warnings })) {
     const markdown = isMarkdownName(source.name)
     if (format !== 'auto' && markdown !== (format === 'markdown')) continue
-    const text = stripBom(source.read())
+    let raw
+    try {
+      raw = source.read()
+    } catch (error) {
+      // 压缩包里单个条目取不出来（多见于非 UTF-8 文件名，列表里的名字对不上包里的字节）：记一条跳过，不连累其余条目；超限等其他错误照抛
+      if (error?.code !== 'DESK_ARCHIVE_UNZIP_FAILED') throw error
+      warnings.push(`${source.name}：从压缩包里取不出来，已跳过（${error.message}）`)
+      continue
+    }
+    const text = stripBom(raw)
     let parsed
     let used
     if (markdown) {

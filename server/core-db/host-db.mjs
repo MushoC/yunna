@@ -35,6 +35,7 @@ import {
 import {
   CLAUDE_MESSAGE,
   CLAUDE_REQUEST,
+  CLAUDE_USAGE_APPS,
   CLAUDE_USAGE_PREDICATE,
   HOST_DB_SCHEMA_VERSION,
   INSERT_EVENT_TAIL,
@@ -454,7 +455,7 @@ export function openHostDb({
 
   // 本机、远端与重建都按 (ts_ms, event_id) 选同一个首块。晚到的更早首块必须冲回旧日与旧会话。
   function projectInsertedEvent(ev, seq, mode = 'live') {
-    const claude = ev.source_app === 'claude_cli' && ev.kind === 'llm.call' && ev.billing_source !== 'proxied_dedup'
+    const claude = CLAUDE_USAGE_APPS.includes(ev.source_app) && ev.kind === 'llm.call' && ev.billing_source !== 'proxied_dedup'
     const attrs = (claude || (mode !== 'usage' && (ev.session_id || ev.ticket_id))) ? parseJsonSafe(ev.attrs_json) : null
     let duplicate = false
     if (claude && typeof attrs?.message_id === 'string' && attrs.message_id && typeof attrs.request_id === 'string' && attrs.request_id) {
@@ -740,7 +741,9 @@ export function openHostDb({
     }
   }
 
-  const hasCallIndex = db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_te_claude_call'")
+  // 旧索引只覆盖 claude_cli。回退到旧版会重建它，再升级时即使事件序号没变也要重算用量。
+  const hasCallIndex = db.prepare(`SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_te_claude_call_v4'
+    AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_te_claude_call')`)
   const lastSeq = stmts.maxSeq
   const projected = () => hasCallIndex.get() && queries.pluginKvGet('_system.usage', USAGE_SEQ_KEY) === lastSeq.get().seq
   if (!projected()) {
@@ -748,7 +751,8 @@ export function openHostDb({
       db.exec('PRAGMA busy_timeout = 120000')
       withTransaction(() => {
         if (projected()) return
-        db.exec(`CREATE INDEX IF NOT EXISTS idx_te_claude_call ON trace_events
+        db.exec('DROP INDEX IF EXISTS idx_te_claude_call')
+        db.exec(`CREATE INDEX IF NOT EXISTS idx_te_claude_call_v4 ON trace_events
           (${CLAUDE_MESSAGE}, ${CLAUDE_REQUEST}, ts_ms, event_id) WHERE ${CLAUDE_USAGE_PREDICATE}`)
         db.exec(`CREATE INDEX IF NOT EXISTS idx_te_legacy_chat ON trace_events
           (origin_host, model, tokens_out, tokens_in, ts_ms) WHERE ${LEGACY_CHAT_USAGE}`)

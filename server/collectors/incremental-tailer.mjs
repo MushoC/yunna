@@ -152,6 +152,7 @@ async function* readFileChunks(fh, start, end, buf) {
 async function* readDecompressedChunks(fh, chunkBytes, maxBytes, filePath) {
   const decompressed = pipeline(fh.createReadStream({ autoClose: false }), zlib.createZstdDecompress({ chunkSize: chunkBytes }), () => {})
   let totalBytes = 0
+  let lastByte = NEWLINE_BYTE
   for await (const chunk of decompressed) {
     totalBytes += chunk.length
     if (totalBytes > maxBytes) {
@@ -161,8 +162,11 @@ async function* readDecompressedChunks(fh, chunkBytes, maxBytes, filePath) {
         { filePath, limit: maxBytes },
       )
     }
+    if (chunk.length > 0) lastByte = chunk[chunk.length - 1]
     yield chunk
   }
+  // 压缩文件不会再追加：结尾没有换行的最后一行也已写完，补一个换行把它交出去，否则它永远等不到换行、永久漏采
+  if (lastByte !== NEWLINE_BYTE) yield Buffer.from([NEWLINE_BYTE])
 }
 
 /** 跨平台增量行读取器：按调用独立 64 KB Buffer + 同路径串行化，持久化游标至 host.db。 */

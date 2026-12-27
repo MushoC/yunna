@@ -1,11 +1,11 @@
 // OTLP HTTP/JSON traces normalizer (zero-proxy direct GenAI SDK ingestion).
 
-import { fail } from '../lib/errors.mjs'
 import { normalizeOtlpCacheTokens, providerFromModel } from '../lib/trace-ids.mjs'
 import { ulidDeterministic } from '../lib/ulid.mjs'
 import {
   buildTraceLink,
   clipSummary,
+  MAX_TIMESTAMP_MS,
   nullableFiniteInt,
   nullableFiniteNum,
   projectIdOf,
@@ -13,20 +13,38 @@ import {
 } from './normalizers-common.mjs'
 
 const inferProviderFromModel = providerFromModel
+const MAX_ANY_VALUE_DEPTH = 64 // 合法属性嵌套远到不了这么深；再深就是畸形或恶意 payload，按 400 拒收而不是递归爆栈成 500
 
-function unwrapOtlpAnyValue(val) {
+/**
+ * 畸形 payload：带 code 与 HTTP 状态 400（OTLP/HTTP 规范要求，客户端据此不再重试同一个包）。
+ * @param {string} message
+ * @returns {never}
+ */
+function invalidPayload(message) {
+  /** @type {Error & { code?: string, status?: number }} */
+  const err = new Error(message)
+  err.code = 'YUNNA_OTLP_PAYLOAD_INVALID'
+  err.status = 400
+  throw err
+}
+
+// 字符串属性只认非空字符串：空串会挡住 provider 推断、把缓存口径打回 passthrough，kind / source_* 为空还会让整批写入被拒
+const textAttr = value => (typeof value === 'string' && value ? value : null)
+
+function unwrapOtlpAnyValue(val, depth = 0) {
+  if (depth > MAX_ANY_VALUE_DEPTH) invalidPayload(`OTLP attribute value nested deeper than ${MAX_ANY_VALUE_DEPTH} levels`)
   if (!val || typeof val !== 'object') return null
   if ('stringValue' in val) return String(val.stringValue)
   if ('intValue' in val) return Number(val.intValue)
   if ('doubleValue' in val) return Number(val.doubleValue)
   if ('boolValue' in val) return Boolean(val.boolValue)
   if (val.arrayValue && Array.isArray(val.arrayValue.values)) {
-    return val.arrayValue.values.map(unwrapOtlpAnyValue)
+    return val.arrayValue.values.map(item => unwrapOtlpAnyValue(item, depth + 1))
   }
   if (val.kvlistValue && Array.isArray(val.kvlistValue.values)) {
     const out = {}
     for (const kv of val.kvlistValue.values) {
-      if (kv?.key) out[kv.key] = unwrapOtlpAnyValue(kv.value)
+      if (kv?.key) out[kv.key] = unwrapOtlpAnyValue(kv.value, depth + 1)
     }
     return out
   }
@@ -44,13 +62,16 @@ function attributesToMap(attributes) {
   return out
 }
 
-function nanoToMs(nanoVal, fallbackMs) {
-  if (nanoVal === undefined || nanoVal === null || nanoVal === '') return fallbackMs
+// *TimeUnixNano → 毫秒；缺失、认不出、不为正或超出 Date 上限返回 null
+function nanoToMs(nanoVal) {
+  if (nanoVal === undefined || nanoVal === null || nanoVal === '') return null
+  let ms
   try {
-    return Number(BigInt(String(nanoVal)) / 1_000_000n)
+    ms = Number(BigInt(String(nanoVal)) / 1_000_000n)
   } catch {
-    return fallbackMs
+    return null
   }
+  return ms >= 1 && ms <= MAX_TIMESTAMP_MS ? ms : null
 }
 
 /**
@@ -59,7 +80,7 @@ function nanoToMs(nanoVal, fallbackMs) {
  */
 export function normalizeOtlpTracesPayload(body, ctx = {}) {
   if (!body || typeof body !== 'object' || !Array.isArray(body.resourceSpans)) {
-    fail('YUNNA_OTLP_PAYLOAD_INVALID', 'OTLP payload must be an object containing a resourceSpans array')
+    invalidPayload('OTLP payload must be an object containing a resourceSpans array')
   }
 
   const fallbackMs = Number.isFinite(ctx.nowMs) ? Math.trunc(ctx.nowMs) : Date.now()
@@ -73,9 +94,7 @@ export function normalizeOtlpTracesPayload(body, ctx = {}) {
     const serviceName = typeof resAttrs['service.name'] === 'string' && resAttrs['service.name']
       ? resAttrs['service.name']
       : (ctx.sourceApp ?? 'otlp')
-    const resSourceKind = typeof resAttrs['yunna.source_kind'] === 'string'
-      ? resAttrs['yunna.source_kind']
-      : (ctx.sourceKind ?? 'plugin')
+    const resSourceKind = textAttr(resAttrs['yunna.source_kind']) ?? ctx.sourceKind ?? 'plugin'
 
     const scopeSpans = Array.isArray(rs.scopeSpans) ? rs.scopeSpans : []
     for (const ss of scopeSpans) {
@@ -85,21 +104,21 @@ export function normalizeOtlpTracesPayload(body, ctx = {}) {
         const traceId = typeof span.traceId === 'string' && span.traceId ? span.traceId.toLowerCase() : null
         const spanId = typeof span.spanId === 'string' && span.spanId ? span.spanId.toLowerCase() : null
         if (!traceId || !spanId) {
-          fail('YUNNA_OTLP_PAYLOAD_INVALID', 'OTLP span is missing required traceId or spanId')
+          invalidPayload('OTLP span is missing required traceId or spanId')
         }
         const parentSpanId = typeof span.parentSpanId === 'string' && span.parentSpanId
           ? span.parentSpanId.toLowerCase()
           : null
 
         const attrs = { ...resAttrs, ...attributesToMap(span.attributes) }
-        const startMs = nanoToMs(span.startTimeUnixNano, fallbackMs)
-        const endMs = span.endTimeUnixNano !== undefined && span.endTimeUnixNano !== null
-          ? nanoToMs(span.endTimeUnixNano, startMs)
-          : null
+        // 没有可用开始时间：ts_ms 退回接收时刻，event_id 的时间段取 0，导出端重试同一个 span 仍是同一个 ID；任一头认不出耗时就是未知，不记 0
+        const startParsed = nanoToMs(span.startTimeUnixNano)
+        const startMs = startParsed ?? fallbackMs
+        const endMs = startParsed === null ? null : nanoToMs(span.endTimeUnixNano)
         const durationMs = endMs !== null && endMs >= startMs ? endMs - startMs : null
 
-        const model = attrs['gen_ai.response.model'] ?? attrs['gen_ai.request.model'] ?? null
-        const provider = attrs['gen_ai.system'] ?? attrs['gen_ai.provider.name'] ?? inferProviderFromModel(model, null)
+        const model = textAttr(attrs['gen_ai.response.model']) ?? textAttr(attrs['gen_ai.request.model'])
+        const provider = textAttr(attrs['gen_ai.system']) ?? textAttr(attrs['gen_ai.provider.name']) ?? inferProviderFromModel(model, null)
         const opName = attrs['gen_ai.operation.name'] ?? null
         const rawTokensIn = nullableFiniteInt(attrs['gen_ai.usage.input_tokens'] ?? attrs['gen_ai.usage.prompt_tokens'])
         const tokensOut = nullableFiniteInt(attrs['gen_ai.usage.output_tokens'] ?? attrs['gen_ai.usage.completion_tokens'])
@@ -120,21 +139,20 @@ export function normalizeOtlpTracesPayload(body, ctx = {}) {
         const costUsd = nullableFiniteNum(attrs['yunna.cost_usd'] ?? attrs['gen_ai.usage.cost'])
 
         const isGenAi = Boolean(provider || model || opName || tokensIn !== null || tokensOut !== null)
-        const kind = typeof attrs['yunna.kind'] === 'string'
-          ? attrs['yunna.kind']
-          : (opName === 'execute_tool' ? 'tool.call' : (isGenAi ? 'llm.call' : (span.name || 'otlp.span')))
+        const kind = textAttr(attrs['yunna.kind'])
+          ?? (opName === 'execute_tool' ? 'tool.call' : (isGenAi ? 'llm.call' : (textAttr(span.name) ?? 'otlp.span')))
         const statusCode = span.status?.code
         const status = statusCode === 2 || statusCode === 'STATUS_CODE_ERROR' ? 'error' : 'ok'
 
         const dedupSeed = `otlp:${traceId}:${spanId}`
         const event = {
-          event_id: ulidDeterministic(dedupSeed, startMs),
+          event_id: ulidDeterministic(dedupSeed, startParsed ?? 0),
           trace_id: traceId,
           span_id: spanId,
           parent_span_id: parentSpanId,
           link_confidence: 'exact',
-          source_kind: typeof attrs['yunna.source_kind'] === 'string' ? attrs['yunna.source_kind'] : resSourceKind,
-          source_app: typeof attrs['yunna.source_app'] === 'string' ? attrs['yunna.source_app'] : serviceName,
+          source_kind: textAttr(attrs['yunna.source_kind']) ?? resSourceKind,
+          source_app: textAttr(attrs['yunna.source_app']) ?? serviceName,
           ...(originHost ? { origin_host: originHost } : {}),
           project_id: typeof attrs['yunna.project_id'] === 'string' ? attrs['yunna.project_id'] : (ctx.projectId ?? null),
           session_id: typeof attrs['yunna.session_id'] === 'string' ? attrs['yunna.session_id'] : (ctx.sessionId ?? null),

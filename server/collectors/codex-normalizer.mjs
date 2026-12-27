@@ -108,7 +108,10 @@ export function normalizeCodexLine(lineOrObj, state, ctx = {}) {
   const sourceApp = ctx.sourceApp ?? 'codex_cli'
   const originHost = ctx.originHost ?? null
   const fallbackMs = Number.isFinite(ctx.nowMs) ? Math.trunc(ctx.nowMs) : Date.now()
-  const tsMs = parseTimestampMs(obj.timestamp, fallbackMs)
+  // 行里没有可用时间：ts_ms 退回当前时间，event_id 与 token 去重种子里的时间固定取 0，重读同一行不重复入账
+  const lineTsMs = parseTimestampMs(obj.timestamp, null)
+  const tsMs = lineTsMs ?? fallbackMs
+  const idTsMs = lineTsMs ?? 0
   const rawRefJson = ctx.rawRef ? JSON.stringify(ctx.rawRef) : null
   const payload = obj.payload
 
@@ -145,7 +148,7 @@ export function normalizeCodexLine(lineOrObj, state, ctx = {}) {
     const dedupSeed = `codex:session_meta:${state.sessionId ?? ctx.rawRef?.byte_offset ?? tsMs}`
     return {
       events: [{
-        event_id: ulidDeterministic(dedupSeed, tsMs),
+        event_id: ulidDeterministic(dedupSeed, idTsMs),
         trace_id: traceId,
         span_id: spanId,
         parent_span_id: parentSpanId,
@@ -215,7 +218,7 @@ export function normalizeCodexLine(lineOrObj, state, ctx = {}) {
     if (!total || typeof total !== 'object') return { events: [], links: [] }
 
     const prior = state.lastTotalUsage
-    state.lastTotalUsage = pickCodexUsage(total) ?? { ...total }
+    state.lastTotalUsage = pickCodexUsage(total) ?? {} // 只留用量字段：整份拷进来会把任意日志内容写进 2 KB 的游标状态
 
     let rawUsage
     if (!prior) {
@@ -250,12 +253,12 @@ export function normalizeCodexLine(lineOrObj, state, ctx = {}) {
     const traceId = ctx.traceId ?? (sessionId ? deterministicTraceId(sessionId) : deterministicTraceId(`codex:${tsMs}`))
     const usage = normalizeCodexUsage(rawUsage)
     const isApiKey = state.provider !== null && state.provider !== 'openai'
-    const dedupSeed = `codex:token:${state.sessionId ?? ''}:${tsMs}:${ctx.rawRef?.byte_offset ?? JSON.stringify(total)}`
+    const dedupSeed = `codex:token:${state.sessionId ?? ''}:${idTsMs}:${ctx.rawRef?.byte_offset ?? JSON.stringify(total)}`
     const spanId = deterministicSpanId(dedupSeed)
     const parentSpanId = ctx.parentSpanId ?? (sessionId ? deterministicSpanId(`session:${sessionId}`) : null)
 
     const event = {
-      event_id: ulidDeterministic(dedupSeed, tsMs),
+      event_id: ulidDeterministic(dedupSeed, idTsMs),
       trace_id: traceId,
       span_id: spanId,
       parent_span_id: parentSpanId,

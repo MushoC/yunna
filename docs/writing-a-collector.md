@@ -45,7 +45,10 @@ export const myToolCollector = Object.freeze({
     try { obj = JSON.parse(line) } catch { return { events: [], links: [] } }
     if (!obj || obj.type !== 'usage') return { events: [], links: [] }
 
-    const tsMs = Number(obj.timestamp) || Date.now()
+    const lineTs = Number(obj.timestamp)
+    // Re-reading the same line must yield the same event_id: never seed IDs with Date.now().
+    const idTsMs = Number.isFinite(lineTs) && lineTs > 0 ? lineTs : 0
+    const tsMs = idTsMs || Date.now()
     const seed = `my-tool:${obj.session_id}:${obj.turn_id}`
     const cacheRd = Number.isFinite(obj.cached_tokens) ? obj.cached_tokens : null
     const rawIn = Number.isFinite(obj.input_tokens) ? obj.input_tokens : null
@@ -55,7 +58,7 @@ export const myToolCollector = Object.freeze({
 
     return {
       events: [{
-        event_id: ulidDeterministic(seed, tsMs),
+        event_id: ulidDeterministic(seed, idTsMs),
         trace_id: deterministicTraceId(`my-tool:${obj.session_id}`),
         span_id: deterministicSpanId(seed),
         source_kind: 'cli',
@@ -87,7 +90,7 @@ export const myToolCollector = Object.freeze({
 
 ### 2. Custom Collector (`kind: 'custom'`)
 
-Best for tools backed by SQLite databases (for example, Antigravity or VS Code-based IDEs). Implement `createWatcher({ hostDb, hostId, pricingService, roots, onEventsCommitted })` returning `{ bootstrap(), start(), close() }`. See `server/collectors/antigravity.mjs` for a complete reference.
+Best for tools backed by SQLite databases (for example, Antigravity or VS Code-based IDEs). Implement `createWatcher({ hostDb, hostId, pricingService, resolveProjectId, roots, hotWindowMs, watch, onEventsCommitted })` returning `{ bootstrap(), start(), close() }`. See `server/collectors/antigravity.mjs` for a complete reference.
 
 ## Registering Your Collector
 

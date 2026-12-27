@@ -75,7 +75,10 @@ export function normalizeClaudeLine(lineOrObj, ctx = {}) {
   const originHost = ctx.originHost ?? null
   const projectId = projectIdOf(ctx, obj.cwd ?? ctx.cwd)
   const fallbackMs = Number.isFinite(ctx.nowMs) ? Math.trunc(ctx.nowMs) : Date.now()
-  const tsMs = parseTimestampMs(obj.timestamp, fallbackMs)
+  // 行里没有可用时间：ts_ms 退回当前时间，event_id 的时间段固定取 0，重读同一行得到同一个 ID，不重复入账
+  const lineTsMs = parseTimestampMs(obj.timestamp, null)
+  const tsMs = lineTsMs ?? fallbackMs
+  const idTsMs = lineTsMs ?? 0
   const nativeSession = typeof obj.sessionId === 'string' && obj.sessionId ? obj.sessionId : (ctx.sessionId ?? null)
   const sessionId = nativeSession ? `claude:${nativeSession}` : null
   const traceId = ctx.traceId ?? (sessionId ? deterministicTraceId(sessionId) : deterministicTraceId(`claude:${tsMs}`))
@@ -127,7 +130,7 @@ export function normalizeClaudeLine(lineOrObj, ctx = {}) {
     const parentSpanId = obj.parentUuid ? deterministicSpanId(`claude:msg:${nativeSession ?? ''}:${obj.parentUuid}`) : null
     return {
       events: [{
-        event_id: ulidDeterministic(dedupSeed, tsMs),
+        event_id: ulidDeterministic(dedupSeed, idTsMs),
         trace_id: traceId,
         span_id: spanId,
         parent_span_id: parentSpanId,
@@ -193,7 +196,7 @@ export function normalizeClaudeLine(lineOrObj, ctx = {}) {
 
     const summary = extractTextFromContent(msg.content)
     const event = {
-      event_id: ulidDeterministic(dedupKey, tsMs),
+      event_id: ulidDeterministic(dedupKey, idTsMs),
       trace_id: traceId,
       span_id: spanId,
       parent_span_id: parentSpanId,

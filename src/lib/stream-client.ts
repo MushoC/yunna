@@ -194,6 +194,7 @@ export interface CacheBucketMetrics {
   tokens_cache_wr: number
   tokens_reasoning: number
   total_input_tokens: number
+  cache_covered_input_tokens: number
   cache_hit_rate: number | null
   api_cost_usd: number
   sub_cost_usd: number
@@ -369,10 +370,13 @@ export function subscribeLiveStream(
   let closed = false
   let es: EventSource | null = null
   let retryTimer: number | null = null
+  // 出错后会新建 EventSource，浏览器自带的 Last-Event-ID 随之丢失：自己记住游标，重连时让服务端从环形缓冲补发断线窗口
+  let lastEventId = ''
 
   const connect = () => {
     if (closed) return
-    es = new EventSource(`${API_PATHS.stream}?views=all`)
+    const resume = lastEventId ? `&last_event_id=${encodeURIComponent(lastEventId)}` : ''
+    es = new EventSource(`${API_PATHS.stream}?views=all${resume}`)
     es.onopen = () => onStateChange?.(true)
     es.onerror = () => {
       onStateChange?.(false)
@@ -382,6 +386,7 @@ export function subscribeLiveStream(
       }
     }
     es.addEventListener(SSE_TRACE_EVENT_NAME, (msg: MessageEvent) => {
+      if (msg.lastEventId) lastEventId = msg.lastEventId
       try {
         const parsed: unknown = JSON.parse(String(msg.data))
         const ev = isRecord(parsed) && 'event' in parsed ? parsed.event : parsed

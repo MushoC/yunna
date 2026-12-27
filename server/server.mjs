@@ -620,7 +620,7 @@ export function createYunnaServer({
         if (!isSyncAuthorized(req)) return sendJson(res, 401, { error: 'Invalid sync token' }, cors)
         const raw = await readRawBody(req)
         const payload = await decodeSyncBody(raw, req.headers['content-encoding'])
-        // Explicitly ignore incoming leases (Decision 2A: read-only event aggregation only)
+        // Explicitly ignore incoming leases (read-only event aggregation only)
         const applied = await syncEngine.applyIncomingDelta(payload.events ?? [], {
           peerHost: payload.host ?? null,
           sessionLeases: [],

@@ -3,7 +3,9 @@
 // Invariant:
 //   - All ingested events store `tokens_in` as NET uncached input tokens.
 //   - Total input denominator = tokens_in + tokens_cache_rd + (tokens_cache_wr ?? 0).
-//   - Hit rate = tokens_cache_rd / total_input (null if total_input <= 0 or no event reported cache fields).
+//   - Hit rate = tokens_cache_rd / total_input over calls that REPORT cache fields only
+//     (null if that denominator <= 0 or no event reported cache fields). Calls without cache telemetry stay in
+//     calls / tokens / ledgers, but never enter the hit-rate denominator (that would fabricate a 0% hit for them).
 //   - Net savings (est USD):
 //       gross = (cache_rd / 1e6) * (price.input - price.cache_read)
 //       write_premium = cache_wr > 0 && price.cache_create != null
@@ -12,13 +14,27 @@
 //       net = gross - write_premium
 //     Missing prices stay null (honest "—", never fabricated as $0).
 
+import { CLAUDE_MESSAGE, CLAUDE_REQUEST, CLAUDE_USAGE_PREDICATE } from './core-db/schema.mjs'
 import { normalizeOtlpCacheTokens } from './lib/trace-ids.mjs'
 
 const MTOKEN = 1_000_000
+const HIT_RATE_FORMULA = 'cache_read / (uncached_input + cache_read + cache_write), over calls reporting cache fields'
 
 const THINKING_SUFFIX_RE = /(?:-tiered)?-(?:low|medium|high|xhigh)$/i
 const DATE_SUFFIX_RE = /-(\d{4}-\d{2}-\d{2}|\d{8})$/
 const CHANNEL_PREFIX_RE = /^(?:kimi-code|openai|anthropic|google|deepseek|moonshot|openrouter)\//i
+// 单价只认非负有限数（与 pricing-calc isUnitPrice / priceUsage 同口径）：NaN / Infinity / 负数 / 字符串一律按未配价
+const isUnitPrice = value => typeof value === 'number' && Number.isFinite(value) && value >= 0
+// 与 host-db 用量投影（claudeCallHeads）同一首块规则：同一 Claude 回复（message_id + request_id）只有最早
+// (ts_ms, event_id) 的 llm.call 计用量，其余无状态解析落库的分块是重复，不得再进命中率与两本账
+const CLAUDE_DUPLICATE_CHUNK_SQL = `${CLAUDE_USAGE_PREDICATE}
+  AND json_extract(te.attrs_json, '$.message_id') <> '' AND json_extract(te.attrs_json, '$.request_id') <> ''
+  AND EXISTS (
+    SELECT 1 FROM trace_events WHERE ${CLAUDE_USAGE_PREDICATE}
+      AND ${CLAUDE_MESSAGE} = json_extract(te.attrs_json, '$.message_id')
+      AND ${CLAUDE_REQUEST} = json_extract(te.attrs_json, '$.request_id')
+      AND (ts_ms < te.ts_ms OR (ts_ms = te.ts_ms AND event_id < te.event_id))
+  )`
 
 /**
  * Group model variants (thinking tiers, date snapshots, channel prefixes) into clean model families
@@ -39,9 +55,11 @@ export { normalizeOtlpCacheTokens }
 
 export function computeCacheHitRate({ tokens_in = 0, tokens_cache_rd = 0, tokens_cache_wr = 0, hasCacheTelemetry = true } = {}) {
   if (!hasCacheTelemetry) return null
-  const uncached = Math.max(0, Number(tokens_in) || 0)
-  const rd = Math.max(0, Number(tokens_cache_rd) || 0)
-  const wr = Math.max(0, Number(tokens_cache_wr) || 0)
+  // 非有限 / 负数 token 计 0：Infinity 进分子分母会得 NaN，值域必须守在 [0, 1] 或 null
+  const tokens = v => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0 }
+  const uncached = tokens(tokens_in)
+  const rd = tokens(tokens_cache_rd)
+  const wr = tokens(tokens_cache_wr)
   const totalInput = uncached + rd + wr
   if (totalInput <= 0) return null
   return rd / totalInput
@@ -53,10 +71,10 @@ export function computeCacheSavingsUsd({ tokens_cache_rd = 0, tokens_cache_wr = 
   if (rd === 0 && wr === 0) {
     return { gross_usd: null, write_premium_usd: null, net_usd: null, has_write_cost: false, reason: 'no_cache_activity' }
   }
-  if (!priceSpec || typeof priceSpec.input !== 'number' || typeof priceSpec.cache_read !== 'number') {
+  if (!priceSpec || !isUnitPrice(priceSpec.input) || !isUnitPrice(priceSpec.cache_read)) {
     return { gross_usd: null, write_premium_usd: null, net_usd: null, has_write_cost: wr > 0, reason: 'missing_price' }
   }
-  if (wr > 0 && typeof priceSpec.cache_create !== 'number') {
+  if (wr > 0 && !isUnitPrice(priceSpec.cache_create)) {
     return { gross_usd: null, write_premium_usd: null, net_usd: null, has_write_cost: true, reason: 'missing_cache_write_price' }
   }
   const gross = (rd / MTOKEN) * (priceSpec.input - priceSpec.cache_read)
@@ -74,6 +92,7 @@ function makeAccumulator() {
   return {
     calls: 0,
     cache_reported_calls: 0,
+    cache_covered_tokens_in: 0,
     tokens_in: 0,
     tokens_out: 0,
     tokens_cache_rd: 0,
@@ -93,7 +112,7 @@ function makeAccumulator() {
 function finalizeBucket(acc) {
   const hasCache = acc.cache_reported_calls > 0
   const hitRate = computeCacheHitRate({
-    tokens_in: acc.tokens_in,
+    tokens_in: acc.cache_covered_tokens_in,
     tokens_cache_rd: acc.tokens_cache_rd,
     tokens_cache_wr: acc.tokens_cache_wr,
     hasCacheTelemetry: hasCache,
@@ -108,6 +127,8 @@ function finalizeBucket(acc) {
     tokens_cache_wr: acc.tokens_cache_wr,
     tokens_reasoning: acc.tokens_reasoning,
     total_input_tokens: acc.tokens_in + acc.tokens_cache_rd + acc.tokens_cache_wr,
+    // 命中率分母：只含上报了缓存字段的调用（cache_rd / cache_wr 只可能来自这些调用）
+    cache_covered_input_tokens: acc.cache_covered_tokens_in + acc.tokens_cache_rd + acc.tokens_cache_wr,
     cache_hit_rate: hitRate,
     api_cost_usd: acc.api_cost_usd,
     sub_cost_usd: acc.sub_cost_usd,
@@ -147,7 +168,7 @@ export function queryCacheAnalytics(
   const db = hostDb?.db
   if (!db) {
     return {
-      formula: 'cache_read / (uncached_input + cache_read + cache_write)',
+      formula: HIT_RATE_FORMULA,
       savings_note: 'est · net of cache write premium where applicable',
       totals: finalizeBucket(makeAccumulator()),
       by_day: [],
@@ -161,18 +182,20 @@ export function queryCacheAnalytics(
 
   const where = [
     "(billing_source IS NULL OR billing_source != 'proxied_dedup')",
+    `NOT (${CLAUDE_DUPLICATE_CHUNK_SQL})`,
     '(tokens_in IS NOT NULL OR tokens_out IS NOT NULL OR tokens_cache_rd IS NOT NULL OR tokens_cache_wr IS NOT NULL OR cost_usd IS NOT NULL)',
   ]
   const params = []
   if (Number.isFinite(sinceMs)) { where.push('ts_ms >= ?'); params.push(Math.trunc(sinceMs)) }
   if (Number.isFinite(untilMs)) { where.push('ts_ms <= ?'); params.push(Math.trunc(untilMs)) }
-  if (projectId) { where.push('project_id = ?'); params.push(projectId) }
+  // project_id 与 by_project / board / sessions 同口径：有解析器时按「解析后的项目名」过滤（在行循环里），否则按原始列
+  if (projectId && !resolveProject) { where.push('project_id = ?'); params.push(projectId) }
   if (sourceApp) { where.push('source_app = ?'); params.push(sourceApp) }
 
   const sql = `
     SELECT ts_ms, source_app, project_id, session_id, provider, model, billing_source,
            tokens_in, tokens_out, tokens_cache_rd, tokens_cache_wr, tokens_reasoning, cost_usd, attrs_json
-    FROM trace_events
+    FROM trace_events te
     WHERE ${where.join(' AND ')}
     ORDER BY ts_ms ASC
   `
@@ -215,6 +238,7 @@ export function queryCacheAnalytics(
     const resolvedProj = resolveProject
       ? (resolveProject(r.project_id, extractCwdFromAttrs(r.attrs_json)) || (r.session_id ? sessionProjCache.get(r.session_id) : null) || '临时 / 未归类')
       : (r.project_id || '临时 / 未归类')
+    if (projectId && resolveProject && resolvedProj !== projectId) continue
 
     const hasCacheFields = r.tokens_cache_rd !== null || r.tokens_cache_wr !== null
     const priceSpec = r.model ? pricingService?.getPriceSpec?.(r.model) ?? null : null
@@ -247,7 +271,10 @@ export function queryCacheAnalytics(
     ]
     for (const acc of targets) {
       acc.calls += 1
-      if (hasCacheFields) acc.cache_reported_calls += 1
+      if (hasCacheFields) {
+        acc.cache_reported_calls += 1
+        acc.cache_covered_tokens_in += r.tokens_in ?? 0
+      }
       acc.tokens_in += r.tokens_in ?? 0
       acc.tokens_out += r.tokens_out ?? 0
       acc.tokens_cache_rd += r.tokens_cache_rd ?? 0
@@ -298,7 +325,8 @@ export function queryCacheAnalytics(
     .map(([project, acc]) => ({ project, ...finalizeBucket(acc) }))
     .sort((a, b) => (b.api_cost_usd + b.sub_cost_usd) - (a.api_cost_usd + a.sub_cost_usd) || b.total_input_tokens - a.total_input_tokens)
 
-  // Generate 3 crisp human-readable summary insights
+  // Generate 3 crisp human-readable summary insights（null 命中率 / 净省诚实写「—」，绝不打印 0.0% 或 NaN）
+  const pct = rate => (typeof rate === 'number' && Number.isFinite(rate) ? `${(rate * 100).toFixed(1)}%` : '—')
   const insights = []
   const topSavings = byModelFamily
     .filter(f => f.net_savings_usd !== null && f.net_savings_usd > 0)
@@ -307,7 +335,7 @@ export function queryCacheAnalytics(
     insights.push({
       kind: 'savings',
       title: `最省缓存主力：${topSavings.family}`,
-      detail: `命中率 ${(topSavings.cache_hit_rate * 100).toFixed(1)}%，估算净省 $${topSavings.net_savings_usd.toFixed(2)} est（共 ${topSavings.calls.toLocaleString()} 次调用）`,
+      detail: `命中率 ${pct(topSavings.cache_hit_rate)}，估算净省 $${topSavings.net_savings_usd.toFixed(2)} est（共 ${topSavings.calls.toLocaleString()} 次调用）`,
     })
   }
   const lowHitHeavy = byModelFamily
@@ -317,7 +345,7 @@ export function queryCacheAnalytics(
     insights.push({
       kind: 'warn',
       title: `缓存命中偏低：${lowHitHeavy.family}`,
-      detail: `命中率仅 ${(lowHitHeavy.cache_hit_rate * 100).toFixed(1)}%，可检查是否频繁变动 System Prompt 或短上下文反复冷启`,
+      detail: `命中率仅 ${pct(lowHitHeavy.cache_hit_rate)}，可检查是否频繁变动 System Prompt 或短上下文反复冷启`,
     })
   }
   const writeHeavy = byModelFamily
@@ -332,7 +360,7 @@ export function queryCacheAnalytics(
   }
 
   return {
-    formula: 'cache_read / (uncached_input + cache_read + cache_write)',
+    formula: HIT_RATE_FORMULA,
     savings_note: 'est · net of cache write premium where applicable',
     totals: finalTotals,
     by_day: [...byDayMap.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([day, acc]) => ({ day, ...finalizeBucket(acc) })),

@@ -41,7 +41,8 @@ function serializeJsonField(jsonStr, objVal, fallback, fieldName) {
 }
 
 function buildFtsMatchExpr(rawQuery) {
-  const cleaned = String(rawQuery ?? '').trim()
+  // FTS5 把 NUL 当作查询串结尾（引号内也会报 unterminated string）：与 recall 检索同口径，先把控制字符换成空白
+  const cleaned = String(rawQuery ?? '').replace(/\p{Cc}/gu, ' ').trim()
   if (!cleaned) return null
   const tokens = cleaned
     .split(/\s+/)
