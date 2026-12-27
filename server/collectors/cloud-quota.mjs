@@ -103,7 +103,7 @@ export async function loadQuotaLedger(home) {
 
 export async function readCloudQuota({
   yunnaHome, now, refresh = false, postflight = null, run = runCommand, timeout = 3000,
-  only = null, fixed = null,
+  only = null, fixed = null, enabled = ['colab', 'flow'],
 }) {
   let ledger = {}
   let cache_error = null
@@ -112,7 +112,7 @@ export async function readCloudQuota({
   } catch (err) {
     cache_error = 'ledger_unreadable'
   }
-  const providers = only ? [only] : ['colab', 'flow']
+  const providers = only ? [only] : enabled
   const bindings = providers.map(id => fixed ?? cloudBinding(id, ledger))
   const rows = providers.map((id, i) => {
     const record = ledger[id] ?? {}

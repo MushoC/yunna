@@ -1,8 +1,9 @@
 // Compose the collectors and pure projection once per HTTP server or long-lived stdio client.
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { inspectCloudAccess } from './collectors/cloud-access.mjs'
+import { providerSetup } from './collectors/providers.mjs'
 import { readCloudQuota } from './collectors/cloud-quota.mjs'
 import { boundedProbe, probeDevice, PROBE_TIMEOUT_MS, runCommand } from './collectors/fleet-probe.mjs'
 import { redactEgressJson } from './lib/egress-redact.mjs'
@@ -95,20 +96,24 @@ export function createFleet({
 } = {}) {
   let cached
   let pending
+  let settingsStamp
   async function sample({ refresh, postflight }) {
     const observed = now()
-    const [cfg, aliases, ts] = await Promise.all([
-      readHosts(yunnaHome), sshAliases(homeDir),
+    const [cfg, aliases, setup, ts] = await Promise.all([
+      readHosts(yunnaHome), sshAliases(homeDir), providerSetup({ homeDir, yunnaHome }),
       boundedProbe(signal => probeTailscale({ signal }), timeout).catch(err => ({ running: false, reason: err?.message === 'probe_timeout' ? 'probe_timeout' : 'discovery_failed' })),
     ])
     const hosts = fleetTopology({ hosts: cfg.hosts, tailscale: ts, aliases, hostId, platform })
+    const pools = ['colab', 'flow'].filter(id => setup.selected.has(id))
+    const agentRoots = ['claude', 'codex'].filter(id => setup.selected.has(id + '_worktrees'))
     const [results, quota, recent, access] = await Promise.all([
       Promise.allSettled(hosts.map(host => host.offline
         ? Promise.reject(new Error('offline'))
-        : boundedProbe(signal => probeHost(host, signal, run), timeout))),
-      readCloudQuota({ yunnaHome, now: observed, refresh, postflight, run, timeout }),
+        : boundedProbe(signal => probeHost({ ...host, agentRoots }, signal, run), timeout))),
+      pools.length ? readCloudQuota({ yunnaHome, now: observed, refresh, postflight, run, timeout, enabled: pools })
+        : { pools: [], cache_error: null },
       activity?.(observed) ?? { sessions: [], tasks: [] },
-      probeAccess({ homeDir, run }),
+      pools.length ? probeAccess({ homeDir, run, pools }) : null,
     ])
     const devices = hosts.map((host, i) => projectDevice(deviceData(host, results[i]), recent, observed,
       [host.host_name, ...(host.local ? [hostId, ts?.self?.host_name] : [])].filter(Boolean)))
@@ -121,7 +126,7 @@ export function createFleet({
         : pool.online ? 'ready' : 'unverified'
     }
     const snapshot = {
-      observed_ms: observed, devices, ...quota, access, config_error: cfg.config_error, discovery: Boolean(ts?.running),
+      observed_ms: observed, devices, ...quota, access, config_error: cfg.config_error ?? setup.error, discovery: Boolean(ts?.running),
       reclaim_bytes: devices.reduce((sum, d) => sum + d.reclaim_bytes, 0),
       inventory_complete: devices.every(d => d.inventory_complete),
     }
@@ -130,13 +135,18 @@ export function createFleet({
 
   // Age is checked on demand; no refresh timers. Postflights cannot reuse a pending preflight.
   async function status({ refresh = false, postflight = null } = {}) {
+    const stamp = (await Promise.all(['config.json', 'providers.json', 'fleet.json'].map(async file => {
+      const meta = await stat(path.join(yunnaHome, file), { throwIfNoEntry: false })
+      return meta && [meta.ino, meta.size, meta.mtimeMs].join(':')
+    }))).join('|')
     const forced = refresh || postflight != null
     if (pending) {
       const result = await pending
-      if (!forced) return result
+      if (!forced && stamp === settingsStamp) return result
       return status({ refresh, postflight })
     }
-    if (!forced && cached && now() >= cached.observed_ms && now() - cached.observed_ms < TTL_MS) return cached
+    if (!forced && stamp === settingsStamp && cached && now() >= cached.observed_ms && now() - cached.observed_ms < TTL_MS) return cached
+    settingsStamp = stamp
     pending = sample({ refresh, postflight })
     try {
       cached = await pending

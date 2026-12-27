@@ -90,7 +90,8 @@ export const API_ROUTES = Object.freeze([
     path: API_PATHS.config,
     auth: 'local_or_hub',
     validateResponse(d) {
-      expect(isRecord(d) && typeof d.host_id === 'string' && isRecord(d.config) && Array.isArray(d.collectors), 'config.get', 'expected { host_id, config, collectors[] }')
+      expect(isRecord(d) && typeof d.host_id === 'string' && isRecord(d.config) && Array.isArray(d.collectors) &&
+        Array.isArray(d.providers) && d.providers.every(p => isRecord(p) && typeof p.id === 'string' && typeof p.enabled === 'boolean'), 'config.get', 'expected { host_id, config, collectors[], providers[] }')
     },
   },
   {
@@ -157,7 +158,7 @@ export const API_ROUTES = Object.freeze([
         Array.isArray(d.devices) && d.devices.every(node => isRecord(node) && typeof node.id === 'string'
           && typeof node.online === 'boolean' && Array.isArray(node.inventory) && Array.isArray(node.releases)
           && (node.eta_s === null || Number.isFinite(node.eta_s))) &&
-        Array.isArray(d.pools) && d.pools.length === 2 && d.pools.every(p => isRecord(p) && typeof p.online === 'boolean') &&
+        Array.isArray(d.pools) && d.pools.every(p => isRecord(p) && ['colab', 'flow'].includes(p.id) && typeof p.online === 'boolean') &&
         isRecord(d.recommendation) && Array.isArray(d.recommendation.candidates) && Array.isArray(d.recommendation.excluded) &&
         Number.isFinite(d.reclaim_bytes) && (d.cleanup_prompt === null || typeof d.cleanup_prompt === 'string'),
       'fleet.status', 'expected fleet snapshot, route and cleanup inventory')

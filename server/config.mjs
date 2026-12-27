@@ -6,7 +6,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { writeJsonAtomic } from './lib/fs-atomic.mjs'
+import { writeFileAtomicAsync, writeJsonAtomic } from './lib/fs-atomic.mjs'
 
 export const CONFIG_FILENAME = 'config.json'
 
@@ -17,6 +17,8 @@ export function defaultConfig() {
   return {
     schema_version: 1,
     onboarding_completed: false,
+    enabled_providers: {},
+    custom_nodes: [],
     enabled_collectors: null, // null = auto-enable all detected collectors on startup
     sync: {
       role: 'standalone', // 'standalone' | 'hub' | 'spoke'
@@ -135,6 +137,13 @@ export function writeConfig(yunnaHome, next, { preserveWarning = false } = {}) {
   return merged
 }
 
+export async function saveSettings(yunnaHome, next) {
+  const config = mergeWithDefaults(next)
+  await writeFileAtomicAsync(configPath(yunnaHome), JSON.stringify(config, null, 2) + '\n')
+  configCache.set(path.resolve(yunnaHome), { config, warning: null })
+  return config
+}
+
 export function ensureSyncToken(yunnaHome, { preserveWarning = false } = {}) {
   const cfg = readConfig(yunnaHome)
   if (cfg.sync.token && typeof cfg.sync.token === 'string' && cfg.sync.token.length >= 16) {
@@ -151,11 +160,12 @@ export function sanitizeConfigForClient(cfg) {
     schema_version: cfg.schema_version,
     onboarding_completed: Boolean(cfg.onboarding_completed),
     enabled_collectors: cfg.enabled_collectors,
+    enabled_providers: cfg.enabled_providers,
     sync: {
       role: cfg.sync?.role || 'standalone',
       hub_url: cfg.sync?.hub_url || null,
       has_token: Boolean(cfg.sync?.token),
-      token_preview: cfg.sync?.token ? `${cfg.sync.token.slice(0, 6)}…${cfg.sync.token.slice(-4)}` : null,
+      token_preview: null,
       interval_ms: cfg.sync?.interval_ms ?? 30_000,
     },
     api_proxy: {

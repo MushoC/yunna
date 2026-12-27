@@ -7,7 +7,7 @@ import path from 'node:path'
 import { conversationEndpoint } from '../lib/cloud-binding.mjs'
 import { boundedProbe, runCommand } from './fleet-probe.mjs'
 
-async function installed(name, env, homeDir) {
+export async function installed(name, env, homeDir) {
   const dirs = [...new Set([...(env.PATH ?? '').split(path.delimiter), path.join(homeDir, '.local', 'bin')].filter(Boolean))]
   const names = process.platform === 'win32' ? [name + '.exe', name + '.cmd'] : [name]
   for (const dir of dirs) {
@@ -59,11 +59,12 @@ export function languageServerOnline(env) {
   })
 }
 
-export async function inspectCloudAccess({ homeDir = os.homedir(), env = process.env, run = runCommand } = {}) {
-  const names = ['colab', 'gflow', 'agy', 'claude', 'codex', 'yunna-agy-bridge']
+export async function inspectCloudAccess({ homeDir = os.homedir(), env = process.env, run = runCommand, pools = ['colab', 'flow'] } = {}) {
+  const names = [...(pools.includes('colab') ? ['colab'] : []), ...(pools.includes('flow') ? ['gflow'] : []), 'agy', 'claude', 'codex', 'yunna-agy-bridge']
   const checks = await Promise.allSettled([
     ...names.map(name => installed(name, env, homeDir)),
-    hasPlugin(homeDir, 'google-colab'), hasPlugin(homeDir, 'antigravity-flow'), languageServerOnline(env),
+    pools.includes('colab') && hasPlugin(homeDir, 'google-colab'),
+    pools.includes('flow') && hasPlugin(homeDir, 'antigravity-flow'), languageServerOnline(env),
     configured(path.join(homeDir, '.claude.json'), 'claude'),
     configured(path.join(homeDir, '.codex', 'config.toml'), 'codex'),
   ])

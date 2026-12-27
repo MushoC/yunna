@@ -212,6 +212,15 @@ worktrees() {
     measure worktree "${'$'}{field#worktree }" "$repo"
   done < <(git -C "$repo" worktree list --porcelain -z 2>/dev/null)
 }
+agentTree() {
+  local tree="$1" common='' repo=''
+  [[ -d "$tree" && ! -L "$tree" && ! -d "$tree/.git" ]] || return
+  if [[ -f "$tree/.git" ]]; then
+    common=$(git -C "$tree" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+    [[ "$common" = */.git ]] && repo="${'$'}{common%/.git}"
+  fi
+  measure worktree "$tree" "$repo"
+}
 printf 'home\t%s\n' "$HOME"
 while (( $# )); do
   kind="$1"; dir="$2"; shift 2
@@ -219,6 +228,14 @@ while (( $# )); do
   case "$kind" in
     projects) for repo in "$dir"/*; do worktrees "$repo"; done ;;
     repo) worktrees "$dir" ;;
+    agents)
+      [[ -d "$dir" && ! -L "$dir" ]] || continue
+      for slot in "$dir"/*; do
+        [[ -d "$slot" && ! -L "$slot" && ! -d "$slot/.git" ]] || continue
+        if [[ -f "$slot/.git" || "$dir" = */.claude/worktrees ]]; then agentTree "$slot"
+        else for tree in "$slot"/*; do agentTree "$tree"; done
+        fi
+      done ;;
     *) measure "$kind" "$dir" ;;
   esac
 done
@@ -253,6 +270,22 @@ $items=@(
     $d=$r.path -replace '^~[\\/]',$($HOME+'\')
     if($r.kind -eq 'projects'){Get-ChildItem -Directory -LiteralPath $d -ErrorAction SilentlyContinue | ForEach-Object {Get-YunnaTrees $_.FullName}}
     elseif($r.kind -eq 'repo'){Get-YunnaTrees $d}
+    elseif($r.kind -eq 'agents'){
+      foreach($slot in (Get-ChildItem -LiteralPath $d -Directory -Force -ErrorAction SilentlyContinue)){
+        if(($slot.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (Test-Path -LiteralPath "$($slot.FullName)\.git" -PathType Container)){continue}
+        $trees=if($d -match '\.claude[\\/]worktrees$' -or (Test-Path -LiteralPath "$($slot.FullName)\.git")){$slot}else{Get-ChildItem -LiteralPath $slot.FullName -Directory -Force}
+        foreach($tree in $trees){
+          $p=$tree.FullName
+          if(($tree.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (Test-Path -LiteralPath "$p\.git" -PathType Container)){continue}
+          $repo=$null
+          if(Test-Path -LiteralPath "$p\.git" -PathType Leaf){
+            $common=git -C $p rev-parse --path-format=absolute --git-common-dir
+            if($common -match '[\\/]\.git$'){$repo=Split-Path $common -Parent}
+          }
+          Get-YunnaSize worktree $p $repo
+        }
+      }
+    }
     else{Get-YunnaSize $r.kind $d $null}
   }
   foreach($d in (Get-ChildItem $env:TEMP -Directory -ErrorAction SilentlyContinue)){
@@ -264,7 +297,7 @@ $items=@(
 @{home=$HOME;items=$items;partial=$script:partial} | ConvertTo-Json -Compress -Depth 3`
 }
 
-function parseInventory(raw, win) {
+function parseInventory(raw, win, agents) {
   const lines = raw.split('\n')
   const data = win ? JSON.parse(raw) : {
     home: lines.shift()?.split('\t')[1], partial: lines.includes('partial'),
@@ -284,6 +317,8 @@ function parseInventory(raw, win) {
   for (const item of data.items) {
     if (!number(item.bytes) || !item.path || !['worktree', 'bake', 'video', 'browser'].includes(item.kind)) continue
     const path = display(item.path)
+    const agent = /^~\/\.(codex|claude)\/worktrees(?:\/|$)/i.exec(path)
+    if (agent && !agents.includes(agent[1].toLowerCase())) continue
     const key = win ? path.toLowerCase() : path
     if (/\.(blend|glb)$/i.test(path) || inventory.some(i => key === i.key || key.startsWith(i.key + '/'))) continue
     // Count a worktree and its nested previews only once, independent of configuration order.
@@ -300,7 +335,8 @@ function inventoryRoots(host) {
     ? host.repos.map(path => ({ kind: 'repo', path }))
     : [{ kind: 'projects', path: '~/Projects' }]
   const caches = Array.isArray(host.cache_dirs) ? host.cache_dirs.filter(d => ['bake', 'video', 'browser'].includes(d?.kind)) : []
-  return [...repos, ...caches].filter(({ path }) => typeof path === 'string'
+  const agents = (host.agentRoots ?? []).map(name => ({ kind: 'agents', path: '~/.' + name + '/worktrees' }))
+  return [...repos, ...agents, ...caches].filter(({ path }) => typeof path === 'string'
     && /^(?:~[\\/]|\/|[a-zA-Z]:[\\/])[^\\/]/.test(path)
     && !/(?:^|[\\/])\.\.(?:[\\/]|$)|[\r\n\t\0]/.test(path)
     && !redactEgressText(path).total)
@@ -330,7 +366,7 @@ export async function probeDevice(host, signal, run = runCommand) {
       .then(win ? parseWindowsMetrics : parseMacMetrics),
     boundedProbe(inner => {
       return hostCommand(host, win ? windowsInventory(roots) : MAC_INVENTORY,
-        roots.flatMap(r => [r.kind, r.path]), AbortSignal.any([inner, signal]), run).then(out => parseInventory(out, win))
+        roots.flatMap(r => [r.kind, r.path]), AbortSignal.any([inner, signal]), run).then(out => parseInventory(out, win, host.agentRoots ?? []))
     }, 2650),
   ])
   if (metrics.status === 'rejected') throw metrics.reason

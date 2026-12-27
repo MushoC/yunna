@@ -300,6 +300,7 @@ test('binding diagnostics separate CLI presence, supported switches, plugin, con
   assert.deepEqual(health.plugins,{colab:true,flow:false})
   assert.deepEqual(health.configured,{claude:true,codex:true})
   clean(health)
+  await writeFile(path.join(home, 'config.json'), JSON.stringify({ enabled_providers: { colab: true, flow: true } }))
   const probe=createFleet({
     homeDir:home,yunnaHome:home,platform:'linux',probeAccess:async()=>health,
     probeTailscale:async()=>({peers:[]}),run:async (file,args)=>file==='gflow'?flow(1500):args.at(-1)==='usage'?usage(750):sessions,

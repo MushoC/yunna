@@ -10,8 +10,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import pkg from '../package.json' with { type: 'json' }
 import { queryCacheAnalytics } from './cache-analytics.mjs'
-import { ensureSyncToken, getConfigWarning, readConfig, sanitizeConfigForClient, writeConfig } from './config.mjs'
+import { ensureSyncToken, getConfigWarning, readConfig, sanitizeConfigForClient, saveSettings, writeConfig } from './config.mjs'
 import { matchApiRoute } from './contracts/api-contract.mjs'
+import { customNodes, providerFlags, providerSetup, setupCollectors } from './collectors/providers.mjs'
 import { ingestNormalized } from './collectors/normalizers-common.mjs'
 import { normalizeOtlpTracesPayload } from './collectors/otlp-normalizer.mjs'
 import { COMPUTE_WORKLOADS } from './contracts/recall-tools.mjs'
@@ -297,19 +298,26 @@ export function createYunnaServer({
       // 3. Config & onboarding
       if (routeId === 'config.get') {
         const cfg = readConfig(yunnaHome, { cached: true, now })
+        const setup = await providerSetup({ homeDir, yunnaHome, config: cfg })
         return sendJson(res, 200, {
           host_id: hostDb.hostId,
-          config: sanitizeConfigForClient(cfg),
+          config: { ...sanitizeConfigForClient(cfg), custom_nodes: setup.custom },
+          providers: setup.catalog, provider_error: setup.error,
           config_warning: getConfigWarning(yunnaHome, { publicOnly: true }),
-          collectors: collectorRegistry.detectAll({ homeDir, enabledMap: cfg.enabled_collectors }),
+          collectors: await setupCollectors(collectorRegistry, homeDir, cfg.enabled_collectors),
         }, cors)
       }
 
       if (routeId === 'config.put') {
         const body = await readJsonBody(req)
-        const cur = readConfig(yunnaHome)
+        if ((body.enabled_providers || body.custom_nodes) && !isLoopbackAddress(req.socket.remoteAddress)) {
+          return sendJson(res, 403, { error: 'Local provider settings only' }, cors)
+        }
+        const cur = readConfig(yunnaHome, { cached: true, now })
         const next = {
           ...cur,
+          ...(body.enabled_providers ? { enabled_providers: providerFlags(body.enabled_providers) } : {}),
+          ...(body.custom_nodes ? { custom_nodes: customNodes(body.custom_nodes) } : {}),
           ...(typeof body.onboarding_completed === 'boolean' ? { onboarding_completed: body.onboarding_completed } : {}),
           ...(body.enabled_collectors && typeof body.enabled_collectors === 'object' ? { enabled_collectors: body.enabled_collectors } : {}),
           sync: {
@@ -321,7 +329,7 @@ export function createYunnaServer({
             ...(body.api_proxy && typeof body.api_proxy === 'object' ? body.api_proxy : {}),
           },
         }
-        const saved = writeConfig(yunnaHome, next)
+        const saved = await saveSettings(yunnaHome, next)
         if (onConfigUpdated) await onConfigUpdated(saved)
         return sendJson(res, 200, { ok: true, config: sanitizeConfigForClient(saved) }, cors)
       }

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -113,6 +115,25 @@ video\t1\t/profile/work/a.blend\t`
   assert.equal(result.inventory.length, 2)
   assert.deepEqual(result.inventory[0], { kind: 'worktree', path: '~/work/a', repo: '~/main', bytes: 24576 })
   assert.ok(!JSON.stringify(result).includes(fakeSecret))
+})
+
+test('agent worktree roots include nested slots, skip main checkouts and follow individual opt-ins', async t => {
+  const home = await tempHome(t)
+  const paths = ['.codex/worktrees/slot/study','.claude/worktrees/fix','.claude/worktrees/main/.git']
+  for (const dir of paths) {
+    await mkdir(path.join(home, dir), { recursive: true })
+    await writeFile(path.join(home, dir, 'image.bin'), 'test'.repeat(4096))
+  }
+  const get = async agentRoots => boundedProbe(signal => probeDevice({ local:true,os:'macos',repos:[],agentRoots }, signal, async (bin, args) => {
+    if (args[1].includes('memory_pressure')) return sampleMac
+    if (process.platform === 'win32') return 'home\t/profile\nworktree\t12\t/profile/.codex/worktrees/slot/study\t\nworktree\t18\t/profile/.claude/worktrees/fix\t'
+    const result = await promisify(execFile)(bin,args,{env:{...process.env,HOME:home,TMPDIR:home},signal})
+    return result.stdout
+  }))
+  for (const roots of [['codex','claude'],['codex'],[]]) {
+    const inv = (await get(roots)).inventory.filter(row=>row.kind==='worktree')
+    assert.deepEqual(inv.map(row=>row.path).sort(),paths.slice(0,roots.length).map(p=>'~/'+p).sort())
+  }
 })
 
 test('cloud CLI parsing omits accounts, accepts active assignments and never infers zero from broken output', () => {
@@ -336,6 +357,7 @@ test('lazy single-flight probes expire at 30s and one rejected or hanging host d
 
 test('a concurrent postflight always runs a fresh check and cannot reuse a pending preflight', async t => {
   const yunnaHome = await tempHome(t)
+  await writeFile(path.join(yunnaHome, 'config.json'), JSON.stringify({ enabled_providers: { colab: true, flow: true } }))
   let flowChecks = 0
   const status = createFleet({
     yunnaHome, homeDir: yunnaHome, platform: 'linux', probeTailscale: async () => ({ peers: [] }),
