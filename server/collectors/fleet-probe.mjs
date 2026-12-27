@@ -167,7 +167,7 @@ export function parseWindowsMetrics(raw) {
   const free = number(data.free_kb)
   if (!total || free == null || free > total) throw new Error('invalid_windows_metrics')
   const processes = (data.processes ?? []).map(p =>
-    processInfo(p.pid, p.name, number(p.bytes) / GiB, number(p.cpu), number(p.elapsed)))
+    processInfo(p.pid, p.name, number(p.bytes) == null ? null : Number(p.bytes) / GiB, number(p.cpu), number(p.elapsed)))
   for (const line of data.apps ?? []) {
     const match = /^(\d+),\s*(.+),\s*(.*)$/.exec(line.trim())
     if (!match) continue
@@ -235,29 +235,30 @@ function windowsInventory(roots) {
   return PS_HEADER + String.raw`
 $roots=ConvertFrom-Json -InputObject '${payload}'
 $script:partial=$false
-function measure($kind,$path,$repo){
+function Get-YunnaSize($kind,$path,$repo){
   $dir=Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
   if(!$dir.PSIsContainer -or !$dir.Parent -or $dir.FullName -eq $HOME -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)){return}
   try{
-    $size=(Get-ChildItem -LiteralPath $dir.FullName -File -Force -Recurse -ErrorAction Stop | Measure-Object Length -Sum).Sum
+    $size=(Get-ChildItem -LiteralPath $dir.FullName -File -Force -Recurse -ErrorAction Stop | Measure-Object -Property Length -Sum).Sum
     [pscustomobject]@{kind=$kind;path=$dir.FullName;bytes=$size;repo=$repo}
   }catch{$script:partial=$true}
 }
-function trees($repo){
+function Get-YunnaTrees($repo){
   if(!(Test-Path -LiteralPath "$repo\.git" -PathType Container)){return}
-  git -C $repo -c core.quotePath=false worktree list --porcelain | Where-Object {$_ -like 'worktree *'} | Select-Object -Skip 1 | ForEach-Object {measure worktree $_.Substring(9) $repo}
+  git -C $repo -c core.quotePath=false worktree list --porcelain | Where-Object {$_ -like 'worktree *'} | Select-Object -Skip 1 | ForEach-Object {Get-YunnaSize worktree $_.Substring(9) $repo}
+  if($LASTEXITCODE -ne 0){$script:partial=$true}
 }
 $items=@(
   foreach($r in $roots){
     $d=$r.path -replace '^~[\\/]',$($HOME+'\')
-    if($r.kind -eq 'projects'){Get-ChildItem -Directory -LiteralPath $d -ErrorAction SilentlyContinue | ForEach-Object {trees $_.FullName}}
-    elseif($r.kind -eq 'repo'){trees $d}
-    else{measure $r.kind $d $null}
+    if($r.kind -eq 'projects'){Get-ChildItem -Directory -LiteralPath $d -ErrorAction SilentlyContinue | ForEach-Object {Get-YunnaTrees $_.FullName}}
+    elseif($r.kind -eq 'repo'){Get-YunnaTrees $d}
+    else{Get-YunnaSize $r.kind $d $null}
   }
   foreach($d in (Get-ChildItem $env:TEMP -Directory -ErrorAction SilentlyContinue)){
-    if($d.Name -match '^(playwright_chromiumdev_profile-|puppeteer_dev_chrome_profile-|chrome-headless-|headless-chrome-)'){measure browser $d.FullName $null}
-    elseif($d.Name -match '^blender[-_]'){measure bake $d.FullName $null}
-    elseif($d.Name -match '^ffmpeg[-_]'){measure video $d.FullName $null}
+    if($d.Name -match '^(playwright_chromiumdev_profile-|puppeteer_dev_chrome_profile-|chrome-headless-|headless-chrome-)'){Get-YunnaSize browser $d.FullName $null}
+    elseif($d.Name -match '^blender[-_]'){Get-YunnaSize bake $d.FullName $null}
+    elseif($d.Name -match '^ffmpeg[-_]'){Get-YunnaSize video $d.FullName $null}
   }
 )
 @{home=$HOME;items=$items;partial=$script:partial} | ConvertTo-Json -Compress -Depth 3`

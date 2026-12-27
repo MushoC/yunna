@@ -126,7 +126,7 @@ export async function readCloudQuota({ yunnaHome, now, refresh = false, postflig
       source: checked ? 'cli' : online ? 'ledger' : 'unverified',
       reason: online ? null : result.reason?.message === 'probe_timeout' ? 'probe_timeout' : 'quota_unverified',
       skip_preflight: online && canSkip(id, row, now), postflight_required: true,
-      postflight_confirmed: checked && isIdle(id, row),
+      postflight_confirmed: postflight === id && checked && isIdle(id, row),
     }
   })
   if (changed && !cache_error) {

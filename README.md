@@ -120,6 +120,31 @@ Expose your local `~/.yunna/host.db` history to MCP-compatible AI clients (stric
 
 If you run Yunna with `--home <dir>`, give the MCP server the same location via `"env": { "YUNNA_HOME": "<dir>" }` (or point `YUNNA_HOST_DB` at the database file).
 
+### Compute recommendations and space review
+
+The Board and `yunna_get_fleet_status({})` sample the local machine, macOS and Windows peers discovered through Tailscale, and two cloud balances on demand. Each process caches a snapshot for 30 seconds without polling. A host has three seconds to respond. SSH uses existing identities and trusted host keys. Windows uses native OpenSSH on port 22.
+
+Use `~/.yunna/fleet.json` (or `$YUNNA_HOME/fleet.json`) to map a Tailscale `host_name` to an SSH alias, name a device, or narrow the scan. Set `id` to the Yunna host ID used by its events. For example, two host overrides can share this file.
+
+```json
+{
+  "hosts": [
+    { "id": "notebook", "local": true, "role": "macbook", "repos": ["~/Projects/demo"] },
+    {
+      "id": "render", "host_name": "render", "os": "windows", "ssh": "render-win",
+      "cache_dirs": [{ "kind": "bake", "path": "D:/scratch/bakes" }, { "kind": "video", "path": "D:/scratch/previews" }]
+    }
+  ]
+}
+```
+
+By default Yunna checks secondary worktrees of repositories directly under `~/Projects` and recognizable temporary render and headless browser directories. `repos` accepts main checkout paths. `cache_dirs` accepts `bake`, `video` and `browser` directories. The Board copies a review prompt with paths and measured sizes. Yunna never removes files or submits jobs.
+
+- `yunna_recommend_compute({"workload":"blender_3d"})` ranks eligible slots and returns the wait, backup and exclusions. Other workloads are `cpu_build`, `video_encode`, `cuda_12g`, `cloud_gpu_24g_plus` and `veo_video`. Optional `min_ram_gb`, `min_vram_gb` and `min_disk_gb` override the defaults. Macs reserve at least 35% of memory after placement.
+- For measured progress, send existing OTLP trace spans named `fleet.progress` with `workload`, `pid`, fractional `progress` and optional `elapsed_s`, `ram_gb` and `vram_gb`. Matching `fleet.completed` durations on the same host supply a historical mean. Unknown release times stay `null`.
+- The local `cloud-quota-ledger.json` under the Yunna home caches results from authenticated `colab usage`, `colab sessions` and `gflow credits user`. Default `safe_watermark` values are 50 CCU and 300 credits. Colab's `cold_start_s` defaults to a 90-second estimate. A cached Colab balance requires zero sessions and zero burn. Flow expires after 24 hours or at its `billing_cycle_reset_day`.
+- Use `yunna_get_fleet_status({"refresh":true})` to recheck both pools. **After every external cloud job**, call `yunna_get_fleet_status({"postflight":"colab"})` or use `"flow"`. The named check always bypasses the cache. Verify `postflight_confirmed` before relying on the result. No cloud capacity is reserved by a recommendation.
+
 ---
 
 ## Development & Verification

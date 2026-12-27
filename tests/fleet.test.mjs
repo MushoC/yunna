@@ -79,6 +79,8 @@ test('Windows uses native SSH port 22 and encoded PowerShell, merges GPU process
     assert.match(script, /\$ProgressPreference='SilentlyContinue'/)
     calls.push(script)
     if (script.includes('Get-Process')) return JSON.stringify(winData)
+    assert.match(script, /Get-YunnaSize worktree/)
+    assert.doesNotMatch(script, /function measure\(/i)
     return JSON.stringify({ home: 'C:/account', items: [{ kind: 'video', path: 'C:/account/test', bytes: 2048 }] })
   }))
   assert.ok(calls.some(s => s.includes('LockApp') && s.includes('nvidia-smi')))
@@ -136,7 +138,8 @@ test('idle cloud ledger skips only safe preflights, always checks postflight, in
   assert.deepEqual(calls.splice(0), ['colab usage', 'colab sessions', 'gflow credits user'])
   assert.ok((await read()).pools.every(p => p.source === 'ledger' && p.skip_preflight && p.postflight_required))
   assert.deepEqual(calls, [])
-  await read({ postflight: 'flow' })
+  assert.equal(first.pools[1].postflight_confirmed, false)
+  assert.equal((await read({ postflight: 'flow' })).pools[1].postflight_confirmed, true)
   assert.deepEqual(calls.splice(0), ['gflow credits user'])
   const post = await read({ postflight: 'colab', run: async (bin, args) =>
     args[0] === 'usage' ? usage.replace('0.00/hr', '2.10/hr') : cli(bin, args) })
@@ -207,6 +210,25 @@ test('validated progress or same-host average lets a fitting 45s release beat 90
   assert.equal(device(true, {}, [{ ...progress, progress: 1 }]).eta_s, null)
   fleet.pools[0].cold_start_s = 30
   assert.equal(recommendCompute(fleet, task).target_id, 'colab')
+})
+
+test('configured host alias joins live sessions and progress without crossing machines', () => {
+  const renamed = projectDevice({ ...device(true), id: 'tower' }, {
+    tasks: [progress],
+    sessions: [
+      { origin_host: 'Render', source_app: 'codex_cli', project_id: 'Scene' },
+      { origin_host: 'other', source_app: 'claude_cli', project_id: 'Other' },
+    ],
+  }, NOW, ['render'])
+  assert.equal(renamed.eta_s, 45)
+  assert.deepEqual(renamed.sessions.map(s => s.project_id), ['Scene'])
+  const offline = device(true, { online: false })
+  const book = device(false, { local: false })
+  const mini = device(false, { id: 'mini', role: 'mac_mini' })
+  const relay = recommendCompute(snapshot([offline, mini, book]), task)
+  assert.equal(relay.target_id, 'colab')
+  assert.equal(relay.fallback_id, 'book')
+  assert.equal(relay.candidates[0].balance_ccu, 120)
 })
 
 test('unknown ETA stays null, owner activity always yields, missing GPU and low balance are never treated as idle', () => {
@@ -310,6 +332,20 @@ test('lazy single-flight probes expire at 30s and one rejected or hanging host d
   assert.notEqual(await expired, a)
   assert.equal(count, 6)
   assert.equal(aborted, 2)
+})
+
+test('a concurrent postflight always runs a fresh check and cannot reuse a pending preflight', async t => {
+  const yunnaHome = await tempHome(t)
+  let flowChecks = 0
+  const status = createFleet({
+    yunnaHome, homeDir: yunnaHome, platform: 'linux', probeTailscale: async () => ({ peers: [] }),
+    run: async (bin, args) => bin === 'gflow' ? 'Credits: ' + (1000 - ++flowChecks) : cli(bin, args),
+  })
+  const [before, after] = await Promise.all([status(), status({ postflight: 'flow' })])
+  assert.equal(before.pools[1].balance_credits, 999)
+  assert.equal(after.pools[1].balance_credits, 998)
+  assert.equal(after.pools[1].postflight_confirmed, true)
+  assert.equal(flowChecks, 2)
 })
 
 test('per-host and global cleanup prompts include exact redacted inventory, confirmation and non-destructive boundaries', () => {

@@ -108,7 +108,8 @@ export function createFleet({
       readCloudQuota({ yunnaHome, now: observed, refresh, postflight, run, timeout }),
       activity?.(observed) ?? { sessions: [], tasks: [] },
     ])
-    const devices = hosts.map((host, i) => projectDevice(deviceData(host, results[i]), recent, observed))
+    const devices = hosts.map((host, i) => projectDevice(deviceData(host, results[i]), recent, observed,
+      [host.host_name, ...(host.local ? [hostId, ts?.self?.host_name] : [])].filter(Boolean)))
     const snapshot = {
       observed_ms: observed, devices, ...quota, config_error: cfg.config_error, discovery: Boolean(ts?.running),
       reclaim_bytes: devices.reduce((sum, d) => sum + d.reclaim_bytes, 0),

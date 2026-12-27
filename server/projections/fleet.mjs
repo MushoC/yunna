@@ -62,9 +62,10 @@ function releaseFor(proc, tasks, now) {
   }
 }
 
-export function projectDevice(device, activity, now) {
-  const tasks = activity.tasks.filter(t => sameHost(t.host, device.id))
-  const sessions = activity.sessions.filter(s => sameHost(s.origin_host, device.id))
+export function projectDevice(device, activity, now, aliases = []) {
+  const belongs = host => sameHost(host, device.id) || aliases.some(alias => sameHost(host, alias))
+  const tasks = activity.tasks.filter(t => belongs(t.host))
+  const sessions = activity.sessions.filter(s => belongs(s.origin_host))
     .map(s => ({ source_app: s.source_app, project_id: canonicalizeProjectName(s.project_id), last_ms: s.last_ms }))
   const releases = []
   for (const proc of device.processes) {
@@ -80,11 +81,11 @@ export function projectDevice(device, activity, now) {
   const gpuBusy = device.gpu?.utilization_pct > 25
   const ownerActive = device.os === 'windows' && !device.locked &&
     (gpuBusy || device.processes.some(p => p.workload === 'game'))
-  const rendering = device.processes.some(p => p.workload === 'blender_3d' || p.workload === 'video_encode')
+  const heavy = device.processes.some(p => p.cpu_pct >= 80 || p.workload === 'blender_3d' || p.workload === 'video_encode')
   const state = !device.online ? 'offline' : ownerActive ? 'owner_gaming_or_active'
     : device.memory_free_pct == null ? 'unknown'
     : releases[0]?.eta_s <= 180 ? 'releasing'
-    : gpuBusy || rendering || device.memory_free_pct < 35 ? 'busy'
+    : gpuBusy || heavy || device.memory_free_pct < 35 ? 'busy'
     : sessions.length ? 'active' : 'idle'
   return {
     ...device, sessions, releases, state, eta_s: releases[0]?.eta_s ?? null,
@@ -149,7 +150,8 @@ export function recommendCompute(snapshot, args) {
     }
     const mac = node.os === 'macos'
     const rank = build ? (mac ? 0 : 1) : (mac || vram > 10 ? 2 : 0)
-    candidates.push({ id: node.id, ...slot, rank, local: node.local })
+    const preferred = build ? node.local : node.role === 'macbook'
+    candidates.push({ id: node.id, ...slot, rank, preferred })
   }
   const provider = workload === 'veo_video' ? 'flow' : 'colab'
   const pool = snapshot.pools.find(p => p.id === provider)
@@ -160,13 +162,14 @@ export function recommendCompute(snapshot, args) {
       : provider === 'colab' && vram > 80 ? 'vram' : null
     if (reason) excluded.push({ id: pool.id, reason })
     else candidates.push({
-      id: pool.id, source: 'cloud', wait_s: pool.cold_start_s, rank: build ? 2 : 0, local: false,
+      id: pool.id, source: 'cloud', wait_s: pool.cold_start_s, rank: build ? 2 : 0, preferred: false,
+      ...(provider === 'flow' ? { balance_credits: balance } : { balance_ccu: balance }),
       skip_preflight: pool.skip_preflight, postflight_required: true,
       verify_capacity: provider === 'colab', accelerator: provider === 'flow' ? null : vram > 24 ? 'A100' : vram > 0 ? 'L4' : 'CPU',
     })
   }
   candidates.sort((a, b) => a.rank - b.rank || (a.wait_s ?? Infinity) - (b.wait_s ?? Infinity) ||
-    Number(b.local) - Number(a.local) || a.id.localeCompare(b.id))
+    Number(b.preferred) - Number(a.preferred) || a.id.localeCompare(b.id))
   const [first, second] = candidates
   const emergency = excluded.some(n => {
     const device = snapshot.devices.find(d => d.id === n.id)
@@ -177,7 +180,7 @@ export function recommendCompute(snapshot, args) {
     : emergency && workload !== 'veo_video' ? 'relay' : first.source
   return {
     workload, needs, mode, target_id: first?.id ?? null, fallback_id: second?.id ?? null,
-    wait_s: first?.wait_s ?? null, candidates: candidates.map(({ rank, local, ...c }) => c), excluded,
+    wait_s: first?.wait_s ?? null, candidates: candidates.map(({ rank, preferred, ...c }) => c), excluded,
   }
 }
 
