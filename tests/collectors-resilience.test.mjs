@@ -11,8 +11,10 @@ import { DatabaseSync } from 'node:sqlite'
 import { createAgyTailer } from '../server/collectors/agy-tailer.mjs'
 import { claudeCollector } from '../server/collectors/claude.mjs'
 import { normalizeClaudeLine } from '../server/collectors/claude-normalizer.mjs'
+import { codexCollector } from '../server/collectors/codex.mjs'
 import { createCodexCollectorState, normalizeCodexLine } from '../server/collectors/codex-normalizer.mjs'
 import { IncrementalFileTailer, normalizeSourcePath } from '../server/collectors/incremental-tailer.mjs'
+import { kimiCollector } from '../server/collectors/kimi.mjs'
 import { ingestNormalized } from '../server/collectors/normalizers-common.mjs'
 import { normalizeKimiLine } from '../server/collectors/normalizers.mjs'
 import { normalizeOtlpTracesPayload } from '../server/collectors/otlp-normalizer.mjs'
@@ -247,6 +249,45 @@ test('registry: a failed write of the last event batch must not advance the curs
       assert.equal(count(), 3, 'retry must ingest every line')
     } finally {
       console.warn = warn
+      await manager.close()
+      hostDb.close()
+    }
+  })
+})
+
+test('registry: a log its writer keeps open is read while it grows, and Codex / Kimi sessions get their own titles', async () => {
+  await withTmpDir('yunna-open-log-', async dir => {
+    const home = fs.realpathSync(dir)
+    const codexId = '01990000-0000-7000-8000-000000000001'
+    const kimiSession = 'session_00000000-0000-4000-8000-000000000002'
+    const codexDir = path.join(home, '.codex', 'sessions', '2026', '01', '01')
+    const kimiDir = path.join(home, '.kimi-code', 'sessions', 'ws', kimiSession)
+    fs.mkdirSync(codexDir, { recursive: true })
+    fs.mkdirSync(path.join(kimiDir, 'agents', 'main'), { recursive: true })
+    fs.writeFileSync(path.join(home, '.codex', 'session_index.jsonl'), `${JSON.stringify({ id: codexId, thread_name: 'Codex title' })}\n`)
+    fs.writeFileSync(path.join(kimiDir, 'state.json'), JSON.stringify({ title: 'Kimi title' }))
+    fs.writeFileSync(path.join(kimiDir, 'agents', 'main', 'wire.jsonl'), `${JSON.stringify({ type: 'usage.record', time: Date.now(), model: 'kimi-code/k2', usage: { inputOther: 3, output: 2 } })}\n`)
+
+    const fd = fs.openSync(path.join(codexDir, `rollout-2026-01-01T00-00-00-${codexId}.jsonl`), 'a')
+    const write = (type, payload) => fs.writeSync(fd, `${JSON.stringify({ timestamp: new Date().toISOString(), type, payload })}\n`)
+    const tokens = n => ({ input_tokens: n, cached_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0, total_tokens: n + 1 })
+    write('session_meta', { id: codexId, cwd: '/work/demo' })
+    write('turn_context', { model: 'gpt-5' })
+
+    const hostDb = openHostDb({ dbPath: ':memory:', hostId: 'resilience-host' })
+    const manager = startCollectorManager({ registry: createCollectorRegistry([codexCollector, kimiCollector]), hostDb, hostId: 'resilience-host', homeDir: home })
+    try {
+      manager.startWatchers()
+      await manager.bootstrap()
+      write('event_msg', { type: 'token_count', info: { total_token_usage: tokens(10), last_token_usage: tokens(10) } })
+      const calls = hostDb.db.prepare("SELECT COUNT(*) AS n FROM trace_events WHERE source_app = 'codex_cli' AND kind = 'llm.call'")
+      for (let i = 0; i < 60 && calls.get().n === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 50))
+      assert.equal(calls.get().n, 1, 'the call is visible although the writer has not closed the file')
+      assert.deepEqual(hostDb.db.prepare('SELECT source_app, title FROM sessions_view ORDER BY source_app').all().map(row => ({ ...row })), [
+        { source_app: 'codex_cli', title: 'Codex title' }, { source_app: 'kimi_cli', title: 'Kimi title' },
+      ])
+    } finally {
+      fs.closeSync(fd)
       await manager.close()
       hostDb.close()
     }

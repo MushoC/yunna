@@ -8,7 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createProjectResolver } from '../lib/canonical-project.mjs'
 import { createDebouncedTailWatcher, IncrementalFileTailer } from './incremental-tailer.mjs'
-import { buildLineSkippedEvent, ingestNormalized } from './normalizers-common.mjs'
+import { buildLineSkippedEvent, ingestNormalized, preloadNativeTitles } from './normalizers-common.mjs'
 import { claudeCollector } from './claude.mjs'
 import { codexCollector } from './codex.mjs'
 import { kimiCollector } from './kimi.mjs'
@@ -172,6 +172,8 @@ export function startCollectorManager({
       }
     }
 
+    const titles = await preloadNativeTitles(plugin.id, filePath)
+    if (closed) return { committed: 0 } // 读标题时已关闭：库也关了，别再开读
     await tailer.tailFile(filePath, {
       onLine: (line, meta) => {
         try {
@@ -181,6 +183,7 @@ export function startCollectorManager({
             pricing: pricingService,
             resolveProjectId,
             rawRef: { path: filePath, line: meta.lineNo, offset: meta.byteOffset },
+            ...titles,
           })
           if (out?.events?.length) pendingEvents.push(...out.events)
           if (out?.links?.length) pendingLinks.push(...out.links)
@@ -233,9 +236,10 @@ export function startCollectorManager({
           maxDepth: HOT_SCAN_MAX_DEPTH,
           filter: f => !plugin.shouldIncludeFile || plugin.shouldIncludeFile(f),
         })
-        for (const { path: f } of files) {
+        for (const { path: f, mtimeMs } of files) {
           if (closed) return
           try {
+            r.watcher?.followFile(f, mtimeMs) // 先盯住再读：读的时候写进来的行也有通知
             await ingestJsonlFile(f, plugin)
           } catch (err) {
             console.warn(`[yunna-collector:${plugin.id}] bootstrap ingest failed (${f}): ${err instanceof Error ? err.message : String(err)}`)
@@ -271,12 +275,14 @@ export function startCollectorManager({
               if (closed) return
               const target = findPluginForFile(changedPath) ?? plugin
               try {
+                w.followFile(changedPath)
                 await ingestJsonlFile(changedPath, target)
               } catch (err) {
                 console.warn(`[yunna-collector:${target.id}] live ingest failed (${changedPath}): ${err instanceof Error ? err.message : String(err)}`)
               }
             },
           })
+          r.watcher = w
           watchers.push(w)
         } catch (err) {
           console.warn(`[yunna-collector:${plugin.id}] watch setup failed (${r.path}): ${err instanceof Error ? err.message : String(err)}`)
