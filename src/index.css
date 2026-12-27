@@ -477,24 +477,27 @@
   .board-pulse section { padding: 0; border: 0; }
 }
 @media (max-width: 540px) {
+  .yunna-nav { padding: 8px 12px; max-width: 100%; min-width: 0; }
+  .yunna-nav nav { gap: 2px; min-width: 0; overflow-x: auto; }
+  .yunna-nav nav button { gap: 4px; padding: 7px 6px; font-size: var(--fs-11); }
+  .yunna-nav nav button svg { display: none; }
+  .board-header { display: flex; flex-wrap: wrap; gap: 8px; }
+  .board-header .board-ledger { order: 3; width: 100%; gap: 9px; flex-wrap: wrap; }
   .fleet-main { padding: 14px 10px 10px; }
   .fleet-observed { top: 22px; right: 12px; left: auto; }
   .station-name { font-size: var(--fs-11); }
   .station-name svg { width: 10px; }
-  .fleet-copy { min-width: 126px; }
-  .board-page .board-ledger { gap: 9px; flex-wrap: wrap; }
+  .fleet-copy { min-width: 118px; }
   .board-ledger i { width: 6px; height: 6px; }
 }
 @media (max-width: 430px) {
-  .yunna-nav nav button { gap: 3px; padding-inline: 5px; }
-  .yunna-nav nav button svg { display: none; }
   .fleet-main { padding-inline: 8px; }
   .fleet-dispatch { gap: 8px; }
-  .fleet-job { width: 140px; }
+  .fleet-job { width: 136px; }
   .fleet-backup { font-size: var(--fs-11); }
   .fleet-choice { gap: 3px; }
-  .station-orbit { width: 40px; }
-  .fleet-tracks { height: 78px; top: 2px; }
+  .station-orbit { width: 38px; }
+  .fleet-tracks { height: 76px; top: 2px; }
   .station-name svg, .cleanup-row > div > svg { display: none; }
   .cleanup-row { flex-wrap: wrap; }
   .board-page .board-ledger { gap: 6px; font-size: var(--fs-10); }
