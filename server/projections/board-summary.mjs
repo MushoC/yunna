@@ -42,7 +42,7 @@ function resolveRootTopicId(sessionId, parentById) {
 function deriveReadOnlyState(row, nowMs) {
   if (row.state === 'archived' || row.state === 'closed') return 'archived'
   if (row.last_status === 'error' || row.state === 'error' || row.state === 'failed') return 'error'
-  const lastMs = Number(row.last_event_ms || row.updated_ms || 0)
+  const lastMs = Number(row.last_ms)
   if (lastMs > 0 && nowMs - lastMs <= ACTIVE_WINDOW_MS) return 'active'
   return 'idle'
 }
@@ -151,8 +151,8 @@ export function projectSessions(
       title: r.title ?? r.first_preview ?? r.session_id,
       first_preview: r.first_preview ?? null,
       state: derivedState,
-      first_event_ms: r.first_event_ms ?? r.created_ms ?? 0,
-      last_event_ms: r.last_event_ms ?? r.updated_ms ?? 0,
+      first_event_ms: r.started_ms,
+      last_event_ms: r.last_ms,
       event_count: r.event_count ?? 0,
       calls,
       tokens_in: tokensIn,
