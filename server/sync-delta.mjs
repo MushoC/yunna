@@ -17,6 +17,7 @@ import { promisify } from 'node:util'
 import zlib from 'node:zlib'
 import { isGenericHostId } from './core-db/host-identity.mjs'
 import { fail } from './lib/errors.mjs'
+import { redactEgressJson } from './lib/egress-redact.mjs'
 
 const gzipAsync = promisify(zlib.gzip)
 const gunzipAsync = promisify(zlib.gunzip)
@@ -490,7 +491,8 @@ export function createSyncDeltaEngine({
     const sessionLeases = includeState && includeState !== 'links' ? stmts.allSessionLeases.all().map(row => ({ ...row })) : []
     const traceLinks = includeState && includeState !== 'leases' ? stmts.allTraceLinks.all().map(row => ({ ...row })) : []
 
-    return {
+    // Both sync/pull and outbound push pages consume this copy, including gzip transport.
+    return redactEgressJson({
       ok: true,
       host: localHost,
       events: collected,
@@ -499,7 +501,7 @@ export function createSyncDeltaEngine({
       count: collected.length,
       has_more: hasMore,
       watermarks: getEffectiveWatermarks(),
-    }
+    }).value
   }
 
   /** 幂等合流远端 Delta 批包：事件、租约（按 lease_epoch 合并）与关联边（按 link_id 幂等写入）。 */
@@ -599,7 +601,7 @@ export function createSyncDeltaEngine({
 
     // 1. 交换紧凑向量时钟（<500B）
     const handshakePayload = buildHandshakePayload()
-    const handshakeBody = JSON.stringify(handshakePayload)
+    const handshakeBody = JSON.stringify(redactEgressJson(handshakePayload).value)
     const handshakeBytes = Buffer.byteLength(handshakeBody, 'utf8')
     const hsRes = await fetchImpl(`${base}/api/v1/sync/handshake`, {
       method: 'POST',

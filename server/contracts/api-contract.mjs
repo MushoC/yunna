@@ -33,6 +33,7 @@ export const API_PATHS = Object.freeze({
   tailscaleStatus: '/api/v1/tailscale/status',
   tailscalePair: '/api/v1/tailscale/pair',
   boardSummary: '/api/v1/board/summary',
+  fleet: '/api/v1/fleet',
   sessions: '/api/v1/sessions',
   sessionsTimeline: '/api/v1/sessions/timeline',
   eventsSearch: '/api/v1/events/search',
@@ -144,6 +145,22 @@ export const API_ROUTES = Object.freeze([
     auth: 'local_or_hub',
     validateResponse(d) {
       expect(isRecord(d) && Array.isArray(d.topics) && Array.isArray(d.projects) && Array.isArray(d.known_hosts) && isRecord(d.totals), 'board.summary', 'expected { topics[], projects[], known_hosts[], totals }')
+    },
+  },
+  {
+    id: 'fleet.status',
+    methods: ['GET'],
+    path: API_PATHS.fleet,
+    auth: 'local_or_hub',
+    validateResponse(d) {
+      expect(isRecord(d) && Number.isFinite(d.observed_ms) &&
+        Array.isArray(d.devices) && d.devices.every(node => isRecord(node) && typeof node.id === 'string'
+          && typeof node.online === 'boolean' && Array.isArray(node.inventory) && Array.isArray(node.releases)
+          && (node.eta_s === null || Number.isFinite(node.eta_s))) &&
+        Array.isArray(d.pools) && d.pools.length === 2 && d.pools.every(p => isRecord(p) && typeof p.online === 'boolean') &&
+        isRecord(d.recommendation) && Array.isArray(d.recommendation.candidates) && Array.isArray(d.recommendation.excluded) &&
+        Number.isFinite(d.reclaim_bytes) && (d.cleanup_prompt === null || typeof d.cleanup_prompt === 'string'),
+      'fleet.status', 'expected fleet snapshot, route and cleanup inventory')
     },
   },
   {

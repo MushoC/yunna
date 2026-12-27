@@ -2,7 +2,7 @@
 //
 // Responsibilities:
 //   1. Opens local host.db in strict read-only mode per call (never creates tables or mutates WAL).
-//   2. Exposes four tools: recent topics, history search, topic timeline, and session transcript.
+//   2. Exposes history and fleet queries. Fleet probes also work before the first ingestion.
 //   3. All egress text (titles, summaries, snippets, message bodies) passes through server/lib/egress-redact.mjs.
 //
 // Invariant: Never imports openHostDb (which runs migrations and writes host identity).
@@ -11,7 +11,9 @@ import fs from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { buildRecallToolSpecs, TRANSCRIPT_MAX_CHARS, TRANSCRIPT_MIN_CHARS } from './contracts/recall-tools.mjs'
 import { redactEgressJson, redactEgressText } from './lib/egress-redact.mjs'
-import { resolveHostDbPath } from './lib/paths.mjs'
+import { resolveHostDbPath, resolveYunnaHome } from './lib/paths.mjs'
+import { createFleet } from './fleet.mjs'
+import { computeNeeds, readFleetActivity, recommendCompute } from './projections/fleet.mjs'
 
 const DAY_MS = 24 * 60 * 60_000
 const BUSY_TIMEOUT_MS = 2_000
@@ -54,10 +56,10 @@ function sliceSafe(text, max, fromTail = false) {
 }
 const clip = (text, max) => sliceSafe(text, max, false)
 
-function openReadOnlyDb(file) {
+function openReadOnlyDb(file, cold = !fs.existsSync(`${file}-wal`) && !fs.existsSync(`${file}-shm`)) {
   // 冷库（目录里没有 -wal 和 -shm，说明没有活跃写连接）用 immutable=1 只读快照打开，绝不在磁盘留下新的 -wal/-shm；
   // 活动库（Desk 运行中）走常规 WAL 并发只读连接。
-  if (!fs.existsSync(`${file}-wal`) && !fs.existsSync(`${file}-shm`)) {
+  if (cold) {
     const uri = `file:${encodeURI(file).replace(/#/g, '%23').replace(/\?/g, '%3F')}?mode=ro&immutable=1`
     try { return new DatabaseSync(uri, { readOnly: true }) } catch (err) {
       // Fall back to regular readOnly connection if immutable URI is unsupported on this FS.
@@ -699,21 +701,69 @@ function errorResult(text, extra = undefined) {
   return redactEgressJson({ isError: true, content: [{ type: 'text', text }], ...(extra ? { structuredContent: extra } : {}) }).value
 }
 
+async function fleetActivity(file, ts) {
+  const [dbFile, wal, shm] = await Promise.all([file, file + '-wal', file + '-shm'].map(f => fs.promises.stat(f, { throwIfNoEntry: false })))
+  if (!dbFile) return { sessions: [], tasks: [] }
+  const db = openReadOnlyDb(file, !wal && !shm)
+  try {
+    return readFleetActivity(db, ts)
+  } finally {
+    db.close()
+  }
+}
+
+let fleetCache
+function recallFleet(file, env, now) {
+  const home = resolveYunnaHome({ env })
+  if (fleetCache?.file !== file || fleetCache.home !== home) {
+    fleetCache = {
+      file, home,
+      status: createFleet({ yunnaHome: home, hostId: env.YUNNA_HOST_ID, now, activity: ts => fleetActivity(file, ts) }),
+    }
+  }
+  return fleetCache.status
+}
+
+async function getFleetStatus(getFleet, args) {
+  if (args.postflight != null && !['colab', 'flow'].includes(args.postflight)) throw new RangeError('invalid postflight')
+  return getFleet({ refresh: args.refresh === true, postflight: args.postflight ?? null })
+}
+
+async function getRecommendation(getFleet, args) {
+  computeNeeds(args)
+  const snapshot = await getFleet()
+  return { observed_ms: snapshot.observed_ms, ...recommendCompute(snapshot, args) }
+}
+
+async function fleetResult(tool, getFleet, args) {
+  try {
+    const result = redactEgressJson(await tool.run(getFleet, args)).value
+    return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result }
+  } catch (err) {
+    return errorResult(err instanceof RangeError ? err.message : '算力探测暂不可用')
+  }
+}
+
 export const RECALL_TOOLS = buildRecallToolSpecs({
   listRecentTopics,
   searchHistory,
   getTopicTimeline,
   getSessionTranscript,
+  getFleetStatus,
+  recommendCompute: getRecommendation,
 })
 
 /**
  * 执行一个召回工具 → MCP tools/call 的 result（{ content, structuredContent?, isError? }）。
  * 每次调用现开一条只读连接、用完就关：不占着读事务挡 Desk 的检查点，库后来才建出来也不用重启本进程。
  */
-export function callRecallTool(name, args = {}, { dbPath = null, env = process.env, now = Date.now } = {}) {
+export function callRecallTool(name, args = {}, { dbPath = null, env = process.env, now = Date.now, probeFleet = undefined } = {}) {
   const tool = RECALL_TOOLS.find(t => t.name === name)
   if (!tool) return errorResult(`未知工具：${name}`)
   const file = resolveRecallDbPath({ dbPath, env })
+  if (tool.run === getFleetStatus || tool.run === getRecommendation) {
+    return fleetResult(tool, probeFleet ?? recallFleet(file, env, now), args ?? {})
+  }
   const unavailable = reason => errorResult(
     `${reason}: ${file}\nStart Yunna once (or run \`yunna --import <archive>\`), or set YUNNA_HOST_DB.`,
     { available: false, db_path: file },

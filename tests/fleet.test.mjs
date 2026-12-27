@@ -6,6 +6,12 @@ import test from 'node:test'
 import { parseColab, parseFlow, readCloudQuota } from '../server/collectors/cloud-quota.mjs'
 import { boundedProbe, parseMacMetrics, parseWindowsMetrics, probeDevice } from '../server/collectors/fleet-probe.mjs'
 
+import { API_PATHS, assertRouteResponse } from '../server/contracts/api-contract.mjs'
+import { createFleet, fleetForBoard, fleetTopology } from '../server/fleet.mjs'
+import { projectDevice, readFleetActivity, recommendCompute, cleanupPrompt } from '../server/projections/fleet.mjs'
+import { callRecallTool, RECALL_TOOLS } from '../server/recall-mcp.mjs'
+import { startYunnaStack } from '../server/index.mjs'
+
 const NOW = Date.UTC(2026, 5, 15, 12)
 const ISO = new Date(NOW).toISOString()
 const fakeSecret = ['sk', 'proj', 'abcde12345678901234567890'].join('-')
@@ -157,4 +163,233 @@ test('idle cloud ledger skips only safe preflights, always checks postflight, in
   assert.ok(!JSON.stringify(failed).includes(fakeSecret))
   await read()
   assert.deepEqual(calls, ['gflow credits user'])
+})
+
+const progress = { host: 'render', pid: 1024, workload: 'blender_3d', ts_ms: NOW, kind: 'fleet.progress', progress: 0.8 }
+const task = { workload: 'blender_3d' }
+
+function device(win, overrides = {}, tasks = []) {
+  const values = win ? parseWindowsMetrics(JSON.stringify(winData)) : parseMacMetrics(sampleMac)
+  return projectDevice({
+    id: win ? 'render' : 'book', os: win ? 'windows' : 'macos', label: win ? 'Windows' : 'MacBook',
+    local: !win, online: true, inventory: [], inventory_complete: true, ...values, models: [], ...overrides,
+  }, { sessions: [], tasks }, NOW)
+}
+
+function snapshot(devices) {
+  return {
+    observed_ms: NOW, devices, reclaim_bytes: devices.reduce((sum, d) => sum + d.reclaim_bytes, 0),
+    pools: [
+      { id: 'colab', online: true, skip_preflight: true, cold_start_s: 90, balance_ccu: 120, safe_watermark: 50, active_sessions: 0, burn_rate_ccu_per_hour: 0 },
+      { id: 'flow', online: true, skip_preflight: true, cold_start_s: null, balance_credits: 987, safe_watermark: 300 },
+    ],
+  }
+}
+
+test('validated progress or same-host average lets a fitting 45s release beat 90s cold start, never a stale or insufficient release', () => {
+  const upcoming = device(true, {}, [progress])
+  const fleet = snapshot([upcoming, device(false)])
+  const choice = recommendCompute(fleet, task)
+  assert.equal(upcoming.eta_s, 45)
+  assert.equal(choice.target_id, 'render')
+  assert.equal(choice.mode, 'wait')
+  assert.equal(choice.fallback_id, 'colab')
+  assert.equal(choice.candidates[0].source, 'progress')
+  assert.equal(recommendCompute(fleet, { ...task, min_vram_gb: 10 }).target_id, 'colab')
+  assert.equal(recommendCompute(fleet, { ...task, min_disk_gb: 200 }).target_id, 'colab')
+  const history = [210, 240].map(duration_s => ({ ...progress, pid: 8, kind: 'fleet.completed', duration_s }))
+  const averaged = device(true, {}, history)
+  assert.equal(averaged.eta_s, 45)
+  assert.equal(averaged.releases[0].source, 'history')
+  assert.equal(device(true, {}, [{ ...history[0], host: 'other' }]).eta_s, null)
+  assert.equal(device(true, {}, [{ ...history[0], workload: 'video_encode' }]).eta_s, null)
+  assert.equal(device(true, {}, [{ ...progress, ts_ms: NOW - 700000 }]).eta_s, null)
+  assert.equal(device(true, {}, [{ ...progress, progress: 1 }]).eta_s, null)
+  fleet.pools[0].cold_start_s = 30
+  assert.equal(recommendCompute(fleet, task).target_id, 'colab')
+})
+
+test('unknown ETA stays null, owner activity always yields, missing GPU and low balance are never treated as idle', () => {
+  const unknown = device(true)
+  assert.equal(unknown.eta_s, null)
+  assert.equal(recommendCompute(snapshot([unknown]), task).target_id, 'colab')
+  const gaming = device(true, { locked: false }, [progress])
+  const routed = recommendCompute(snapshot([gaming]), task)
+  assert.equal(gaming.state, 'owner_gaming_or_active')
+  assert.equal(routed.target_id, 'colab')
+  assert.equal(routed.mode, 'relay')
+  assert.equal(routed.excluded[0].reason, 'owner_gaming_or_active')
+  const unavailable = snapshot([device(true, { gpu: null })])
+  unavailable.pools[0].balance_ccu = 50
+  const none = recommendCompute(unavailable, task)
+  assert.equal(none.mode, 'unavailable')
+  assert.equal(none.wait_s, null)
+  assert.equal(none.target_id, null)
+  const idle = device(true, { gpu: { free_gb: 9.5, total_gb: 12, utilization_pct: 1 }, processes: [] })
+  assert.equal(recommendCompute(snapshot([idle]), task).target_id, 'render')
+})
+
+test('reserve is applied after assignment; local idle unloading can qualify, an offline host routes to Colab or MacBook', () => {
+  const book = device(false, { ram_total_gb: 40, ram_free_gb: 18 })
+  const below = device(false, { id: 'mini', ram_total_gb: 40, ram_free_gb: 17.99 })
+  const offline = device(true, { online: false })
+  const fleet = snapshot([below, book, offline, device(false, { id: 'studio', online: false })])
+  const cpu = recommendCompute(fleet, { workload: 'cpu_build' })
+  assert.equal(cpu.target_id, 'book')
+  assert.equal(cpu.mode, 'relay')
+  assert.equal(cpu.excluded.find(n => n.id === 'mini').reason, 'memory_reserve')
+  assert.equal(recommendCompute(fleet, task).target_id, 'colab')
+  assert.equal(recommendCompute(fleet, { workload: 'veo_video' }).target_id, 'flow')
+  assert.equal(recommendCompute(fleet, { workload: 'cuda_12g' }).target_id, 'colab')
+  assert.equal(recommendCompute(fleet, { workload: 'cloud_gpu_24g_plus' }).target_id, 'colab')
+  const timed = device(false, {
+    ram_total_gb: 40, ram_free_gb: 14, models: [{ name: 'm', state: 'idle_unload', size_gb: 8, unload_in_s: 27 }],
+  })
+  assert.equal(recommendCompute(snapshot([timed]), { workload: 'cpu_build' }).wait_s, 27)
+  assert.throws(() => recommendCompute(fleet, { ...task, min_vram_gb: -1 }), RangeError)
+  assert.throws(() => recommendCompute(fleet, { workload: '__proto__' }), RangeError)
+})
+
+test('topology deduplicates configured, self and Tailscale hosts, ignores mobile clients, honors native SSH alias', () => {
+  const hosts = fleetTopology({
+    hosts: [{ id: 'workstation', host_name: 'Peer', label: 'Tower' }, { id: 'book', local: true }],
+    tailscale: { self: { host_name: 'local' }, peers: [
+      { host_name: 'peer', os: 'windows', dns_name: 'desktop.example.org', online: true },
+      { host_name: 'tablet', os: 'iOS', online: true },
+    ] },
+    platform: 'darwin', hostId: 'local', aliases: new Map([['desktop.example.org', 'win']]),
+  })
+  assert.equal(hosts.length, 2)
+  assert.equal(hosts.filter(h => h.local).length, 1)
+  assert.equal(hosts.find(h => h.id === 'workstation').ssh, 'win')
+})
+
+test('lazy single-flight probes expire at 30s and one rejected or hanging host does not block healthy nodes', async t => {
+  const yunnaHome = await tempHome(t)
+  await writeFile(path.join(yunnaHome, 'fleet.json'), JSON.stringify({ hosts: [
+    { id: 'render', os: 'windows', ssh: 'win' }, { id: 'slow', os: 'macos' },
+  ] }))
+  let stamp = NOW, count = 0, aborted = 0
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let started = Promise.withResolvers()
+  const status = createFleet({
+    yunnaHome, homeDir: yunnaHome, platform: 'darwin', hostId: 'book', now: () => stamp,
+    probeTailscale: async () => ({ running: true, peers: [] }), run: cli,
+    probeHost: async (host, signal) => {
+      count++
+      if (host.id === 'slow') {
+        signal.addEventListener('abort', () => { aborted++ })
+        started.resolve()
+        return new Promise(() => {})
+      }
+      if (host.id === 'render') throw new Error(fakeSecret)
+      return { ...parseMacMetrics(sampleMac), inventory: [], inventory_complete: true }
+    },
+  })
+  assert.equal(count, 0)
+  const p = Promise.all([status(), status()])
+  await started.promise
+  assert.equal(count, 3)
+  t.mock.timers.tick(2999)
+  assert.equal(aborted, 0)
+  t.mock.timers.tick(1)
+  const [a, b] = await p
+  assert.equal(a, b)
+  assert.equal(aborted, 1)
+  assert.equal(a.devices.find(d => d.id === 'slow').reason, 'ssh_timeout')
+  assert.equal(a.devices.find(d => d.id === 'book').online, true)
+  assert.ok(!JSON.stringify(a).includes(fakeSecret))
+  stamp += 29999
+  assert.equal(await status(), a)
+  assert.equal(count, 3)
+  stamp++
+  started = Promise.withResolvers()
+  const expired = status()
+  await started.promise
+  t.mock.timers.tick(3000)
+  assert.notEqual(await expired, a)
+  assert.equal(count, 6)
+  assert.equal(aborted, 2)
+})
+
+test('per-host and global cleanup prompts include exact redacted inventory, confirmation and non-destructive boundaries', () => {
+  const one = device(false, { inventory: [{ kind: 'worktree', repo: '~/repo', path: '~/topic', bytes: 2 ** 30 }] })
+  const two = device(true, { inventory: [{ kind: 'bake', path: 'D:/test/' + fakeSecret, bytes: 2048 }] })
+  const summary = fleetForBoard(snapshot([one, two]), task)
+  assert.equal(summary.reclaim_bytes, 2 ** 30 + 2048)
+  assert.equal(cleanupPrompt([], NOW), null)
+  assert.ok(!JSON.stringify(summary).includes(fakeSecret))
+  assert.ok(!summary.devices[0].cleanup_prompt.includes('D:/test/'))
+  for (const term of ['book', 'render', '~/repo', '~/topic', 'D:/test/', '2048', '[REDACTED_SECRET]',
+    'lsof', '活会话', 'merge-base', '--ignored', '未提交', '确认表', 'Owner', '严禁 --force', '严禁删分支', '.blend', '.glb']) {
+    assert.ok(summary.cleanup_prompt.includes(term), term)
+  }
+})
+
+test('read-only MCP tools share routing, pass explicit postflight, redact both outputs and work without a DB', async () => {
+  const reqs = []
+  const probeFleet = async request => {
+    reqs.push(request)
+    return snapshot([device(true, { label: fakeSecret }, [progress])])
+  }
+  const status = 'yunna_get_fleet_status'
+  const select = 'yunna_recommend_compute'
+  for (const name of [status, select]) assert.equal(RECALL_TOOLS.find(t => t.name === name).annotations.readOnlyHint, true)
+  const response = await callRecallTool(status, { postflight: 'flow' }, { probeFleet })
+  assert.deepEqual(reqs[0], { refresh: false, postflight: 'flow' })
+  assert.ok(!JSON.stringify(response).includes(fakeSecret))
+  assert.match(response.content[0].text, /REDACTED_SECRET/)
+  const recommendation = await callRecallTool(select, task, { probeFleet })
+  assert.equal(recommendation.structuredContent.wait_s, 45)
+  assert.equal((await callRecallTool(select, {}, { probeFleet })).isError, true)
+  assert.equal(reqs.length, 2)
+})
+
+test('HTTP and OTLP integration: real SQLite session and progress, validated GET only, no probing during board queries', async t => {
+  const yunnaHome = await tempHome(t)
+  let hits = 0
+  const stack = await startYunnaStack({
+    hostId: 'render', yunnaHome, homeDir: yunnaHome, port: 0, watch: false,
+    probes: {
+      networkPricing: false, allowSystemHostProbe: false, now: () => NOW,
+      probeFleet: async ({ refresh }) => {
+        hits++
+        assert.equal(refresh, true)
+        const activity = readFleetActivity(stack.hostDb.db, NOW)
+        const win = projectDevice({ ...device(true), label: fakeSecret }, activity, NOW)
+        return snapshot([win])
+      },
+    },
+  })
+  t.after(() => stack.close())
+  const url = stack.endpoint.url
+  await fetch(url + API_PATHS.boardSummary)
+  assert.equal(hits, 0)
+  const input = await fetch(url + API_PATHS.otlpTraces, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ resourceSpans: [{ scopeSpans: [{ spans: [{
+      name: 'fleet.progress', traceId: '1'.repeat(32), spanId: '2'.repeat(16), startTimeUnixNano: String(BigInt(NOW) * 1000000n),
+      attributes: [
+        { key: 'workload', value: { stringValue: 'blender_3d' } },
+        { key: 'yunna.summary', value: { stringValue: fakeSecret } },
+        { key: 'pid', value: { intValue: '1024' } },
+        { key: 'progress', value: { doubleValue: 0.8 } },
+        { key: 'yunna.project_id', value: { stringValue: 'scenes' } },
+        { key: 'yunna.session_id', value: { stringValue: 'a' } },
+      ],
+    }] }] }] }),
+  })
+  assert.equal(input.status, 200)
+  const delta = stack.yunnaServer.syncEngine.pullDelta()
+  assert.ok(!JSON.stringify(delta).includes(fakeSecret))
+  assert.match(delta.events[0].summary_text, /REDACTED_SECRET/)
+  assert.equal(stack.hostDb.db.prepare('SELECT summary_text FROM trace_events LIMIT 1').get().summary_text, fakeSecret)
+  const result = await fetch(url + API_PATHS.fleet + '?refresh=true')
+  const data = assertRouteResponse('fleet.status', await result.json())
+  assert.equal(data.devices[0].sessions[0].project_id, 'scenes')
+  assert.equal(data.recommendation.wait_s, 45)
+  assert.ok(!JSON.stringify(data).includes(fakeSecret))
+  assert.equal((await fetch(url + API_PATHS.fleet + '?workload=invalid')).status, 400)
+  assert.notEqual((await fetch(url + API_PATHS.fleet, { method: 'POST' })).status, 200)
+  assert.equal(hits, 1)
 })

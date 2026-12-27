@@ -3,6 +3,16 @@
 export const TRANSCRIPT_MAX_CHARS = 100_000
 export const TRANSCRIPT_MIN_CHARS = 50
 
+// Default needs in GiB. Explicit MCP minima override the workload defaults.
+export const COMPUTE_WORKLOADS = Object.freeze({
+  cpu_build: { ram: 4, vram: 0 },
+  video_encode: { ram: 6, vram: 4 },
+  blender_3d: { ram: 10, vram: 8 },
+  cuda_12g: { ram: 8, vram: 12 },
+  cloud_gpu_24g_plus: { ram: 16, vram: 24 },
+  veo_video: { ram: 0, vram: 0 },
+})
+
 const SOURCE_APP_HINT = 'Source tool filter, exact match: claude_code / codex_cli / antigravity / kimi_cli, or imported archives (chatgpt_archive / claude_archive / deepseek_archive / gemini_archive / markdown_archive)'
 const ARCHIVED_HINT = 'Include archived or imported sessions (default: true)'
 
@@ -69,6 +79,35 @@ export function buildRecallToolSpecs(handlers) {
         required: ['session_id'],
       },
       run: handlers.getSessionTranscript,
+    },
+    {
+      name: 'yunna_get_fleet_status',
+      description: 'Read physical devices, active tasks, release estimates, potential reclaim space and Colab/Flow balances. After using a cloud pool always request its postflight check.',
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          refresh: { type: 'boolean', description: 'Bypass the 30 second snapshot and verify both cloud balances.' },
+          postflight: { type: 'string', enum: ['colab', 'flow'], description: 'Force a fresh after-use check of the named pool, even with a warm cache.' },
+        },
+      },
+      run: handlers.getFleetStatus,
+    },
+    {
+      name: 'yunna_recommend_compute',
+      description: 'Suggest a target, wait and backup for a workload. Never submits work. Confirm cloud capacity before use and request postflight via yunna_get_fleet_status afterward.',
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          workload: { type: 'string', enum: Object.keys(COMPUTE_WORKLOADS) },
+          min_ram_gb: { type: 'number', minimum: 0 },
+          min_vram_gb: { type: 'number', minimum: 0 },
+          min_disk_gb: { type: 'number', minimum: 0 },
+        },
+        required: ['workload'],
+      },
+      run: handlers.recommendCompute,
     },
   ])
 }

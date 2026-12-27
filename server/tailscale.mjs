@@ -24,6 +24,7 @@ export async function probeTailscaleStatus({
   port = 18900,
   enabled = true,
   execFn = execFileAsync,
+  signal = undefined,
 } = {}) {
   if (!enabled) {
     return {
@@ -39,9 +40,10 @@ export async function probeTailscaleStatus({
   let rawOut = null
   let lastError = null
   for (const bin of TAILSCALE_CANDIDATES) {
+    if (signal?.aborted) break
     try {
       const { stdout } = await execFn(bin, ['status', '--json'], {
-        timeout: 2500,
+        timeout: 2500, signal,
         maxBuffer: 2 * 1024 * 1024,
       })
       rawOut = stdout

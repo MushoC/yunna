@@ -10,6 +10,7 @@
 import crypto from 'node:crypto'
 import { SSE_TRACE_EVENT_NAME } from './contracts/api-contract.mjs'
 import { fail } from './lib/errors.mjs'
+import { redactEgressJson } from './lib/egress-redact.mjs'
 
 export const DEFAULT_SSE_HEARTBEAT_MS = 25_000 // 存活心跳周期（ms），避开代理空闲断链同时低唤醒
 export const DEFAULT_SSE_RETRY_MS = 500 // 浏览器 EventSource 重连基线（200ms–2s 静默重连窗口）
@@ -95,7 +96,7 @@ export function viewsForTraceEvent(event) {
 function formatSseFrame({ id = null, event, data }) {
   const safeEvent = String(event || 'message').replace(/[\r\n]/g, '')
   const idLine = id === null ? '' : `id: ${id}\n`
-  return `${idLine}event: ${safeEvent}\ndata: ${JSON.stringify(data)}\n\n`
+  return `${idLine}event: ${safeEvent}\ndata: ${JSON.stringify(redactEgressJson(data).value)}\n\n`
 }
 
 function clientMatchesFrame(client, frameViews, frameWorkspaceId) {

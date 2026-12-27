@@ -9,6 +9,7 @@ export declare const API_PATHS: Readonly<{
   tailscaleStatus: '/api/v1/tailscale/status'
   tailscalePair: '/api/v1/tailscale/pair'
   boardSummary: '/api/v1/board/summary'
+  fleet: '/api/v1/fleet'
   sessions: '/api/v1/sessions'
   sessionsTimeline: '/api/v1/sessions/timeline'
   eventsSearch: '/api/v1/events/search'

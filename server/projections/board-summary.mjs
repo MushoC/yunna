@@ -353,6 +353,7 @@ export function buildBoardSummary(
       cross_device_topics: topics.filter(t => t.cross_device).length,
       api_cost_usd: cacheSummary.totals.api_cost_usd,
       sub_cost_usd: cacheSummary.totals.sub_cost_usd,
+      total_tokens: cacheSummary.totals.total_input_tokens + cacheSummary.totals.tokens_out,
       cache_hit_rate: cacheSummary.totals.cache_hit_rate,
       net_savings_usd: cacheSummary.totals.net_savings_usd,
     },

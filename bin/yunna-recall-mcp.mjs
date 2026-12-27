@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
 import { fileURLToPath } from 'node:url'
+import { redactEgressJson } from '../server/lib/egress-redact.mjs'
 import { RECALL_TOOLS, callRecallTool } from '../server/recall-mcp.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -25,10 +26,10 @@ const SERVER_INFO = {
 }
 
 function send(msg) {
-  process.stdout.write(`${JSON.stringify(msg)}\n`)
+  process.stdout.write(`${JSON.stringify(redactEgressJson(msg).value)}\n`)
 }
 
-function handleRequest(req) {
+async function handleRequest(req) {
   const { id, method, params } = req
   if (method === 'initialize') {
     return send({
@@ -52,7 +53,7 @@ function handleRequest(req) {
     try {
       const name = params?.name
       const args = params?.arguments ?? {}
-      const toolResult = callRecallTool(name, args)
+      const toolResult = await callRecallTool(name, args)
       const normalized = toolResult && typeof toolResult === 'object' && Array.isArray(toolResult.content)
         ? toolResult
         : { content: [{ type: 'text', text: typeof toolResult === 'string' ? toolResult : JSON.stringify(toolResult, null, 2) }] }
@@ -79,12 +80,12 @@ function handleRequest(req) {
 }
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
-rl.on('line', line => {
+rl.on('line', async line => {
   const trimmed = line.trim()
   if (!trimmed) return
   try {
     const req = JSON.parse(trimmed)
-    handleRequest(req)
+    await handleRequest(req)
   } catch (err) {
     if (!(err instanceof SyntaxError)) {
       process.stderr.write(`[yunna-recall-mcp] request error: ${err?.message || err}\n`)

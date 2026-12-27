@@ -14,7 +14,11 @@ import { ensureSyncToken, getConfigWarning, readConfig, sanitizeConfigForClient,
 import { matchApiRoute } from './contracts/api-contract.mjs'
 import { ingestNormalized } from './collectors/normalizers-common.mjs'
 import { normalizeOtlpTracesPayload } from './collectors/otlp-normalizer.mjs'
+import { COMPUTE_WORKLOADS } from './contracts/recall-tools.mjs'
+import { createFleet, fleetForBoard } from './fleet.mjs'
+import { readFleetActivity } from './projections/fleet.mjs'
 import { createProjectResolver } from './lib/canonical-project.mjs'
+import { redactEgressJson } from './lib/egress-redact.mjs'
 import { randomSpanId, randomTraceId } from './lib/trace-ids.mjs'
 import { ulid } from './lib/ulid.mjs'
 import { buildBoardSummary, projectSessions } from './projections/board-summary.mjs'
@@ -58,7 +62,7 @@ function isLoopbackAddress(addr) {
 }
 
 function sendJson(res, status, data, extraHeaders = {}) {
-  const body = JSON.stringify(data)
+  const body = JSON.stringify(isLoopbackAddress(res.socket?.remoteAddress) ? data : redactEgressJson(data).value)
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
@@ -148,8 +152,13 @@ export function createYunnaServer({
   getSyncState = null,
   now = () => Date.now(),
   probeTailscale = opts => probeTailscaleStatus(opts),
+  probeFleet = undefined,
 } = {}) {
   const startedAtMs = now()
+  const getFleet = probeFleet ?? createFleet({
+    yunnaHome, homeDir, hostId: hostDb.hostId, now, probeTailscale,
+    activity: ts => readFleetActivity(hostDb.db, ts),
+  })
   const resolveProject = createProjectResolver()
   const sseHub = createSseHub()
 
@@ -382,6 +391,16 @@ export function createYunnaServer({
       if (routeId === 'board.summary') {
         const windowHours = parseIntParam(url, 'window_hours', 168, { min: 1, max: 24 * 90 })
         return sendJson(res, 200, buildBoardSummary(hostDb, pricingService, resolveProject, { windowHours, nowMs: now() }), cors)
+      }
+
+      if (routeId === 'fleet.status') {
+        const workload = url.searchParams.get('workload') ?? 'blender_3d'
+        const postflight = url.searchParams.get('postflight')
+        if (!Object.hasOwn(COMPUTE_WORKLOADS, workload) || (postflight && !['colab', 'flow'].includes(postflight))) {
+          return sendJson(res, 400, { error: 'Unknown workload or cloud provider' }, cors)
+        }
+        const snapshot = await getFleet({ refresh: url.searchParams.get('refresh') === 'true', postflight })
+        return sendJson(res, 200, fleetForBoard(snapshot, { workload }), cors)
       }
 
       // 7. Sessions & timelines & topic linking

@@ -221,6 +221,13 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
     networkPricing: false,
     allowSystemHostProbe: false,
     now: fixedNow,
+    probeFleet: async () => ({
+      observed_ms: FIXED_NOW_MS, devices: [], reclaim_bytes: 0, inventory_complete: true,
+      pools: [
+        { id: 'colab', online: true, balance_ccu: 90, safe_watermark: 50, active_sessions: 0, burn_rate_ccu_per_hour: 0, cold_start_s: 90 },
+        { id: 'flow', online: false },
+      ],
+    }),
     probeTailscale: async () => ({
       available: false,
       running: false,
@@ -382,6 +389,10 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
     })
     const board = await fetchContractJson(coveredRoutes, 'board.summary', `${hub.endpoint.url}${API_PATHS.boardSummary}?window_hours=168`)
     assert.equal(board.topics.length, 1, 'Manual topic link must merge sess-beta under sess-alpha')
+    assert.equal(board.totals.total_tokens, 14_900)
+    const fleet = await fetchContractJson(coveredRoutes, 'fleet.status', `${hub.endpoint.url}${API_PATHS.fleet}?workload=blender_3d`)
+    assert.equal(fleet.recommendation.target_id, 'colab')
+    assert.equal(fleet.cleanup_prompt, null)
     const events = await fetchContractJson(coveredRoutes, 'events.list', `${hub.endpoint.url}${API_PATHS.events}?limit=10`)
     const search = await fetchContractJson(coveredRoutes, 'events.search', `${hub.endpoint.url}${API_PATHS.eventsSearch}?q=verify&limit=1`)
     assert.equal(search.events.length, 1, 'events.search must strictly respect limit=1')
@@ -468,6 +479,8 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
           timeline_alpha_segments: timeline.segments['sess-alpha'].length,
           candidates_target: candidates.session_id,
           board_topics_after_link: board.topics.length,
+          fleet_target: fleet.recommendation.target_id,
+          total_tokens: board.totals.total_tokens,
           events_listed: events.events.length,
           search_limited_count: search.events.length,
         },
@@ -515,7 +528,7 @@ if (isMain) {
     fs.mkdirSync(path.dirname(path.resolve(writePath)), { recursive: true })
     fs.writeFileSync(path.resolve(writePath), canonicalJson, 'utf8')
   }
-  console.log(`[verify-pipelines] PASSED: 23/23 API routes + 4 core pipelines verified.`)
+  console.log(`[verify-pipelines] PASSED: ${API_ROUTES.length}/${API_ROUTES.length} API routes + 4 core pipelines verified.`)
   console.log(`Evidence: core-pipelines sha256:${sha256}`)
   if (guardDiff.errorNote) {
     console.log(`GuardDiff: GUARD_DIFF_UNAVAILABLE (${guardDiff.errorNote})`)
