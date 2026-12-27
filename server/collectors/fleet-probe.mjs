@@ -1,0 +1,340 @@
+// Fixed, read-only commands. SSH destinations and inventory roots come only from local configuration.
+import { execFile } from 'node:child_process'
+import os from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import { redactEgressJson, redactEgressText } from '../lib/egress-redact.mjs'
+
+const exec = promisify(execFile)
+const GiB = 1024 ** 3
+export const PROBE_TIMEOUT_MS = 3000
+
+// Abort the actual child as well as bounding the wait for injected or unresponsive probes.
+export async function boundedProbe(probe, timeout = PROBE_TIMEOUT_MS) {
+  const controller = new AbortController()
+  let timer
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('probe_timeout'))
+      controller.abort()
+    }, timeout)
+  })
+  try {
+    return await Promise.race([deadline, probe(controller.signal)])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export async function runCommand(file, args, signal) {
+  const { stdout } = await exec(file, args, {
+    signal, timeout: PROBE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 2 * 1024 * 1024,
+    windowsHide: true, encoding: 'utf8',
+    env: { ...process.env, PATH: [process.env.PATH, path.join(os.homedir(), '.local', 'bin')].join(path.delimiter) },
+  })
+  return stdout
+}
+
+function shortName(value) {
+  return String(value || '').split(/[\\/]/).at(-1).replace(/[\r\n\t]/g, ' ').slice(0, 100)
+}
+
+function number(value) {
+  if (value == null || String(value).trim() === '') return null
+  const n = Number(value)
+  return Number.isFinite(n) && n >= 0 ? n : null
+}
+
+function elapsedSeconds(str) {
+  const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(str)
+  if (!match) return null
+  return (+match[1] || 0) * 86400 + (+match[2] || 0) * 3600 + +match[3] * 60 + +match[4]
+}
+
+function classify(name) {
+  if (/blender/i.test(name)) return 'blender_3d'
+  if (/ffmpeg|handbrake/i.test(name)) return 'video_encode'
+  if (/mumu|steam(?:\.exe)?$|gamebar|unrealengine|shipping\.exe|genshin|valorant|overwatch|league of legends|dota2|cs2\.exe/i.test(name)) return 'game'
+  if (/python|torch/i.test(name)) return 'ml'
+  if (/clang|rustc|msbuild|xcodebuild/i.test(name)) return 'cpu_build'
+  return 'other'
+}
+
+function processInfo(pid, command, ram, cpu, elapsed, vram = null) {
+  const name = shortName(command)
+  return { pid: Number(pid), name, workload: classify(name), ram_gb: ram, cpu_pct: cpu, elapsed_s: elapsed, vram_gb: vram }
+}
+
+function sizeGb(value, unit) {
+  return Number(value) * ({ K: 1 / 1024 ** 2, M: 1 / 1024, G: 1, T: 1024 }[unit] ?? 0)
+}
+
+export function parseOllama(text) {
+  const models = []
+  for (const line of text.split('\n')) {
+    const row = /^(\S+)\s+\S+\s+([\d.]+)\s+([KMGT])i?B\s+(.+)$/i.exec(line.trim())
+    if (!row) continue
+    const expiry = /(\d+)\s+(second|minute|hour|day)s?\s+from now/i.exec(row[4])
+    const seconds = expiry ? Number(expiry[1]) * ({ second: 1, minute: 60, hour: 3600, day: 86400 }[expiry[2].toLowerCase()]) : null
+    const resident = /forever|indefinite/i.test(row[4])
+    models.push({
+      name: row[1], size_gb: sizeGb(row[2], row[3].toUpperCase()),
+      state: resident ? 'resident' : /from now|stopping/i.test(row[4]) ? 'idle_unload' : 'unknown',
+      unload_in_s: resident ? null : seconds,
+    })
+  }
+  return models
+}
+
+// Section markers let the same parser consume local and SSH output. No argv or environment dump.
+const MAC_METRICS = String.raw`
+export LC_ALL=C PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+printf '::ram\n'
+sysctl -n hw.memsize
+memory_pressure
+sysctl vm.swapusage
+printf '::model\n'
+system_profiler SPHardwareDataType -json | awk -F'"' '/"machine_name"/ {print $4; exit}'
+printf '::disks\n'
+df -Pk -l | awk 'NR == 1 || $NF == "/" || $0 ~ / \/Volumes\//'
+printf '::processes\n'
+ps -axo pid=,pcpu=,rss=,etime=,comm= | awk '$2 > 20 || $3 > 1048576 || tolower($0) ~ /blender|ffmpeg|handbrake|python|rustc|clang/'
+printf '::ollama\n'
+if command -v ollama >/dev/null; then ollama ps; fi
+exit 0`
+
+export function parseMacMetrics(raw) {
+  const fields = {}
+  for (const block of raw.replaceAll('\r', '').split(/^::/m).slice(1)) {
+    const [key, ...lines] = block.split('\n')
+    fields[key] = lines.join('\n').trim()
+  }
+  const ram = fields.ram ?? ''
+  const total = number(ram.split('\n')[0]) / GiB
+  if (!total) throw new Error('invalid_mac_metrics')
+  const pct = number(/System-wide memory free percentage:\s*([\d.]+)%/i.exec(ram)?.[1])
+  const free = pct != null && pct <= 100 ? pct : null
+  const swap = /used\s*=\s*([\d.]+)\s*([KMGT])/i.exec(ram)
+  const disks = []
+  for (const line of (fields.disks ?? '').split('\n')) {
+    const m = /^\S+\s+(\d+)\s+\d+\s+(\d+)\s+\d+%\s+(.+)$/.exec(line)
+    if (m) disks.push({ mount: m[3], total_gb: +m[1] / 1024 ** 2, free_gb: +m[2] / 1024 ** 2 })
+  }
+  const processes = []
+  for (const line of (fields.processes ?? '').split('\n')) {
+    const m = /^\s*(\d+)\s+([\d.]+)\s+(\d+)\s+(\S+)\s+(.+)$/.exec(line)
+    if (m) processes.push(processInfo(m[1], m[5], +m[3] / 1024 ** 2, +m[2], elapsedSeconds(m[4])))
+  }
+  return {
+    role: /macbook/i.test(fields.model) ? 'macbook' : /mac mini/i.test(fields.model) ? 'mac_mini' : 'mac',
+    ram_total_gb: total, ram_free_gb: free == null ? null : total * free / 100, memory_free_pct: free,
+    swap_used_gb: swap ? sizeGb(swap[1], swap[2]) : null, disks, models: parseOllama(fields.ollama ?? ''),
+    processes: processes.sort((a, b) => b.ram_gb - a.ram_gb), gpu: null, locked: null,
+  }
+}
+
+const PS_HEADER = String.raw`$ProgressPreference='SilentlyContinue'
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+`
+
+const WINDOWS_METRICS = PS_HEADER + String.raw`
+$os=Get-CimInstance Win32_OperatingSystem
+$disks=@(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Select-Object DeviceID,Size,FreeSpace)
+$procs=Get-Process
+$cpu=@{}
+foreach($p in $procs){$cpu[$p.Id]=$p.CPU}
+$largest=($procs | Sort-Object WorkingSet64 -Descending | Select-Object -First 6).Id
+$t=Get-Date
+$gpu=@()
+$apps=@()
+if(Get-Command nvidia-smi -ErrorAction SilentlyContinue){
+  $gpu=@(nvidia-smi --query-gpu=name,memory.total,memory.free,utilization.gpu --format=csv,noheader,nounits)
+  $apps=@(nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader,nounits)
+}
+$dt=[math]::Max(0.01,((Get-Date)-$t).TotalSeconds)
+$top=foreach($p in (Get-Process)){
+  $pct=if($null -ne $cpu[$p.Id]){[math]::Round(($p.CPU-$cpu[$p.Id])*100/$dt,1)}
+  if($p.Id -gt 0 -and ($largest -contains $p.Id -or $pct -gt 20 -or $p.WorkingSet64 -gt 1GB -or $p.Name -match 'blender|ffmpeg|python|mumu|steam$|gamebar|shipping|genshin|valorant|overwatch|league of legends|dota2|cs2$' -or $apps -match "^$($p.Id),")){
+    $age=if($p.StartTime){[int]((Get-Date)-$p.StartTime).TotalSeconds}
+    [pscustomobject]@{pid=$p.Id;name=$p.Name+'.exe';bytes=$p.WorkingSet64;cpu=$pct;elapsed=$age}
+  }
+}
+@{total_kb=$os.TotalVisibleMemorySize;free_kb=$os.FreePhysicalMemory;locked=[bool]($procs.Name -contains 'LockApp');disks=$disks;processes=@($top | Sort-Object bytes -Descending);gpu=$gpu;apps=$apps} | ConvertTo-Json -Compress -Depth 4`
+
+export function parseWindowsMetrics(raw) {
+  const data = JSON.parse(raw.replace(/^\uFEFF/, '').trim())
+  const total = number(data.total_kb)
+  const free = number(data.free_kb)
+  if (!total || free == null || free > total) throw new Error('invalid_windows_metrics')
+  const processes = (data.processes ?? []).map(p =>
+    processInfo(p.pid, p.name, number(p.bytes) / GiB, number(p.cpu), number(p.elapsed)))
+  for (const line of data.apps ?? []) {
+    const match = /^(\d+),\s*(.+),\s*(.*)$/.exec(line.trim())
+    if (!match) continue
+    const used = number(match[3])
+    let proc = processes.find(p => p.pid === +match[1])
+    if (!proc) {
+      proc = processInfo(match[1], match[2], null, null, null)
+      processes.push(proc)
+    }
+    proc.vram_gb = used == null ? null : used / 1024
+    proc.on_gpu = true
+  }
+  const [name, totalMb, freeMb, util] = (data.gpu?.[0] ?? '').split(/,\s*/)
+  const gpu = number(totalMb) && number(freeMb) != null && +freeMb <= +totalMb
+    ? { name, total_gb: +totalMb / 1024, free_gb: +freeMb / 1024, utilization_pct: number(util) }
+    : null
+  return {
+    role: 'windows', ram_total_gb: total / 1024 ** 2, ram_free_gb: free / 1024 ** 2,
+    memory_free_pct: 100 * free / total, swap_used_gb: null, models: [], processes,
+    gpu, locked: typeof data.locked === 'boolean' ? data.locked : null,
+    disks: (data.disks ?? []).filter(d => number(d.Size) && number(d.FreeSpace) != null)
+      .map(d => ({ mount: d.DeviceID, total_gb: d.Size / GiB, free_gb: d.FreeSpace / GiB })),
+  }
+}
+
+// Separate inventory from health: a large worktree can time out without hiding a healthy GPU.
+const MAC_INVENTORY = String.raw`
+export LC_ALL=C PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+measure() {
+  local dir="$2" size
+  [[ -d "$dir" && ! -L "$dir" && "$dir" != "/" && "$dir" != "$HOME" ]] || return
+  [[ "$dir" != *$'\n'* && "$dir" != *$'\t'* ]] || return
+  size=$(du -sk "$dir" 2>/dev/null) || { printf 'partial\n'; return; }
+  printf '%s\t%s\t%s\t%s\n' "$1" "${'$'}{size%%[[:space:]]*}" "$dir" "$3"
+}
+worktrees() {
+  local repo="$1" first=1 field
+  [[ -d "$repo/.git" && ! -L "$repo" ]] || return
+  while IFS= read -r -d '' field; do
+    [[ "$field" == 'worktree '* ]] || continue
+    if (( first )); then first=0; continue; fi
+    measure worktree "${'$'}{field#worktree }" "$repo"
+  done < <(git -C "$repo" worktree list --porcelain -z 2>/dev/null)
+}
+printf 'home\t%s\n' "$HOME"
+while (( $# )); do
+  kind="$1"; dir="$2"; shift 2
+  if [[ "$dir" == '~/'* ]]; then dir="$HOME/${'$'}{dir:2}"; fi
+  case "$kind" in
+    projects) for repo in "$dir"/*; do worktrees "$repo"; done ;;
+    repo) worktrees "$dir" ;;
+    *) measure "$kind" "$dir" ;;
+  esac
+done
+for tmp in "${'$'}{TMPDIR:-/tmp}" /tmp; do
+  for d in "$tmp"/{playwright_chromiumdev_profile-,puppeteer_dev_chrome_profile-,chrome-headless-,headless-chrome-}*; do measure browser "$d"; done
+  for d in "$tmp"/blender[-_]*; do measure bake "$d"; done
+  for d in "$tmp"/ffmpeg[-_]*; do measure video "$d"; done
+done
+exit 0`
+
+function windowsInventory(roots) {
+  // Embedded JSON is passed as data, never evaluated as a command.
+  const payload = JSON.stringify(roots).replaceAll("'", "''")
+  return PS_HEADER + String.raw`
+$roots=ConvertFrom-Json -InputObject '${payload}'
+$script:partial=$false
+function measure($kind,$path,$repo){
+  $dir=Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+  if(!$dir.PSIsContainer -or !$dir.Parent -or $dir.FullName -eq $HOME -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)){return}
+  try{
+    $size=(Get-ChildItem -LiteralPath $dir.FullName -File -Force -Recurse -ErrorAction Stop | Measure-Object Length -Sum).Sum
+    [pscustomobject]@{kind=$kind;path=$dir.FullName;bytes=$size;repo=$repo}
+  }catch{$script:partial=$true}
+}
+function trees($repo){
+  if(!(Test-Path -LiteralPath "$repo\.git" -PathType Container)){return}
+  git -C $repo -c core.quotePath=false worktree list --porcelain | Where-Object {$_ -like 'worktree *'} | Select-Object -Skip 1 | ForEach-Object {measure worktree $_.Substring(9) $repo}
+}
+$items=@(
+  foreach($r in $roots){
+    $d=$r.path -replace '^~[\\/]',$($HOME+'\')
+    if($r.kind -eq 'projects'){Get-ChildItem -Directory -LiteralPath $d -ErrorAction SilentlyContinue | ForEach-Object {trees $_.FullName}}
+    elseif($r.kind -eq 'repo'){trees $d}
+    else{measure $r.kind $d $null}
+  }
+  foreach($d in (Get-ChildItem $env:TEMP -Directory -ErrorAction SilentlyContinue)){
+    if($d.Name -match '^(playwright_chromiumdev_profile-|puppeteer_dev_chrome_profile-|chrome-headless-|headless-chrome-)'){measure browser $d.FullName $null}
+    elseif($d.Name -match '^blender[-_]'){measure bake $d.FullName $null}
+    elseif($d.Name -match '^ffmpeg[-_]'){measure video $d.FullName $null}
+  }
+)
+@{home=$HOME;items=$items;partial=$script:partial} | ConvertTo-Json -Compress -Depth 3`
+}
+
+function parseInventory(raw, win) {
+  const lines = raw.split('\n')
+  const data = win ? JSON.parse(raw) : {
+    home: lines.shift()?.split('\t')[1], partial: lines.includes('partial'),
+    items: lines.filter(line => line.includes('\t')).map(line => {
+      const [kind, size, path, repo] = line.split('\t')
+      return { kind, bytes: Number(size) * 1024, path, repo }
+    }),
+  }
+  if (!data.home || !Array.isArray(data.items)) throw new Error('invalid_inventory')
+  const normalize = value => String(value).replaceAll('\\', '/').replace(/\/+/g, '/').replace(/\/$/, '')
+  const home = normalize(data.home)
+  const display = value => {
+    const path = normalize(value)
+    return path.startsWith(home + '/') ? '~' + path.slice(home.length) : path
+  }
+  const inventory = []
+  for (const item of data.items) {
+    if (!number(item.bytes) || !item.path || !['worktree', 'bake', 'video', 'browser'].includes(item.kind)) continue
+    const path = display(item.path)
+    const key = win ? path.toLowerCase() : path
+    if (/\.(blend|glb)$/i.test(path) || inventory.some(i => key === i.key || key.startsWith(i.key + '/'))) continue
+    // Count a worktree and its nested previews only once, independent of configuration order.
+    for (let i = inventory.length - 1; i >= 0; i--) {
+      if (inventory[i].key.startsWith(key + '/')) inventory.splice(i, 1)
+    }
+    inventory.push({ kind: item.kind, path, key, bytes: Number(item.bytes), repo: item.repo ? display(item.repo) : null })
+  }
+  return { inventory: inventory.map(({ key, ...item }) => item), inventory_complete: !data.partial }
+}
+
+function inventoryRoots(host) {
+  const repos = Array.isArray(host.repos)
+    ? host.repos.map(path => ({ kind: 'repo', path }))
+    : [{ kind: 'projects', path: '~/Projects' }]
+  const caches = Array.isArray(host.cache_dirs) ? host.cache_dirs.filter(d => ['bake', 'video', 'browser'].includes(d?.kind)) : []
+  return [...repos, ...caches].filter(({ path }) => typeof path === 'string'
+    && /^(?:~[\\/]|\/|[a-zA-Z]:[\\/])[^\\/]/.test(path)
+    && !/(?:^|[\\/])\.\.(?:[\\/]|$)|[\r\n\t\0]/.test(path)
+    && !redactEgressText(path).total)
+}
+
+const shellQuote = s => "'" + s.replaceAll("'", "'\\''") + "'"
+
+async function hostCommand(host, script, args, signal, run) {
+  const win = host.os === 'windows'
+  const argv = win
+    ? ['powershell', '-NoProfile', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')]
+    : ['/bin/bash', '-c', script, 'yunna', ...args]
+  if (host.local) return run(argv[0], argv.slice(1), signal)
+  if (typeof host.ssh !== 'string' || !/^[\w][\w.@-]*$/.test(host.ssh) || redactEgressText(host.ssh).total) throw new Error('invalid_ssh_host')
+  const command = win ? argv.join(' ') : argv.map(shellQuote).join(' ')
+  return run('ssh', [
+    '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no',
+    ...(win ? ['-p', '22'] : []), host.ssh, command,
+  ], signal)
+}
+
+export async function probeDevice(host, signal, run = runCommand) {
+  const win = host.os === 'windows'
+  const roots = inventoryRoots(host)
+  const [metrics, disk] = await Promise.allSettled([
+    hostCommand(host, win ? WINDOWS_METRICS : MAC_METRICS, [], signal, run)
+      .then(win ? parseWindowsMetrics : parseMacMetrics),
+    boundedProbe(inner => {
+      return hostCommand(host, win ? windowsInventory(roots) : MAC_INVENTORY,
+        roots.flatMap(r => [r.kind, r.path]), AbortSignal.any([inner, signal]), run).then(out => parseInventory(out, win))
+    }, 2650),
+  ])
+  if (metrics.status === 'rejected') throw metrics.reason
+  return redactEgressJson({
+    ...metrics.value,
+    ...(disk.status === 'fulfilled' ? disk.value : { inventory: [], inventory_complete: false }),
+  }).value
+}
