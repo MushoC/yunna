@@ -369,13 +369,14 @@ async function hostCommand(host, script, args, signal, run) {
 }
 
 // `host.role` skips the model lookup once it is known.
+// `host.sizes` holds what an earlier probe measured. Then only the load is read
 export async function probeDevice(host, signal, run = runCommand) {
   const win = host.os === 'windows'
   const roots = inventoryRoots(host)
   const [metrics, disk] = await Promise.allSettled([
     hostCommand(host, win ? WINDOWS_METRICS : MAC_METRICS, host.role ? [] : ['model'], signal, run)
       .then(win ? parseWindowsMetrics : parseMacMetrics),
-    boundedProbe(inner => {
+    host.sizes ?? boundedProbe(inner => {
       return hostCommand(host, win ? windowsInventory(roots) : MAC_INVENTORY,
         roots.flatMap(r => [r.kind, r.path]), AbortSignal.any([inner, signal]), run).then(out => parseInventory(out, win, host.agentRoots ?? []))
     }, 2650),

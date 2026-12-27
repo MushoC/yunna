@@ -378,6 +378,38 @@ test('the Mac model is looked up once per process and a role from settings is no
   assert.equal(lookups, 1)
 })
 
+test('a later sample only reads the load: folder sizes, clouds and projects wait ten minutes or a refresh', async t => {
+  const yunnaHome = await tempHome(t)
+  await writeFile(path.join(yunnaHome, 'config.json'), JSON.stringify({ enabled_providers: { colab: true } }))
+  let stamp = NOW, complete = false, ran = []
+  const status = createFleet({
+    yunnaHome, homeDir: yunnaHome, platform: 'darwin', hostId: 'book', now: () => stamp,
+    probeTailscale: async () => ({ peers: [] }), probeAccess: async () => { ran.push('clouds'); return { cli: { colab: true } } },
+    run: async (bin, args) => {
+      if (bin === 'colab') return cli(bin, args)
+      const load = args.some(arg => arg.includes('memory_pressure'))
+      ran.push(load ? 'load' : 'sizes')
+      return load ? sampleMac : `home\t/srv\nworktree\t2048\t/srv/Orbit-wt-a\t/srv/Orbit\n${complete ? '' : 'partial\n'}`
+    },
+  })
+  const after = async (seconds, options) => {
+    stamp += seconds * 1000
+    ran = []
+    const { devices: [book], pools } = await status(options)
+    assert.equal(pools[0].balance_ccu, 965.4)
+    assert.equal(book.inventory.length, 1)
+    return [...new Set(ran)].sort().join(' ')
+  }
+  assert.equal(await after(0), 'clouds load sizes')
+  complete = true
+  assert.equal(await after(31), 'load sizes', 'folders that were not measured to the end are measured again')
+  assert.equal(await after(31), 'load')
+  assert.equal(await after(31), 'load')
+  assert.equal(await after(1, { refresh: true }), 'clouds load sizes')
+  assert.equal(await after(599), 'load')
+  assert.equal(await after(31), 'clouds load sizes')
+})
+
 test('a concurrent postflight always runs a fresh check and cannot reuse a pending preflight', async t => {
   const yunnaHome = await tempHome(t)
   await writeFile(path.join(yunnaHome, 'config.json'), JSON.stringify({ enabled_providers: { colab: true, flow: true } }))

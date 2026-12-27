@@ -16,6 +16,8 @@ import { cleanupPrompt, fleetLayers, projectDevice, projectServices, recommendCo
 import { probeTailscaleStatus } from './tailscale.mjs'
 
 const TTL_MS = 30_000
+// Folder sizes, quotas, projects and services change slowly and take ten times the CPU of a look at the load
+const SLOW_TTL_MS = 600_000
 const lower = s => String(s ?? '').toLowerCase()
 const osType = s => /^(darwin|macos|mac)$/i.test(s) ? 'macos' : /^(windows|win32|win11)$/i.test(s) ? 'windows' : null
 
@@ -121,8 +123,11 @@ export function createFleet({
   const projectPaths = new WeakMap()
   let settingsStamp
   const roles = new Map() // 机型不会变：每台机器每个进程只探测一次（system_profiler 很贵）
-  async function sample({ refresh, postflight }) {
+  let slow = null
+  async function sample({ refresh, postflight, all }) {
     const observed = now()
+    const known = !all && slow && observed - slow.ms < SLOW_TTL_MS ? slow : null
+    const sizes = known?.sizes ?? new Map()
     const [cfg, aliases, setup, ts] = await Promise.all([
       readHosts(yunnaHome), sshAliases(homeDir), providerSetup({ homeDir, yunnaHome }),
       boundedProbe(signal => probeTailscale({ signal }), timeout).catch(err => ({ running: false, reason: err?.message === 'probe_timeout' ? 'probe_timeout' : 'discovery_failed' })),
@@ -132,23 +137,30 @@ export function createFleet({
     const agentRoots = ['claude', 'codex'].filter(id => setup.selected.has(id + '_worktrees'))
     const options = { setup, homeDir, yunnaHome, now:observed, run, timeout }
     const repos = hosts.filter(h => h.local && Array.isArray(h.repos)).flatMap(h=>h.repos)
-    const [results, quota, recent, access, files, extra, boxes, [links]] = await Promise.all([
+    const [results, recent, [links], [quota, access, files, extra, boxes]] = await Promise.all([
       Promise.allSettled(hosts.map(host => host.offline
         ? Promise.reject(new Error('offline'))
-        : boundedProbe(signal => probeHost({ ...host, agentRoots, role: host.role || roles.get(host.id) }, signal, run), timeout))),
-      pools.length ? readCloudQuota({ yunnaHome, now: observed, refresh, postflight, run, timeout, enabled: pools })
-        : { pools: [], cache_error: null },
+        : boundedProbe(signal => probeHost({ ...host, agentRoots, role: host.role || roles.get(host.id), sizes: sizes.get(host.id) }, signal, run), timeout))),
       activity?.(observed, setup.selected) ?? { sessions: [], tasks: [] },
-      pools.length ? probeAccess({ homeDir, run, pools }) : null,
-      boundedProbe(signal => projectFiles({ homeDir, setup, repos, signal }), Math.min(timeout,3000))
-        .catch(err=>({ projects:[], archives:[], paths:new Map(), error:err.message==='probe_timeout'?'project_timeout':'project_scan_failed' })),
-      serviceNodes(options), sandboxes(options),
       Promise.allSettled(hosts.some(h => !h.local && h.ssh) ? [boundedProbe(signal => folderMirrors(signal, run, homeDir), timeout)] : []),
+      known?.rest ?? Promise.all([
+        pools.length ? readCloudQuota({ yunnaHome, now: observed, refresh, postflight, run, timeout, enabled: pools })
+          : { pools: [], cache_error: null },
+        pools.length ? probeAccess({ homeDir, run, pools }) : null,
+        boundedProbe(signal => projectFiles({ homeDir, setup, repos, signal }), Math.min(timeout,3000))
+          .catch(err=>({ projects:[], archives:[], paths:new Map(), error:err.message==='probe_timeout'?'project_timeout':'project_scan_failed' })),
+        serviceNodes(options), sandboxes(options),
+      ]),
     ])
     const mirrors = links?.status === 'fulfilled' ? links.value : []
     results.forEach((r, i) => {
-      if (!hosts[i].role && r.status === 'fulfilled' && r.value.role && r.value.role !== 'mac') roles.set(hosts[i].id, r.value.role)
+      if (r.status !== 'fulfilled') return
+      if (!hosts[i].role && r.value.role && r.value.role !== 'mac') roles.set(hosts[i].id, r.value.role)
+      if (r.value.inventory_complete) sizes.set(hosts[i].id, { inventory: r.value.inventory, inventory_complete: true })
     })
+    // A part that timed out gets another try next time
+    const late = [...quota.pools.map(p => p.reason), 'error' in files ? files.error : null].some(reason => reason?.endsWith('_timeout'))
+    slow = late ? null : known ?? { ms: observed, sizes, rest: [quota, access, files, extra, boxes] }
     const devices = hosts.map((host, i) => projectDevice(deviceData(host, results[i], mirrors), recent, observed,
       [host.host_name, ...(host.local ? [hostId, ts?.self?.host_name] : [])].filter(Boolean)))
     for (const pool of quota.pools) {
@@ -185,8 +197,8 @@ export function createFleet({
       return status({ refresh, postflight })
     }
     if (!forced && stamp === settingsStamp && cached && now() >= cached.observed_ms && now() - cached.observed_ms < TTL_MS) return cached
+    pending = sample({ refresh, postflight, all: forced || stamp !== settingsStamp })
     settingsStamp = stamp
-    pending = sample({ refresh, postflight })
     try {
       cached = await pending
       return cached
