@@ -16,6 +16,11 @@ const BASE64_PAYLOAD_RE = /^[A-Za-z0-9+/]+={0,2}$/
 const REDACTED_SECRET = '[REDACTED_SECRET]'
 
 const SECRET_KEY_NAMES = new Set([
+  'token',
+  'idtoken',
+  'csrftoken',
+  'antigravitycsrftoken',
+  'xantigravitycsrftoken',
   'apikey',
   'apitoken',
   'accesstoken',
@@ -33,6 +38,9 @@ const SECRET_KEY_NAMES = new Set([
 ])
 
 const RULES = [
+  { type: 'email', re: /(?<![\w.+%-])[\w.+%-]{1,64}@[\w-]+(?:\.[\w-]+)+\b/gi },
+  { type: 'secret', re: /\bya29\.[\w.-]+/g },
+  { type: 'secret', field: true, re: /(\b(?:x[-_]antigravity[-_]csrf[-_]token|antigravity[-_]csrf[-_]token|(?:csrf|access|refresh|id|api)[_-]?token|api[_-]?key|token)["']?\s*[:=]\s*["']?)(?!\[REDACTED_SECRET\])((?:Bearer\s+)?[^\s"',}\]]+)/gi },
   { type: 'secret', re: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/g },
   { type: 'secret', re: /\bsk-(?:proj-|ant-[a-z0-9_-]*-)?[A-Za-z0-9_-]{20,}\b/g },
   { type: 'secret', re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g },
@@ -43,7 +51,7 @@ const RULES = [
   { type: 'secret', re: /\btskey-[A-Za-z0-9_-]{16,}\b/g },
   { type: 'secret', re: /\b(?:rk|pk|sk)_(?:live|test)_[0-9A-Za-z]{16,}\b/g },
   { type: 'secret', re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g },
-  { type: 'secret', re: /\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*\b/gi },
+  { type: 'secret', re: /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi },
 ]
 
 function normalizeKey(key) {
@@ -103,10 +111,11 @@ export function redactEgressText(input) {
     rule.re.lastIndex = 0
     if (!rule.re.test(text)) continue
     rule.re.lastIndex = 0
-    text = text.replace(rule.re, () => {
+    text = text.replace(rule.re, (_match, field) => {
       counts[rule.type] = (counts[rule.type] ?? 0) + 1
       total += 1
-      return REDACTED_SECRET
+      if (rule.field) return field + REDACTED_SECRET
+      return rule.type === 'email' ? '[REDACTED_EMAIL]' : REDACTED_SECRET
     })
   }
 
@@ -114,7 +123,7 @@ export function redactEgressText(input) {
 }
 
 /** Recursively redact secrets in JSON-compatible values (copy-on-write). Pure function. */
-export function redactEgressJson(value) {
+export function redactEgressJson(value, privateValues = []) {
   const counts = {}
   let total = 0
 
@@ -127,13 +136,20 @@ export function redactEgressJson(value) {
     }
     if (typeof node === 'string') {
       if (isMediaContext(key, parent, node) && isVerifiedBase64Image(node)) return node
-      const r = redactEgressText(node)
+      let safe = node
+      for (const secret of privateValues) {
+        if (!secret || !safe.includes(secret)) continue
+        safe = safe.replaceAll(secret, REDACTED_SECRET)
+        counts.secret = (counts.secret ?? 0) + 1
+        total += 1
+      }
+      const r = redactEgressText(safe)
       if (r.total > 0) {
         total += r.total
         mergeCounts(counts, r.counts)
         return r.text
       }
-      return node
+      return safe
     }
     if (Array.isArray(node)) {
       let changed = false

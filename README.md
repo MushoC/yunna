@@ -145,6 +145,18 @@ By default Yunna checks secondary worktrees of repositories directly under `~/Pr
 - The local `cloud-quota-ledger.json` under the Yunna home caches results from authenticated `colab usage`, `colab sessions` and `gflow credits user`. Default `safe_watermark` values are 50 CCU and 300 credits. Colab's `cold_start_s` defaults to a 90-second estimate. A cached Colab balance requires zero sessions and zero burn. Flow expires after 24 hours or at its `billing_cycle_reset_day`.
 - Use `yunna_get_fleet_status({"refresh":true})` to recheck both pools. **After every external cloud job**, call `yunna_get_fleet_status({"postflight":"colab"})` or use `"flow"`. The named check always bypasses the cache. Verify `postflight_confirmed` before relying on the result. No cloud capacity is reserved by a recommendation.
 
+### Optional execution bridge
+
+The board and Recall stay read-only. Only the separate `yunna-agy-bridge` executable can submit billable jobs. Add a `binding` field alongside the existing balances in `cloud-quota-ledger.json`. For example, use `"binding": {"colab": {"auth": "adc"}, "flow": {"profile": "studio"}}`. On Colab versions with `-a`, `{"profile": "lab"}` can replace `{"auth": "adc"}`. Changing accounts invalidates prior quota readings.
+
+Copy the Claude Code JSON or Codex TOML from a cloud station on the local board, or start `yunna-agy-bridge --stdio`. For a single invocation, pass a tool name followed by one JSON object.
+
+- `bridge_colab_run` accepts an absolute `script` path to a trusted Python file and an optional `gpu`. It uses `colab run` with automatic shutdown.
+- `bridge_flow_generate` requires `prompt` and positive integer `max_credits`. The fixed profile and cap are passed to `gflow video generate`.
+- `bridge_delegate_via_antigravity` also requires `provider`. For Flow include `operation` (`scenes`, `characters` or `tools`). Run the client in an Antigravity environment that inherits `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN`, with the matching plugin installed. Keep the token out of config files. The relay sends the limits as conversation instructions. `RELAY_IDLE` reports the conversation state only. Check the artifact in Antigravity.
+
+The bridge checks quota before a job unless the matching ledger is safe to reuse. After every attempted submission it checks the balance again, verifies zero Colab sessions and burn, and sends a consumption span to local Yunna on `YUNNA_PORT` (default `18900`). Check `postflight_confirmed` and `otlp_written` before retrying a failed call. For a read-only recommendation, `yunna_recommend_compute` returns `route_mode` and a `bridge` call summary. Add `flow_operation` to a `veo_video` query for the relay route.
+
 ---
 
 ## Development & Verification

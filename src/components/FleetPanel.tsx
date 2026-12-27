@@ -4,7 +4,7 @@ import {
   Cpu, Film, HardDrive, LoaderCircle, Video, Zap,
 } from 'lucide-react'
 import { useDismiss } from '../lib/use-dismiss'
-import type { CloudPool, FleetDevice, FleetSnapshot, Workload } from '../lib/stream-client'
+import type { BridgeClient, CloudPool, FleetDevice, FleetSnapshot, Workload } from '../lib/stream-client'
 import { formatClock, formatToolLabel } from '../lib/format'
 
 const jobs = [
@@ -205,30 +205,103 @@ function Stat({ label, value }: { label: string; value: string }) {
   return <div className="fleet-stat"><span>{label}</span><span>{value}</span></div>
 }
 
-function NodeDetail({ node }: { node: Node }) {
-  if (!('os' in node)) {
-    const colab = node.id === 'colab'
-    return (
-      <div className="fleet-detail">
-        <section>
-          <h3>Google {node.label}</h3>
-          <Stat label={node.online ? '当前余额' : '上次余额'} value={`${(node.balance_ccu ?? node.balance_credits)?.toLocaleString() ?? '—'} ${colab ? 'CCU' : 'Credits'}`} />
-          <Stat label="安全水位" value={String(node.safe_watermark)} />
-          {colab ? <>
-            <Stat label="活跃会话" value={String(node.active_sessions ?? '—')} />
-            <Stat label="燃烧速率" value={`${node.burn_rate_ccu_per_hour ?? '—'} CCU/h`} />
-          </> : <Stat label="观测到扣点" value={time(node.last_spent_at)} />}
-        </section>
-        <section>
-          <h3>额度账本</h3>
-          <Stat label="上次核验" value={time(node.last_checked_at)} />
-          <Stat label="前置查账" value={node.skip_preflight ? '可跳过' : '需核验'} />
-          <Stat label="后置查账" value="每次必查" />
-          {node.cold_start_s != null && <Stat label="冷启动" value={seconds(node.cold_start_s)} />}
-        </section>
-      </div>
-    )
+function mountConfig(fleet: FleetSnapshot, client: BridgeClient) {
+  const mount = fleet.mount ?? { command: 'yunna-agy-bridge', args: ['--stdio'], env: {} }
+  if (client === 'claude') return JSON.stringify({ mcpServers: { 'yunna-agy': mount } }, null, 2)
+  const env = Object.entries(mount.env)
+  return [
+    '[mcp_servers.yunna-agy]',
+    'command = ' + JSON.stringify(mount.command),
+    'args = ' + JSON.stringify(mount.args),
+    'env_vars = ["ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_PROJECT_ID"]',
+    ...(env.length ? ['[mcp_servers.yunna-agy.env]', ...env.map(([k, v]) => k + ' = ' + JSON.stringify(v))] : []),
+  ].join('\n')
+}
+
+function BridgeRow({ fleet, client }: { fleet: FleetSnapshot; client: BridgeClient }) {
+  const [feedback, setFeedback] = useState<'copied' | 'failed' | null>(null)
+  const name = client === 'claude' ? 'Claude Code' : 'Codex'
+  const configured = fleet.access.configured[client]
+  const installed = fleet.access.cli[client]
+  const config = mountConfig(fleet, client)
+  useEffect(() => {
+    if (feedback !== 'copied') return
+    const timer = window.setTimeout(() => setFeedback(null), 2000)
+    return () => window.clearTimeout(timer)
+  }, [feedback])
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(config)
+      setFeedback('copied')
+    } catch {
+      setFeedback('failed')
+    }
   }
+  return (
+    <>
+      <div className="bridge-row">
+        <span>{name}</span>
+        <span data-ready={Boolean(installed && configured)}>{installed === false ? '未安装'
+          : installed == null || configured == null ? '待核验' : configured ? '已配置' : '可挂载'}</span>
+        <button className="bridge-copy" data-mcp={client} aria-label={`复制 ${name} MCP 配置`} onClick={copy}>
+          {feedback === 'copied' ? <><Check size={12} />已复制</> : <><Copy size={12} />复制 MCP</>}
+        </button>
+      </div>
+      {feedback === 'failed' && <pre tabIndex={0} className="bridge-config">{config}</pre>}
+    </>
+  )
+}
+
+const bindingStatus = {
+  ready: '已绑定', unbound: '未绑定', invalid: '配置冲突', unsupported: '不支持 -a', cli_missing: '缺少 CLI', unverified: '待核验',
+}
+const presence = (v: boolean | null) => v == null ? '待核验' : v ? '已安装' : '未安装'
+
+function CloudDetail({ node, fleet }: { node: CloudPool; fleet: FleetSnapshot }) {
+  const { access } = fleet
+  const { binding } = node
+  const colab = node.id === 'colab'
+  const cli = colab ? 'colab' : 'gflow'
+  const plugin = colab ? 'google-colab' : 'antigravity-flow'
+  const account = binding.profile === '[REDACTED_EMAIL]' ? '邮箱已隐藏' : binding.profile
+  const ready = access.ls_online && access.plugins[node.id] && binding.status === 'ready'
+  return (
+    <div className="fleet-detail cloud-detail">
+      <section>
+        <h3>Google {node.label}<span data-ready={binding.status === 'ready'}>{bindingStatus[binding.status]}</span></h3>
+        <Stat label="固定账号" value={binding.mode === 'adc' ? '--auth=adc' : account ?? '—'} />
+        <Stat label={cli} value={presence(access.cli[cli])} />
+        <Stat label={node.online ? '当前余额' : '上次余额'} value={`${(node.balance_ccu ?? node.balance_credits)?.toLocaleString() ?? '—'} ${colab ? 'CCU' : 'Credits'}`} />
+        <Stat label="安全水位" value={String(node.safe_watermark)} />
+        {colab ? <>
+          <Stat label="活跃会话" value={String(node.active_sessions ?? '—')} />
+          <Stat label="燃烧速率" value={`${node.burn_rate_ccu_per_hour ?? '—'} CCU/h`} />
+        </> : <Stat label="观测到扣点" value={time(node.last_spent_at)} />}
+      </section>
+      <section>
+        <h3>额度账本</h3>
+        <Stat label="上次核验" value={time(node.last_checked_at)} />
+        <Stat label="前置查账" value={node.skip_preflight ? '可跳过' : '需核验'} />
+        <Stat label="后置查账" value={node.postflight_confirmed ? '已确认' : '每次必查'} />
+        {node.cold_start_s != null && <Stat label="冷启动" value={seconds(node.cold_start_s)} />}
+      </section>
+      <section>
+        <h3>Agent 接入</h3>
+        <div className="bridge-row">
+          <span>Antigravity</span>
+          <span data-ready={Boolean(ready)}>{!access.ls_online ? 'LS 离线' : ready ? '中转就绪' : 'LS 在线'}</span>
+          <span>agy {presence(access.cli.agy)}</span>
+        </div>
+        <Stat label={plugin} value={presence(access.plugins[node.id])} />
+        <BridgeRow fleet={fleet} client="claude" />
+        <BridgeRow fleet={fleet} client="codex" />
+      </section>
+    </div>
+  )
+}
+
+function NodeDetail({ node, fleet }: { node: Node; fleet: FleetSnapshot }) {
+  if (!('os' in node)) return <CloudDetail node={node} fleet={fleet} />
   if (!node.online) return <div className="p-4 text-13">{node.id} · {node.reason === 'ssh_timeout' ? 'SSH 超时' : node.reason === 'probe_failed' ? '探测失败' : '离线'}</div>
   return (
     <>
@@ -312,8 +385,8 @@ export function FleetPanel({ fleet, workload, onChange, loading, failed }: {
             {loading ? '更新中' : formatClock(fleet.observed_ms)}
           </span>}
         </div>
-        {detail && <div className="fleet-popover" role="region" aria-label={nameOf(detail) + ' 明细'}>
-          <NodeDetail key={detail.id} node={detail} />
+        {detail && fleet && <div className="fleet-popover" role="region" aria-label={nameOf(detail) + ' 明细'}>
+          <NodeDetail key={detail.id} node={detail} fleet={fleet} />
         </div>}
       </div>
       {fleet && <Cleanup key={fleet.observed_ms} prompt={fleet.cleanup_prompt} bytes={fleet.reclaim_bytes} complete={fleet.inventory_complete} global />}

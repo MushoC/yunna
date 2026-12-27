@@ -30,7 +30,8 @@
   },
   "bin": {
     "yunna": "./bin/yunna.mjs",
-    "yunna-recall-mcp": "./bin/yunna-recall-mcp.mjs"
+    "yunna-recall-mcp": "./bin/yunna-recall-mcp.mjs",
+    "yunna-agy-bridge": "./bin/yunna-agy-bridge.mjs"
   },
   "files": [
     "bin/",

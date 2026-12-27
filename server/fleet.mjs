@@ -2,6 +2,7 @@
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { inspectCloudAccess } from './collectors/cloud-access.mjs'
 import { readCloudQuota } from './collectors/cloud-quota.mjs'
 import { boundedProbe, probeDevice, PROBE_TIMEOUT_MS, runCommand } from './collectors/fleet-probe.mjs'
 import { redactEgressJson } from './lib/egress-redact.mjs'
@@ -90,7 +91,7 @@ function deviceData(host, result) {
 export function createFleet({
   yunnaHome = resolveYunnaHome(), homeDir = os.homedir(), hostId = null, platform = process.platform,
   now = Date.now, probeTailscale = probeTailscaleStatus, probeHost = probeDevice, run = runCommand,
-  activity = undefined, timeout = PROBE_TIMEOUT_MS,
+  activity = undefined, timeout = PROBE_TIMEOUT_MS, probeAccess = inspectCloudAccess,
 } = {}) {
   let cached
   let pending
@@ -101,17 +102,26 @@ export function createFleet({
       boundedProbe(signal => probeTailscale({ signal }), timeout).catch(err => ({ running: false, reason: err?.message === 'probe_timeout' ? 'probe_timeout' : 'discovery_failed' })),
     ])
     const hosts = fleetTopology({ hosts: cfg.hosts, tailscale: ts, aliases, hostId, platform })
-    const [results, quota, recent] = await Promise.all([
+    const [results, quota, recent, access] = await Promise.all([
       Promise.allSettled(hosts.map(host => host.offline
         ? Promise.reject(new Error('offline'))
         : boundedProbe(signal => probeHost(host, signal, run), timeout))),
       readCloudQuota({ yunnaHome, now: observed, refresh, postflight, run, timeout }),
       activity?.(observed) ?? { sessions: [], tasks: [] },
+      probeAccess({ homeDir, run }),
     ])
     const devices = hosts.map((host, i) => projectDevice(deviceData(host, results[i]), recent, observed,
       [host.host_name, ...(host.local ? [hostId, ts?.self?.host_name] : [])].filter(Boolean)))
+    for (const pool of quota.pools) {
+      const colab = pool.id === 'colab'
+      const mode = pool.binding.mode
+      pool.binding.status = mode === 'unbound' || mode === 'invalid' ? mode
+        : !access.cli[colab ? 'colab' : 'gflow'] ? 'cli_missing'
+        : colab && mode === 'profile' && access.colab_profile_supported === false ? 'unsupported'
+        : pool.online ? 'ready' : 'unverified'
+    }
     const snapshot = {
-      observed_ms: observed, devices, ...quota, config_error: cfg.config_error, discovery: Boolean(ts?.running),
+      observed_ms: observed, devices, ...quota, access, config_error: cfg.config_error, discovery: Boolean(ts?.running),
       reclaim_bytes: devices.reduce((sum, d) => sum + d.reclaim_bytes, 0),
       inventory_complete: devices.every(d => d.inventory_complete),
     }
@@ -138,9 +148,9 @@ export function createFleet({
   return status
 }
 
-export function fleetForBoard(snapshot, args) {
+export function fleetForBoard(snapshot, args, mount = undefined) {
   return redactEgressJson({
-    ...snapshot,
+    ...snapshot, mount,
     recommendation: recommendCompute(snapshot, args),
     cleanup_prompt: cleanupPrompt(snapshot.devices, snapshot.observed_ms),
     devices: snapshot.devices.map(device => ({

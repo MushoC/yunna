@@ -13,6 +13,41 @@ export const COMPUTE_WORKLOADS = Object.freeze({
   veo_video: { ram: 0, vram: 0 },
 })
 
+// Execution schemas have their own registry. Only the standalone bridge serves them.
+export const BRIDGE_NAMES = Object.freeze({
+  colab: 'bridge_colab_run', flow: 'bridge_flow_generate', relay: 'bridge_delegate_via_antigravity',
+})
+export const FLOW_OPERATIONS = Object.freeze(['scenes', 'characters', 'tools'])
+export const COLAB_GPUS = Object.freeze(['CPU', 'T4', 'L4', 'G4', 'A100', 'H100'])
+const script = { type: 'string', description: 'Absolute path to a local Python script to send to the bound Colab account.' }
+const gpu = { type: 'string', enum: COLAB_GPUS }
+const prompt = { type: 'string', minLength: 1, maxLength: 12000 }
+const max_credits = { type: 'integer', minimum: 1, description: 'Maximum total Flow credits allowed for this request.' }
+const execution = { readOnlyHint: false, idempotentHint: false, openWorldHint: true }
+export const BRIDGE_TOOLS = Object.freeze([
+  {
+    name: BRIDGE_NAMES.colab, annotations: execution,
+    description: 'Run one Python file on a fresh Colab VM using the fixed binding. Consumes CCU. Verify shutdown and balance after exit.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['script'], properties: { script, gpu } },
+  },
+  {
+    name: BRIDGE_NAMES.flow, annotations: execution,
+    description: 'Generate one Flow video with the bound gflow profile and a required credit cap. Check credits after exit.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['prompt', 'max_credits'], properties: { prompt, max_credits } },
+  },
+  {
+    name: BRIDGE_NAMES.relay, annotations: execution,
+    description: 'Delegate a bounded Flow workflow (operation, prompt, max_credits) or Colab run (script, optional gpu) to local Antigravity. Verify the artifact separately when the turn ends.',
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['provider'],
+      properties: { provider: { type: 'string', enum: ['flow', 'colab'] }, operation: { type: 'string', enum: FLOW_OPERATIONS }, prompt, max_credits, script, gpu },
+      if: { properties: { provider: { const: 'flow' } } },
+      then: { required: ['operation', 'prompt', 'max_credits'] },
+      else: { required: ['script'] },
+    },
+  },
+])
+
 const SOURCE_APP_HINT = 'Source tool filter, exact match: claude_code / codex_cli / antigravity / kimi_cli, or imported archives (chatgpt_archive / claude_archive / deepseek_archive / gemini_archive / markdown_archive)'
 const ARCHIVED_HINT = 'Include archived or imported sessions (default: true)'
 
@@ -104,6 +139,7 @@ export function buildRecallToolSpecs(handlers) {
           min_ram_gb: { type: 'number', minimum: 0 },
           min_vram_gb: { type: 'number', minimum: 0 },
           min_disk_gb: { type: 'number', minimum: 0 },
+          flow_operation: { type: 'string', enum: FLOW_OPERATIONS, description: 'For veo_video only. Select an Antigravity workflow instead of regular video generation.' },
         },
         required: ['workload'],
       },

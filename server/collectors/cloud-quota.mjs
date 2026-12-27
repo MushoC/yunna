@@ -1,6 +1,7 @@
 // The only local cache is Yunna's quota ledger. Never start, stop or submit a job.
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { boundCommand, cloudBinding, publicBinding } from '../lib/cloud-binding.mjs'
 import { writeFileAtomicAsync } from '../lib/fs-atomic.mjs'
 import { boundedProbe, runCommand } from './fleet-probe.mjs'
 
@@ -77,33 +78,63 @@ function ledgerRow(provider, record) {
   }
 }
 
-async function query(provider, run, signal) {
-  if (provider === 'flow') return parseFlow(await run('gflow', ['credits', 'user'], signal))
-  const [usage, sessions] = await Promise.all([
-    run('colab', ['usage'], signal),
-    run('colab', ['sessions'], signal),
-  ])
+async function query(provider, binding, run, signal) {
+  const call = verb => {
+    const [bin, argv] = boundCommand(provider, binding, verb)
+    return run(bin, argv, signal)
+  }
+  if (provider === 'flow') return parseFlow(await call('credits'))
+  const [usage, sessions] = await Promise.all([call('usage'), call('sessions')])
   return parseColab(usage, sessions)
 }
 
-export async function readCloudQuota({ yunnaHome, now, refresh = false, postflight = null, run = runCommand, timeout = 3000 }) {
-  const file = path.join(yunnaHome, 'cloud-quota-ledger.json')
+const ledgerPath = home => path.join(home, 'cloud-quota-ledger.json')
+
+export async function loadQuotaLedger(home) {
+  try {
+    const data = JSON.parse(await readFile(ledgerPath(home), 'utf8'))
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('invalid_ledger')
+    return data
+  } catch (err) {
+    if (err.code === 'ENOENT') return {}
+    throw err
+  }
+}
+
+export async function readCloudQuota({
+  yunnaHome, now, refresh = false, postflight = null, run = runCommand, timeout = 3000,
+  only = null, fixed = null,
+}) {
   let ledger = {}
   let cache_error = null
   try {
-    const data = JSON.parse(await readFile(file, 'utf8'))
-    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('invalid_ledger')
-    ledger = data
+    ledger = await loadQuotaLedger(yunnaHome)
   } catch (err) {
-    if (err.code !== 'ENOENT') cache_error = 'ledger_unreadable'
+    cache_error = 'ledger_unreadable'
   }
-  let changed = false
-  const providers = ['colab', 'flow']
-  const rows = providers.map(id => ledgerRow(id, ledger[id] ?? {}))
+  const providers = only ? [only] : ['colab', 'flow']
+  const bindings = providers.map(id => fixed ?? cloudBinding(id, ledger))
+  const rows = providers.map((id, i) => {
+    const record = ledger[id] ?? {}
+    const row = ledgerRow(id, record)
+    // A recorded balance belongs to the binding that actually produced it.
+    if ((record.checked_binding ?? 'unbound') !== bindings[i].key) {
+      row.invalidated = true
+      row.last_checked_at = null
+      if ('balance_ccu' in row) {
+        row.balance_ccu = row.active_sessions = row.burn_rate_ccu_per_hour = null
+      } else {
+        row.balance_credits = row.last_spent_at = null
+      }
+    }
+    return row
+  })
   const results = await Promise.allSettled(providers.map((id, i) => {
+    if (cache_error && !fixed) return Promise.reject(new Error('ledger_unreadable'))
     if (!refresh && postflight !== id && canSkip(id, rows[i], now)) return null
-    return boundedProbe(signal => query(id, run, signal), timeout)
+    return boundedProbe(signal => query(id, bindings[i], run, signal), timeout)
   }))
+  const updates = new Map()
   const pools = providers.map((id, i) => {
     const row = rows[i]
     const result = results[i]
@@ -118,20 +149,32 @@ export async function readCloudQuota({ yunnaHome, now, refresh = false, postflig
       row.invalidated = true
     }
     if (checked || (!online && ledger[id] && !ledger[id].invalidated)) {
-      ledger[id] = { ...ledger[id], ...row }
-      changed = true
+      updates.set(id, { ...row, checked_binding: bindings[i].key })
     }
     return {
-      ...row, id, label: id === 'colab' ? 'Colab' : 'Flow', online,
+      ...row, id, label: id === 'colab' ? 'Colab' : 'Flow', online, binding: publicBinding(bindings[i]),
       source: checked ? 'cli' : online ? 'ledger' : 'unverified',
-      reason: online ? null : result.reason?.message === 'probe_timeout' ? 'probe_timeout' : 'quota_unverified',
+      reason: online ? null : bindings[i].mode === 'invalid' ? 'invalid_binding'
+        : result.reason?.message === 'probe_timeout' ? 'probe_timeout' : 'quota_unverified',
       skip_preflight: online && canSkip(id, row, now), postflight_required: true,
       postflight_confirmed: postflight === id && checked && isIdle(id, row),
     }
   })
-  if (changed && !cache_error) {
+  if (updates.size && !cache_error) {
     try {
-      await writeFileAtomicAsync(file, JSON.stringify(ledger, null, 2) + '\n')
+      // Re-read after CLI I/O so a concurrent relay or a profile edit is never replaced by an old snapshot.
+      const latest = await loadQuotaLedger(yunnaHome)
+      let changed = false
+      for (const [id, update] of updates) {
+        if (cloudBinding(id, latest).key !== update.checked_binding) {
+          cache_error = 'binding_changed'
+          continue
+        }
+        if (Date.parse(latest[id]?.last_checked_at) > now && latest[id]?.last_checked_at !== ledger[id]?.last_checked_at) continue
+        latest[id] = { ...latest[id], ...update }
+        changed = true
+      }
+      if (changed) await writeFileAtomicAsync(ledgerPath(yunnaHome), JSON.stringify(latest, null, 2) + '\n')
     } catch (err) {
       cache_error = 'ledger_write_failed'
     }

@@ -175,6 +175,15 @@ export interface FleetDevice {
   cleanup_prompt: string | null
 }
 
+export type BridgeClient = 'claude' | 'codex'
+export interface CloudAccess {
+  cli: Record<string, boolean | null>
+  plugins: Record<'colab' | 'flow', boolean | null>
+  configured: Record<BridgeClient, boolean | null>
+  ls_online: boolean
+  colab_profile_supported: boolean | null
+}
+
 export interface CloudPool {
   id: 'colab' | 'flow'
   label: string
@@ -186,6 +195,11 @@ export interface CloudPool {
   burn_rate_ccu_per_hour?: number | null
   safe_watermark: number
   last_checked_at: string | null
+  binding: {
+    mode: 'adc' | 'profile' | 'unbound' | 'invalid'
+    profile: string | null
+    status: 'ready' | 'unbound' | 'invalid' | 'unsupported' | 'cli_missing' | 'unverified'
+  }
   last_spent_at?: string | null
   skip_preflight: boolean
   postflight_confirmed: boolean
@@ -196,12 +210,15 @@ export interface FleetSnapshot {
   observed_ms: number
   devices: FleetDevice[]
   pools: CloudPool[]
+  access: CloudAccess
+  mount?: { command: string; args: string[]; env: Record<string, string> }
   inventory_complete: boolean
   reclaim_bytes: number
   cleanup_prompt: string | null
   cache_error: string | null
   config_error: string | null
   recommendation: {
+    route_mode: 'direct_cli' | 'antigravity_relay' | 'local_host' | null
     workload: Workload
     mode: 'wait' | 'ready' | 'cloud' | 'relay' | 'unavailable'
     target_id: string | null

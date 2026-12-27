@@ -400,7 +400,12 @@ export function createYunnaServer({
           return sendJson(res, 400, { error: 'Unknown workload or cloud provider' }, cors)
         }
         const snapshot = await getFleet({ refresh: url.searchParams.get('refresh') === 'true', postflight })
-        return sendJson(res, 200, fleetForBoard(snapshot, { workload }), cors)
+        // A worktree checkout is usable without a global install. Only this machine can use its local paths.
+        const mount = isLoopbackAddress(req.socket.remoteAddress) ? {
+          command: process.execPath, args: [path.resolve(__dirname, '../bin/yunna-agy-bridge.mjs'), '--stdio'],
+          env: { YUNNA_HOME: yunnaHome, YUNNA_PORT: String(req.socket.localPort) },
+        } : undefined
+        return sendJson(res, 200, fleetForBoard(snapshot, { workload }, mount), cors)
       }
 
       // 7. Sessions & timelines & topic linking

@@ -1,4 +1,4 @@
-import { COMPUTE_WORKLOADS } from '../contracts/recall-tools.mjs'
+import { BRIDGE_NAMES, COMPUTE_WORKLOADS, FLOW_OPERATIONS } from '../contracts/recall-tools.mjs'
 import { canonicalizeProjectName } from '../lib/canonical-project.mjs'
 import { redactEgressText } from '../lib/egress-redact.mjs'
 
@@ -96,6 +96,9 @@ export function projectDevice(device, activity, now, aliases = []) {
 export function computeNeeds(args) {
   const workload = args?.workload
   if (typeof workload !== 'string' || !Object.hasOwn(COMPUTE_WORKLOADS, workload)) throw new RangeError('invalid workload')
+  if (args.flow_operation != null && (workload !== 'veo_video' || !FLOW_OPERATIONS.includes(args.flow_operation))) {
+    throw new RangeError('invalid flow_operation')
+  }
   const preset = COMPUTE_WORKLOADS[workload]
   const ram = args.min_ram_gb ?? preset.ram
   const vram = args.min_vram_gb ?? preset.vram
@@ -178,8 +181,18 @@ export function recommendCompute(snapshot, args) {
   })
   const mode = !first ? 'unavailable' : first.source !== 'cloud' && first.wait_s > 0 ? 'wait'
     : emergency && workload !== 'veo_video' ? 'relay' : first.source
+  const cloud = first?.source === 'cloud'
+  const relay = Boolean(args.flow_operation)
+  const route_mode = !first ? null : !cloud ? 'local_host' : relay ? 'antigravity_relay' : 'direct_cli'
+  const bridge = cloud ? {
+    tool: relay ? BRIDGE_NAMES.relay : BRIDGE_NAMES[provider],
+    arguments: relay ? { provider, operation: args.flow_operation } : provider === 'colab' ? { gpu: first.accelerator } : {},
+    required: provider === 'colab' ? ['script'] : ['prompt', 'max_credits'],
+    ready: pool.binding?.status === 'ready' && (!relay || Boolean(snapshot.access?.ls_online && snapshot.access?.plugins.flow)),
+    binding_status: pool.binding?.status ?? 'unbound', postflight: provider,
+  } : null
   return {
-    workload, needs, mode, target_id: first?.id ?? null, fallback_id: second?.id ?? null,
+    workload, needs, mode, route_mode, bridge, target_id: first?.id ?? null, fallback_id: second?.id ?? null,
     wait_s: first?.wait_s ?? null, candidates: candidates.map(({ rank, preferred, ...c }) => c), excluded,
   }
 }
