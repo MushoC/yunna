@@ -110,10 +110,11 @@ export function BoardPage({
   return (
     <div className="board-page space-y-4">
       <div className="board-header">
+        <span className="board-header-art" aria-hidden="true" />
         <h1 className="text-20 font-semibold tracking-tight text-foreground">追溯看板</h1>
         <LedgerPair apiUsd={board?.totals.api_cost_usd} subUsd={board?.totals.sub_cost_usd} tokens={board?.totals.total_tokens} />
-        <div className="flex items-center gap-2">
-          <div className="inline-flex rounded-md border border-border bg-card p-0.5 text-12">
+        <div className="board-header-actions flex items-center gap-2">
+          <div className="inline-flex rounded-md border border-border bg-card/85 p-0.5 text-12 backdrop-blur-sm">
             {[
               { h: 24, label: '近 24h' },
               { h: 168, label: '近 7 天' },
@@ -134,7 +135,7 @@ export function BoardPage({
           <button
             onClick={() => { onRefresh(); void loadFleet(workload, true) }}
             disabled={loading || fleetLoading}
-            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-12 font-medium text-foreground hover:bg-secondary disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card/85 px-3 py-1.5 text-12 font-medium text-foreground backdrop-blur-sm hover:bg-secondary disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading || fleetLoading ? 'animate-spin' : ''}`} />
             <span>刷新</span>

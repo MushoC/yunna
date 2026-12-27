@@ -15,6 +15,7 @@ import { EventStreamPage } from './components/EventStreamPage'
 import { OnboardingWizard } from './components/OnboardingWizard'
 import { SyncDevicesPage } from './components/SyncDevicesPage'
 import { UsageCachePage } from './components/UsageCachePage'
+import brandIconUrl from './assets/brand-icon.png'
 import {
   batchTraceEvents,
   subscribeLiveStream,
@@ -155,13 +156,7 @@ export function App() {
       {/* Sidebar */}
       <aside className="yunna-nav bg-sidebar">
         <div className="yunna-brand">
-          <svg width="30" height="30" viewBox="0 0 32 32" fill="none" strokeWidth="3" aria-hidden="true">
-            <path d="m6 6 8 9a8 8 0 0 1 2 5v6" className="stroke-primary" />
-            <path d="m26 6-8 9a8 8 0 0 0-2 5v6" className="stroke-foreground" />
-            <circle cx="6" cy="6" r="3" className="fill-sidebar stroke-primary" />
-            <circle cx="26" cy="6" r="3" className="fill-sidebar stroke-foreground" />
-            <circle cx="16" cy="26" r="3" className="fill-sidebar stroke-foreground" />
-          </svg>
+          <img src={brandIconUrl} width={30} height={30} alt="" aria-hidden="true" className="yunna-brand-mark" />
           <span className="text-20 font-semibold tracking-tight">Yunna</span>
         </div>
         <div className="yunna-host text-muted-foreground" title={hostId}>

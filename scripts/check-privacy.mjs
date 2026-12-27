@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
 
-const IGNORE_DIRS = new Set(['node_modules', '.git', 'dist', '.yunna', 'fonts'])
+const IGNORE_DIRS = new Set(['node_modules', '.git', 'dist', '.yunna', 'fonts', 'target'])
 const TEXT_EXTS = new Set([
   '.mjs', '.js', '.cjs', '.ts', '.tsx', '.jsx', '.mts', '.cts', '.json', '.md', '.css', '.html', '.yml', '.yaml', '.txt', '.sh',
 ])

@@ -50,6 +50,7 @@
     "start:hub": "node ./bin/yunna.mjs --headless --hub",
     "dev:server": "node ./bin/yunna.mjs --no-open",
     "dev:web": "vite",
+    "app:macos": "node ./scripts/build-macos-app.mjs",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json",
     "check:guards": "node ./scripts/check-ast-guards.mjs",

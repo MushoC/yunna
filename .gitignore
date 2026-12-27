@@ -10,3 +10,5 @@ dist/
 .privacy-local.json
 coverage/
 *.log
+src-tauri/target/
+src-tauri/gen/

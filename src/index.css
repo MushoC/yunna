@@ -152,6 +152,10 @@
 }
 .yunna-brand, .yunna-host, .yunna-nav nav, .yunna-tools { display: flex; }
 .yunna-brand { align-items: center; gap: 10px; padding: 0 10px; }
+.yunna-brand-mark {
+  width: 30px; height: 30px; border-radius: 22.5%; flex-shrink: 0;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22), inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+}
 .yunna-host { align-items: center; gap: 8px; font-size: var(--fs-11); margin: 16px 10px 24px; }
 .yunna-nav nav, .yunna-tools { flex-direction: column; gap: 6px; }
 .yunna-nav nav [aria-current] svg { color: hsl(var(--primary)); }
@@ -161,7 +165,26 @@
   outline: 2px solid hsl(var(--ring)); outline-offset: 2px;
 }
 .board-page { overflow-wrap: anywhere; }
-.board-header { display: flex; gap: 20px; align-items: center; min-height: 40px; }
+.board-header {
+  position: relative; overflow: hidden;
+  display: flex; gap: 20px; align-items: center; min-height: 74px;
+  padding: 14px 18px; border-radius: 12px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--card) / 0.55);
+}
+.board-header > :not(.board-header-art) { position: relative; z-index: 1; }
+.board-header-art {
+  position: absolute; inset: 0 0 0 auto; width: min(64%, 560px);
+  pointer-events: none; z-index: 0;
+  background: url("./assets/header-miniature.webp") right 46% / cover no-repeat;
+  opacity: 0.92;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.24) 28%, rgba(0, 0, 0, 0.88) 70%, #000 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.24) 28%, rgba(0, 0, 0, 0.88) 70%, #000 100%);
+}
+.dark .board-header-art {
+  filter: invert(0.89) hue-rotate(180deg) saturate(1.22) contrast(1.05);
+  opacity: 0.48;
+}
 .board-header .board-ledger { margin-right: auto; font-size: var(--fs-13); gap: 20px; }
 .board-header h1 { font-size: 22px; }
 .board-ledger {
@@ -426,7 +449,7 @@
   .yunna-nav nav { gap: 2px; }
   .yunna-nav nav button { font-size: var(--fs-12); gap: 6px; justify-content: center; white-space: nowrap; }
   .yunna-brand { padding: 0; gap: 7px; }
-  .yunna-brand svg { width: 24px; height: 24px; }
+  .yunna-brand svg, .yunna-brand-mark { width: 24px; height: 24px; }
   .yunna-brand span { font-size: 18px; }
   .yunna-host { display: none; }
   .yunna-tools { padding: 0; margin: 0; border: 0; gap: 0; }
