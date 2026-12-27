@@ -27,7 +27,7 @@ const CHANNEL_PREFIX_RE = /^(?:kimi-code|openai|anthropic|google|deepseek|moonsh
 const isUnitPrice = value => typeof value === 'number' && Number.isFinite(value) && value >= 0
 // 与 host-db 用量投影（claudeCallHeads）同一首块规则：同一 Claude 回复（message_id + request_id）只有最早
 // (ts_ms, event_id) 的 llm.call 计用量，其余无状态解析落库的分块是重复，不得再进命中率与两本账
-const CLAUDE_DUPLICATE_CHUNK_SQL = `te.source_app = 'claude_cli' AND te.kind = 'llm.call' AND json_valid(te.attrs_json)
+const CLAUDE_DUPLICATE_CHUNK_SQL = `${CLAUDE_USAGE_PREDICATE}
   AND json_extract(te.attrs_json, '$.message_id') <> '' AND json_extract(te.attrs_json, '$.request_id') <> ''
   AND EXISTS (
     SELECT 1 FROM trace_events WHERE ${CLAUDE_USAGE_PREDICATE}

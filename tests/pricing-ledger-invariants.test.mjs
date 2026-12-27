@@ -14,6 +14,7 @@ import {
   normalizeOtlpCacheTokens,
   queryCacheAnalytics,
 } from '../server/cache-analytics.mjs'
+import { claudeCollector } from '../server/collectors/claude.mjs'
 import { openHostDb, randomSpanId, randomTraceId } from '../server/core-db/host-db.mjs'
 import { startYunnaStack } from '../server/index.mjs'
 import { ulid } from '../server/lib/ulid.mjs'
@@ -311,6 +312,55 @@ test('stateless Claude chunk duplicates are counted once, matching the session u
     assert.equal(r.totals.tokens_in, proj.tin)
     assert.equal(r.totals.tokens_cache_rd, proj.rd)
   })
+})
+
+test('Claude chunks from independent file cursors share one charge, even when the first chunk arrives last', () => {
+  withDb((hostDb, pricing) => {
+    const chunk = (timestamp, costUSD) => claudeCollector.normalizeLine({
+      type: 'assistant', sessionId: 'split', requestId: 'req-split', timestamp, costUSD,
+      message: { id: 'msg-split', model: 'claude-sonnet-4-6', usage: { input_tokens: 30, output_tokens: 5 } },
+    }, { parserState: {} }).events[0]
+    const first = chunk(NOW - 24 * HOUR, 1.25)
+    const later = chunk(NOW, 2)
+    assert.equal(hostDb.appendEventsBatch([later, first]).inserted, 2)
+    const report = queryCacheAnalytics(hostDb, pricing)
+    assert.equal(report.totals.calls, 1)
+    assert.equal(report.totals.sub_cost_usd, 1.25)
+    assert.equal(report.by_day.length, 1)
+    assert.equal(queryCacheAnalytics(hostDb, pricing, { sinceMs: NOW - HOUR }).totals.calls, 0)
+    for (const table of ['usage_daily_rollup', 'session_model_usage']) {
+      const row = hostDb.db.prepare(`SELECT SUM(calls) AS calls, SUM(cost_usd) AS cost FROM ${table}`).get()
+      assert.equal(row.calls, 1, table)
+      assert.equal(row.cost, 1.25, table)
+    }
+    assert.equal(hostDb.querySessionsView()[0].tokens_in, 30)
+  })
+})
+
+test('reopening after a legacy projection rebuild restores current usage even with an unchanged event cursor', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'yunna-usage-reopen-'))
+  const opts = { dbPath: path.join(home, 'host.db'), hostId: 'test-host' }
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const original = openHostDb(opts)
+  try {
+    const call = { source_app: 'claude_code', session_id: 'split', tokens_in: 30,
+      attrs_json: JSON.stringify({ message_id: 'msg-split', request_id: 'req-split' }) }
+    original.appendEventsBatch([ev(call), ev(call)])
+    // A previous binary recreated its narrower index and counted both chunks without adding any events.
+    original.db.exec(`CREATE INDEX idx_te_claude_call ON trace_events(ts_ms) WHERE source_app = 'claude_cli';
+      UPDATE usage_daily_rollup SET calls = 2;
+      UPDATE sessions_view SET tokens_in = 60;`)
+  } finally {
+    original.close()
+  }
+  const reopened = openHostDb(opts)
+  try {
+    assert.equal(reopened.db.prepare('SELECT COUNT(*) AS n FROM trace_events').get().n, 2)
+    assert.equal(reopened.db.prepare('SELECT SUM(calls) AS calls FROM usage_daily_rollup').get().calls, 1)
+    assert.equal(reopened.querySessionsView()[0].tokens_in, 30)
+  } finally {
+    reopened.close()
+  }
 })
 
 test('project_id filter uses the same resolved project key as by_project / board / sessions', () => {
