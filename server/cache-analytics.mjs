@@ -14,7 +14,7 @@
 //       net = gross - write_premium
 //     Missing prices stay null (honest "—", never fabricated as $0).
 
-import { CLAUDE_MESSAGE, CLAUDE_REQUEST, CLAUDE_USAGE_PREDICATE } from './core-db/schema.mjs'
+import { CLAUDE_MESSAGE, CLAUDE_REQUEST, CLAUDE_USAGE_PREDICATE, UNCOSTED_CALL } from './core-db/schema.mjs'
 import { normalizeOtlpCacheTokens } from './lib/trace-ids.mjs'
 
 const MTOKEN = 1_000_000
@@ -148,6 +148,22 @@ function localDayOf(tsMs) {
   const m = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')
   return `${y}-${m}-${day}`
+}
+
+/** Tokens of the calls stored without a cost, per session and model. The session rollup holds the tokens but not their value. */
+export function queryUncostedUsage(hostDb) {
+  const bySession = new Map()
+  for (const row of hostDb.db.prepare(`
+    SELECT session_id, model, billing_source, SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out,
+           SUM(tokens_cache_rd) AS tokens_cache_rd, SUM(tokens_cache_wr) AS tokens_cache_wr
+    FROM trace_events te
+    WHERE session_id IS NOT NULL AND ${UNCOSTED_CALL}
+      AND billing_source IS NOT 'proxied_dedup' AND NOT (${CLAUDE_DUPLICATE_CHUNK_SQL})
+    GROUP BY session_id, model, billing_source
+  `).all()) {
+    bySession.set(row.session_id, [...(bySession.get(row.session_id) ?? []), row])
+  }
+  return bySession
 }
 
 export function queryCacheAnalytics(

@@ -30,6 +30,10 @@ CREATE INDEX IF NOT EXISTS idx_te_topic_relation_kind ON trace_events(kind, ts_m
   WHERE kind = 'session.topic.linked' OR kind = 'session.created';
 `
 
+// 有用量却没记下花费的调用（入库时还不认得这个型号的单价）：花费留到读的时候按现价补
+export const UNCOSTED_CALL = `model IS NOT NULL AND (cost_usd IS NULL OR cost_usd <= 0)
+  AND COALESCE(tokens_in, tokens_out, tokens_cache_rd, tokens_cache_wr) IS NOT NULL`
+
 // 前 7 个索引没有查询走（origin_cursor 还与 UNIQUE(origin_host, origin_seq) 重复），每写一行却都要维护一遍。
 // span_id 全量索引最大，键是散列，写一行就弄脏一页；唯一用它的查询（recall 由关联边找会话）只会命中会话级事件，换成只收这类事件的小索引。
 // 打开库时改，不升版本号：旧版程序照样能开同一个库。
@@ -37,6 +41,7 @@ export const INDEX_DIET_SQL = `
 ${['origin_cursor', 'trace_span', 'parent_span', 'project_seq', 'project_ts', 'source_seq', 'cost_cover'].map(name => `DROP INDEX IF EXISTS idx_te_${name};`).join('\n')}
 DROP INDEX IF EXISTS idx_trace_events_span_id;
 CREATE INDEX IF NOT EXISTS idx_te_session_span ON trace_events(span_id, session_id) WHERE kind IN ('session.start', 'session.created');
+CREATE INDEX IF NOT EXISTS idx_te_uncosted ON trace_events(session_id) WHERE ${UNCOSTED_CALL};
 `
 
 // Per-session model usage rollup (aggregated alongside usage_daily_rollup with identical dedup/reversal rules).

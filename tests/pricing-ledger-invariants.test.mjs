@@ -323,6 +323,32 @@ test('stateless Claude chunk duplicates are counted once, matching the session u
   })
 })
 
+test('the board adds calls stored without a cost to the recorded cost of the same session and model', () => {
+  withDb((hostDb, pricing) => {
+    const call = over => ev({ session_id: 'mixed', model: 'claude-sonnet-4-6', billing_source: 'subscription', tokens_in: 1_000, tokens_out: 100, tokens_cache_rd: 5_000, tokens_cache_wr: 0, ...over })
+    const reply = JSON.stringify({ message_id: 'msg_u', request_id: 'req_u' })
+    hostDb.appendEventsBatch([
+      call({ cost_usd: 5 }),
+      call({ attrs_json: reply }),
+      call({ attrs_json: reply }), // second chunk of the same reply
+      call({ billing_source: 'api_key', cost_usd: 0 }),
+      call({ billing_source: 'proxied_dedup' }),
+      call({ model: 'never-priced-model' }),
+      call({ session_id: 'late', cost_usd: null }),
+    ])
+    const one = pricing.priceUsage('claude-sonnet-4-6', { tokens_in: 1_000, tokens_out: 100, tokens_cache_rd: 5_000 }).usd
+    assert.ok(one > 0)
+    const { topics } = buildBoardSummary(hostDb, pricing, null, { windowHours: 2, nowMs: NOW })
+    const mixed = topics.find(t => t.topic_id === 'mixed')
+    close(mixed.sub_cost_usd, 5 + one, 'recorded cost plus the one call without a cost')
+    close(mixed.api_cost_usd, one, 'a cost of zero is a missing cost, on its own ledger')
+    close(topics.find(t => t.topic_id === 'late').sub_cost_usd, one, 'nothing recorded at all')
+    const page = queryCacheAnalytics(hostDb, pricing).totals
+    close(topics.reduce((sum, t) => sum + t.sub_cost_usd, 0), page.sub_cost_usd, 'same subscription ledger as the usage page')
+    close(topics.reduce((sum, t) => sum + t.api_cost_usd, 0), page.api_cost_usd, 'same API ledger as the usage page')
+  })
+})
+
 test('Claude chunks from independent file cursors share one charge, even when the first chunk arrives last', () => {
   withDb((hostDb, pricing) => {
     const chunk = (timestamp, costUSD) => claudeCollector.normalizeLine({

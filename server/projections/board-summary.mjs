@@ -1,7 +1,7 @@
 // Read-only session projection and Board summary aggregation for Yunna.
 // Extracted from server/server.mjs so HTTP transport and domain aggregation stay decoupled.
 
-import { queryCacheAnalytics } from '../cache-analytics.mjs'
+import { queryCacheAnalytics, queryUncostedUsage } from '../cache-analytics.mjs'
 
 const ACTIVE_WINDOW_MS = 5 * 60_000
 
@@ -114,6 +114,7 @@ export function projectSessions(
 
   const sessionIds = rawRows.map(r => r.session_id)
   const usageBatch = querySessionModelUsageMap(hostDb, sessionIds)
+  const uncosted = pricingService?.priceUsage ? queryUncostedUsage(hostDb) : new Map()
 
   const projected = []
   for (const r of rawRows) {
@@ -126,6 +127,10 @@ export function projectSessions(
     const usageRows = usageBatch.get(r.session_id) ?? []
     let apiUsd = 0
     let subUsd = 0
+    const charge = (u, usd) => {
+      if (u.billing_source === 'subscription') subUsd += usd ?? 0
+      else apiUsd += usd ?? 0
+    }
     let calls = 0
     let tokensIn = r.tokens_in ?? 0
     let tokensOut = r.tokens_out ?? 0
@@ -143,14 +148,9 @@ export function projectSessions(
         tokensOut += u.tokens_out ?? 0
         tokensCacheRd += u.tokens_cache_rd ?? 0
         tokensCacheWr += u.tokens_cache_wr ?? 0
-        let cost = Number(u.cost_usd ?? 0)
-        if ((!Number.isFinite(cost) || cost <= 0) && u.model && pricingService?.priceUsage) {
-          const priced = pricingService.priceUsage(u.model, u)
-          if (priced.priced && priced.usd !== null) cost = priced.usd
-        }
-        if (u.billing_source === 'subscription') subUsd += cost
-        else apiUsd += cost
+        charge(u, u.cost_usd)
       }
+      for (const u of uncosted.get(r.session_id) ?? []) charge(u, pricingService.priceUsage(u.model, u).usd)
     } else if (r.cost_usd) {
       apiUsd = Number(r.cost_usd) || 0
     }
