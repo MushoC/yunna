@@ -155,19 +155,19 @@ function createReader(db, tables) {
     )
   `).all()) sessions.set(row.session_id, row)
 
-  // 人工归并：后写的盖先写的；topic_parent_id 为空表示「移出并锁定」，照样盖住下面几种来路；
+  // 人工归并：后写的盖先写的；父会话为空表示「移出并锁定」，照样盖住下面几种来路；
   // clear_manual_lock（撤销并清手动锁）把这条人工归并整个拿掉，回到下面几种自动识别的来路（和 server.mjs readTopicRelations 同一口径）
   const manualParents = new Map()
   for (const row of db.prepare(`
-    SELECT attrs_json FROM trace_events WHERE kind = 'session.topic.linked'
+    SELECT session_id, attrs_json FROM trace_events WHERE kind = 'session.topic.linked'
     ORDER BY ts_ms ASC, lamport_ts ASC, origin_host ASC, origin_seq ASC
   `).all()) {
+    // 看板写的是事件自己的 session_id 加 parent_session_id；旧版 Desk 写 target_session_id 加 topic_parent_id
     const attrs = parseJson(row.attrs_json)
-    const target = typeof attrs.target_session_id === 'string' ? attrs.target_session_id.trim() : ''
+    const target = String(attrs.target_session_id ?? row.session_id ?? '').trim()
     if (!target) continue
     if (attrs.clear_manual_lock === true || attrs.mode === 'reset') { manualParents.delete(target); continue }
-    const parent = typeof attrs.topic_parent_id === 'string' ? attrs.topic_parent_id.trim() : ''
-    manualParents.set(target, parent || null)
+    manualParents.set(target, String(attrs.topic_parent_id ?? attrs.parent_session_id ?? '').trim() || null)
   }
 
   const handoffParents = new Map()

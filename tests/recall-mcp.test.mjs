@@ -5,7 +5,9 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { sessionTopicLinkPath } from '../server/contracts/api-contract.mjs'
 import { openHostDb, randomSpanId, randomTraceId } from '../server/core-db/host-db.mjs'
+import { startYunnaStack } from '../server/index.mjs'
 import { deterministicSpanId } from '../server/lib/trace-ids.mjs'
 import { ulid } from '../server/lib/ulid.mjs'
 import { callRecallTool, RECALL_TOOLS } from '../server/recall-mcp.mjs'
@@ -108,5 +110,41 @@ test('opening an existing host.db sheds its unused indexes in place: same versio
     assert.match(JSON.stringify(callRecallTool('yunna_get_topic_timeline', { id: 'codex:child' }, { dbPath })), /codex:parent 后（trace_link）/)
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('recall groups sessions exactly as the board does after a link is made and after it is taken back', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'yunna-links-'))
+  const stack = await startYunnaStack({
+    homeDir: home, yunnaHome: home, hostId: 'local', port: 0, watch: false, probes: { networkPricing: false, allowSystemHostProbe: false },
+  })
+  try {
+    const now = Date.now()
+    const said = (session_id, ts_ms, attrs = {}) => ({ session_id, ts_ms, source_kind: 'cli', source_app: 'codex_cli', kind: 'turn.user', summary_text: session_id, attrs })
+    // gamma was started by alpha; beta is on its own
+    stack.hostDb.appendEventsBatch([said('alpha', now - 3_000), said('beta', now - 2_000), said('gamma', now - 1_000, { parent_session_id: 'alpha' })])
+    const link = async (id, parent) => {
+      const res = await fetch(stack.endpoint.url + sessionTopicLinkPath(id), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ parent_session_id: parent }),
+      })
+      assert.equal(res.status, 200)
+    }
+    const sizes = async () => {
+      const count = topics => Object.fromEntries(topics.map(t => [t.topic_id, t.session_count]).sort())
+      const recall = count(callRecallTool('yunna_list_recent_topics', {}, { dbPath: path.join(home, 'host.db') }).structuredContent.topics)
+      const board = await (await fetch(`${stack.endpoint.url}/api/v1/board/summary`)).json()
+      assert.deepEqual(recall, count(board.topics))
+      return recall
+    }
+    assert.deepEqual(await sizes(), { alpha: 2, beta: 1 })
+    await link('beta', 'alpha')
+    assert.deepEqual(await sizes(), { alpha: 3 })
+    await link('beta', null)
+    assert.deepEqual(await sizes(), { alpha: 2, beta: 1 })
+    await link('gamma', null)
+    assert.deepEqual(await sizes(), { alpha: 1, beta: 1, gamma: 1 }, 'taking a session out also overrides the parent found automatically')
+  } finally {
+    await stack.close()
+    fs.rmSync(home, { recursive: true, force: true })
   }
 })
