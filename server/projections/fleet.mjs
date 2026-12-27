@@ -26,7 +26,7 @@ export function readFleetActivity(db, now, selected = new Set()) {
       tasks.push({
         host: typeof attrs.host === 'string' && attrs.host ? attrs.host : event.origin_host,
         kind: event.kind, ts_ms: event.ts_ms, duration_s: Number(event.duration_ms) / 1000,
-        workload: attrs.workload, pid: attrs.pid, progress: attrs.progress, elapsed_s: attrs.elapsed_s,
+        project_id: attrs['yunna.project_id'], workload: attrs.workload, pid: attrs.pid, progress: attrs.progress, elapsed_s: attrs.elapsed_s,
         ram_gb: attrs.ram_gb, vram_gb: attrs.vram_gb,
       })
     } catch (err) {
@@ -53,13 +53,13 @@ export function readFleetActivity(db, now, selected = new Set()) {
   return { sessions, tasks, rolling }
 }
 
-export function projectServices(services, projects, activity) {
+export function projectServices(services, projects, activity, now) {
   return services.map(node=>{
     if (node.kind === 'sandbox') {
       const host = node.host
       const count = activity.sessions.filter(s=>s.source_app === host || s.source_app?.startsWith(host + '_')).length
       const rolling = activity.rolling?.[host] ?? null
-      return { ...node, host_sessions:count, rolling, limited: Boolean(rolling?.windows.some(w=>w.used_percent>=100)) }
+      return { ...node, host_sessions:count, rolling, limited: Boolean(rolling?.windows.some(w=>w.used_percent>=100)), jobs:cloudJobs(node.id, activity, now) }
     }
     if (node.kind === 'port') {
       const names = projects.filter(p=>p.code_port===node.id).map(p=>p.project_id)
@@ -109,6 +109,30 @@ function releaseFor(proc, tasks, now, only) {
   }
 }
 
+// Jobs for the project flow: those that agents reported, and heavy programs that run now without a report.
+function jobsOf(processes, releases, tasks, now) {
+  const ended = tasks.filter(t => t.kind !== 'fleet.progress' && t.duration_s > 0).map(t => ({
+    workload: t.workload, project_id: t.project_id ?? null, start_ms: t.ts_ms, end_ms: Math.round(t.ts_ms + t.duration_s * 1000),
+    state: t.kind === 'fleet.failed' ? 'failed' : 'done', eta_s: null,
+  }))
+  const reports = tasks.filter(t => t.kind === 'fleet.progress' && !ended.some(e => e.workload === t.workload && e.end_ms >= t.ts_ms))
+  const running = []
+  for (const [workload, [last, ...earlier]] of Map.groupBy(reports, t => t.workload)) {
+    if (now - last.ts_ms > RECENT_MS) continue
+    const start_ms = valid(last.elapsed_s) ? last.ts_ms - last.elapsed_s * 1000 : (earlier.at(-1) ?? last).ts_ms
+    const eta = last.progress > 0 && last.progress < 1 ? ((last.ts_ms - start_ms) / last.progress + start_ms - now) / 1000 : null
+    running.push({ workload, project_id: last.project_id ?? null, start_ms, end_ms: now, state: 'running', eta_s: eta > 0 ? Math.ceil(eta) : null })
+  }
+  for (const p of processes) {
+    if (!Object.hasOwn(COMPUTE_WORKLOADS, p.workload) || !valid(p.elapsed_s) || running.some(job => job.workload === p.workload)) continue
+    const eta_s = releases.find(r => r.pid === p.pid)?.eta_s ?? null
+    running.push({ workload: p.workload, project_id: null, start_ms: now - p.elapsed_s * 1000, end_ms: now, state: 'running', eta_s })
+  }
+  return [...running, ...ended.filter(job => now - job.end_ms < 7 * 86400_000).slice(0, 60)]
+}
+
+export const cloudJobs = (id, activity, now) => jobsOf([], [], activity.tasks.filter(t => sameHost(t.host, id)), now)
+
 export function projectDevice(device, activity, now, aliases = []) {
   const belongs = host => sameHost(host, device.id) || aliases.some(alias => sameHost(host, alias))
   const tasks = activity.tasks.filter(t => belongs(t.host))
@@ -142,6 +166,7 @@ export function projectDevice(device, activity, now, aliases = []) {
     : sessions.length ? 'active' : 'idle'
   return {
     ...device, sessions, releases, history, state, eta_s: releases[0]?.eta_s ?? null,
+    jobs: jobsOf(device.processes, releases, tasks, now),
     reclaim_bytes: device.inventory.reduce((sum, item) => sum + item.bytes, 0),
   }
 }

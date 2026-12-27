@@ -329,6 +329,7 @@ export function buildBoardSummary(
           .sort((a, b) => (a.first_event_ms || 0) - (b.first_event_ms || 0))
           .map(s => ({
             session_id: s.session_id,
+            parent_session_id: s.parent_session_id,
             project_id: s.project_id,
             title: s.title,
             source_app: s.source_app,

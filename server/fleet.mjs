@@ -12,7 +12,7 @@ import { readCloudQuota } from './collectors/cloud-quota.mjs'
 import { boundedProbe, folderMirrors, probeDevice, PROBE_TIMEOUT_MS, runCommand } from './collectors/fleet-probe.mjs'
 import { redactEgressJson } from './lib/egress-redact.mjs'
 import { resolveYunnaHome } from './lib/paths.mjs'
-import { cleanupPrompt, fleetLayers, projectDevice, projectServices, recommendCompute } from './projections/fleet.mjs'
+import { cleanupPrompt, cloudJobs, fleetLayers, projectDevice, projectServices, recommendCompute } from './projections/fleet.mjs'
 import { probeTailscaleStatus } from './tailscale.mjs'
 
 const TTL_MS = 30_000
@@ -170,8 +170,9 @@ export function createFleet({
         : !access.cli[colab ? 'colab' : 'gflow'] ? 'cli_missing'
         : colab && mode === 'profile' && access.colab_profile_supported === false ? 'unsupported'
         : pool.online ? 'ready' : 'unverified'
+      pool.jobs = cloudJobs(pool.id, recent, observed)
     }
-    const services = projectServices([...boxes,...extra], files.projects, recent)
+    const services = projectServices([...boxes,...extra], files.projects, recent, observed)
     const snapshot = {
       services, projects:files.projects, layers:fleetLayers(devices,quota.pools,services),
       archive_candidates:files.archives, project_error:'error' in files ? files.error : null,

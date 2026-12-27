@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, ArrowUpRight, ChevronDown, ChevronRight, Earth, FolderGit2, Laptop, Link2, RefreshCw, Unlink } from 'lucide-react'
 import {
   formatClock,
@@ -15,7 +15,7 @@ import { yunnaApi, type BoardSummary, type BoardTopic, type FleetProject, type F
 import { FleetPanel } from './FleetPanel'
 import { filterTopics, projectIndex, resolveScope, type Scope } from '../lib/topic-filters'
 import { TopicFilters } from './TopicFilters'
-import { TopicTransitMap } from './TopicTransitMap'
+import { ProjectFlow, type EventFocus } from './ProjectFlow'
 import { LedgerPair, VendorBadge } from './VendorMark'
 
 interface BoardPageProps {
@@ -28,8 +28,12 @@ interface BoardPageProps {
   onRefresh: () => void
   liveEvents: TraceEventRow[]
   liveConnected: boolean
-  onShowEvents: () => void
+  onShowEvents: (focus?: EventFocus) => void
+  geek: boolean
+  onGeek: (on: boolean) => void
 }
+
+const FLEET_REFRESH_MS = 60_000
 
 function TopicLedger({ item }: { item: BoardTopic | TopicSlice }) {
   const tokens = (item.tokens_in ?? 0) + (item.tokens_cache_rd ?? 0) + (item.tokens_cache_wr ?? 0) + (item.tokens_out ?? 0)
@@ -71,6 +75,8 @@ export function BoardPage({
   liveEvents,
   liveConnected,
   onShowEvents,
+  geek,
+  onGeek,
 }: BoardPageProps) {
   const [fleet, setFleet] = useState<FleetSnapshot | null>(null)
   const [workload, setWorkload] = useState<Workload>('blender_3d')
@@ -81,22 +87,30 @@ export function BoardPage({
   const [history, setHistory] = useState<TraceEventRow[]>([])
   const [historyFailed, setHistoryFailed] = useState(false)
   const request = useRef(0)
-  const loadFleet = async (job: Workload, refresh = false) => {
+  const loadFleet = async (job: Workload, refresh = false, quiet = false) => {
     const id = ++request.current
-    setFleetLoading(true)
-    setFleetFailed(false)
+    if (!quiet) {
+      setFleetLoading(true)
+      setFleetFailed(false)
+    }
     try {
       const result = await yunnaApi.getFleet(job, refresh, targetProject)
       if (request.current === id) setFleet(result)
     } catch {
-      if (request.current === id) setFleetFailed(true)
+      if (request.current === id && !quiet) setFleetFailed(true)
     } finally {
       if (request.current === id) setFleetLoading(false)
     }
   }
   useEffect(() => {
     void loadFleet(workload)
-    return () => { request.current++ }
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadFleet(workload, false, true)
+    }, FLEET_REFRESH_MS)
+    return () => {
+      window.clearInterval(timer)
+      request.current++
+    }
   }, [fleetRevision, workload, targetProject])
   useEffect(() => {
     void yunnaApi.getEvents({ limit: 2 }).then(res => setHistory(res.events), () => setHistoryFailed(true))
@@ -195,7 +209,7 @@ export function BoardPage({
           </div>
         </div>
         <section className="min-w-0">
-          <button className="flex w-full items-center gap-2 text-13 font-semibold hover:text-primary" onClick={onShowEvents}>
+          <button className="flex w-full items-center gap-2 text-13 font-semibold hover:text-primary" onClick={() => onShowEvents()}>
             <Activity size={15} className={liveConnected ? 'text-ok' : 'text-muted-foreground'} />
             实时事件流
             <ArrowUpRight size={15} className="ml-auto" />
@@ -222,7 +236,8 @@ export function BoardPage({
         </section>
       </div>
 
-      <TopicHistory board={board} onRefresh={onRefresh} projects={fleet?.projects} onProject={setProject} />
+      <TopicHistory board={board} onRefresh={onRefresh} fleet={fleet} onProject={setProject}
+        geek={geek} onGeek={onGeek} onShowEvents={onShowEvents} />
     </div>
   )
 }
@@ -238,9 +253,12 @@ function ProjectBadges({ info }: { info?: FleetProject }) {
   </span>
 }
 
-const TopicHistory = memo(function TopicHistory({ board, onRefresh, projects, onProject }: Pick<BoardPageProps, 'board' | 'onRefresh'> & {
-  projects?: FleetProject[]; onProject: (name: string | null) => void
+const TopicHistory = memo(function TopicHistory({
+  board, onRefresh, fleet, onProject, geek, onGeek, onShowEvents,
+}: Pick<BoardPageProps, 'board' | 'onRefresh' | 'geek' | 'onGeek' | 'onShowEvents'> & {
+  fleet: FleetSnapshot | null; onProject: (name: string | null) => void
 }) {
+  const projects = fleet?.projects
   const lookup = useMemo(() => new Map(projects?.map(p => [p.project_id.toLowerCase(),p])), [projects])
   const info = (id: string | null) => lookup.get(id?.replace(/-wt(?:-.*)?$/i,'').toLowerCase() ?? '')
   const index = useMemo(() => projectIndex(board?.projects ?? [], board?.known_hosts ?? []), [board])
@@ -249,6 +267,7 @@ const TopicHistory = memo(function TopicHistory({ board, onRefresh, projects, on
   useEffect(() => {
     if (scope.project !== current.project || scope.host !== current.host) setScope(current)
   }, [scope, current])
+  const pickScope = useCallback((next: Scope) => setScope(resolveScope(index, next)), [index])
   const [search, setSearch] = useState('')
   const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null)
   const [showSingletons, setShowSingletons] = useState(false)
@@ -340,8 +359,9 @@ const TopicHistory = memo(function TopicHistory({ board, onRefresh, projects, on
           {(board?.totals.cross_device_topics ?? 0) > 0 ? ` · ${board?.totals.cross_device_topics} 个跨设备` : ''}
         </span>
       </div>
-      <TopicFilters index={index} scope={current} onScope={next => setScope(resolveScope(index, next))}
-        search={search} onSearch={setSearch} />
+      <TopicFilters index={index} scope={current} onScope={pickScope} search={search} onSearch={setSearch} />
+      {board && <ProjectFlow board={board} topics={filteredTopics} fleet={fleet} index={index} scope={current} onScope={pickScope}
+        geek={geek} onGeek={onGeek} onTopic={setSelectedTopicId} onShowEvents={onShowEvents} />}
 
       {/* A7 Master-Detail Dual-Pane Workspace */}
       {filteredTopics.length === 0 ? (
@@ -474,7 +494,7 @@ const TopicHistory = memo(function TopicHistory({ board, onRefresh, projects, on
           {selectedTopic && (
             <div className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-3.5 sm:p-5 lg:sticky lg:top-4">
               {/* Topic Header */}
-              <div className="space-y-2 border-b border-border pb-4">
+              <div className="space-y-2">
                 <div className="topic-heading flex min-w-0 flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-[1_1_240px]">
                     <div className="flex min-w-0 flex-wrap items-center gap-2 text-11 text-muted-foreground">
@@ -516,9 +536,6 @@ const TopicHistory = memo(function TopicHistory({ board, onRefresh, projects, on
                   </div>
                 </div>
               </div>
-
-              {/* True SVG Multi-Track Transfer Map */}
-              <TopicTransitMap topic={selectedTopic} />
 
               {/* Chronological Slices & Topic Merging */}
               <div className="space-y-2 border-t border-border pt-4">

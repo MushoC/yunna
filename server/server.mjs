@@ -24,6 +24,7 @@ import { redactEgressJson } from './lib/egress-redact.mjs'
 import { randomSpanId, randomTraceId } from './lib/trace-ids.mjs'
 import { ulid } from './lib/ulid.mjs'
 import { buildBoardSummary, projectSessions } from './projections/board-summary.mjs'
+import { projectSessionFlow } from './projections/session-flow.mjs'
 import { createSseHub, SSE_REPLAY_LIMIT } from './sse-hub.mjs'
 import { createSyncDeltaEngine, decodeSyncBody, gzipJson } from './sync-delta.mjs'
 import { probeTailscaleStatus } from './tailscale.mjs'
@@ -599,7 +600,8 @@ export function createYunnaServer({
             segments[row.session_id].push(row)
           }
         }
-        return sendJson(res, 200, { session_ids: rawIds, segments }, cors)
+        const flow = projectSessionFlow(hostDb.querySessionCalls(rawIds), { context: url.searchParams.get('context') === '1' })
+        return sendJson(res, 200, { session_ids: rawIds, segments, flow }, cors)
       }
 
       if (routeId === 'sessions.topicCandidates') {

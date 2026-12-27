@@ -43,6 +43,12 @@ export function formatToolLabel(sourceApp: string | null | undefined): string {
   return TOOL_LABELS[key] || sourceApp
 }
 
+const WORKLOAD_LABELS: Record<string, string> = {
+  blender_3d: '3D 烘焙', video_encode: '视频编码', veo_video: 'Veo 视频', cuda_12g: 'CUDA 12 GB',
+  cloud_gpu_24g_plus: '云 GPU 24 GB+', cpu_build: '构建与测试', code_review: '代码审核',
+}
+export const formatWorkload = (workload: string) => WORKLOAD_LABELS[workload] ?? workload
+
 export function formatUsd(value: number | null | undefined, { allowZero = false } = {}): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—'
   if (value === 0 && !allowZero) return '—'

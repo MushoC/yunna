@@ -207,7 +207,7 @@ export const API_ROUTES = Object.freeze([
     path: API_PATHS.sessionsTimeline,
     auth: 'local_or_hub',
     validateResponse(d) {
-      expect(isRecord(d) && Array.isArray(d.session_ids) && isRecord(d.segments), 'sessions.timeline', 'expected { session_ids[], segments }')
+      expect(isRecord(d) && Array.isArray(d.session_ids) && isRecord(d.segments) && isRecord(d.flow), 'sessions.timeline', 'expected { session_ids[], segments, flow }')
     },
   },
   {

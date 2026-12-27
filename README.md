@@ -16,7 +16,7 @@ Yunna aggregates AI workflows running across multiple desktop clients, CLI agent
 1. **Zero-config local agent discovery**: Scans local log directories on startup and lets you check which tools to observe.
 2. **Cross-device continuity over Tailscale**: Pair an always-on headless **Hub** (e.g., home Mac/Linux box) with a portable **Spoke** laptop in 3 steps to merge same-workspace / same-topic timelines with zero cloud servers.
 3. **Three core views + optional read-only MCP**:
-   - **Board**: Cross-agent, cross-device topic overview, project groups, 24h activity waveform, and 12-color transfer roadmaps with manual topic merge/unmerge.
+   - **Board**: Cross-agent, cross-device topic overview, 24h activity waveform, manual topic merge/unmerge, and a project flow: one lane per device and cloud, one row per worktree, one capsule per task. A switch (**极客深度视图**, off by default) adds the climb of the context, its compactions and the loops of sub-agents.
    - **Event Stream**: Real-time SSE + historical trace timeline with device/tool/status filters and SQLite FTS5 full-text search.
    - **Spend & Cache Analytics**: Strictly separated **API Paid** vs. **Subscription Equivalent** ledgers, plus full-denominator **Prompt Cache Hit Rate** and estimated net savings.
    - **Optional Read-only Recall MCP (`yunna-recall-mcp`)**: Lets external AI clients query your local event history (secrets redacted on egress).

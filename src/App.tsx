@@ -14,6 +14,7 @@ import { BoardPage } from './components/BoardPage'
 import { EventStreamPage } from './components/EventStreamPage'
 import { OnboardingWizard } from './components/OnboardingWizard'
 import { SyncDevicesPage } from './components/SyncDevicesPage'
+import type { EventFocus } from './components/ProjectFlow'
 import { UsageCachePage } from './components/UsageCachePage'
 import brandIconUrl from './assets/brand-icon.png'
 import {
@@ -86,10 +87,13 @@ function Version({ setup, active }: { setup: YunnaConfigResponse; active: boolea
 }
 
 const kept = (key: string) => localStorage.getItem(`yunna.${key}`)
+const BOARD_REFRESH_MS = 30_000
 
 export function App() {
   const [page, setPage] = useState<PageId>(() => NAV_ITEMS.find(item => item.id === kept('page'))?.id ?? 'board')
   const [dark, setDark] = useState(() => kept('theme') !== 'light')
+  const [geek, setGeek] = useState(() => kept('geek') === 'true')
+  const [focus, setFocus] = useState<EventFocus | null>(null)
   const [board, setBoard] = useState<BoardSummary | null>(null)
   const [windowHours, setWindowHours] = useState<number>(() => (kept('hours') === '24' ? 24 : 168))
   const [boardLoading, setBoardLoading] = useState(false)
@@ -103,25 +107,27 @@ export function App() {
   const [hostId, setHostId] = useState<string>('local')
   const [syncRole, setSyncRole] = useState<'standalone' | 'hub' | 'spoke'>('standalone')
 
-  // 关窗会销毁页面：记住主题、所在页和时间范围，重开时回到原处
+  // 关窗会销毁页面：记住主题、所在页、时间范围和极客视图，重开时回到原处
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
-    for (const [key, value] of Object.entries({ page, theme: dark ? 'dark' : 'light', hours: windowHours })) {
+    for (const [key, value] of Object.entries({ page, theme: dark ? 'dark' : 'light', hours: windowHours, geek })) {
       localStorage.setItem(`yunna.${key}`, String(value))
     }
-  }, [page, dark, windowHours])
+  }, [page, dark, windowHours, geek])
 
-  const loadBoard = useCallback(async (hours = windowHours) => {
-    setBoardLoading(true)
-    setBoardError(null)
+  const loadBoard = useCallback(async (quiet = false) => {
+    if (!quiet) {
+      setBoardLoading(true)
+      setBoardError(null)
+    }
     try {
-      const summary = await yunnaApi.getBoardSummary(hours)
+      const summary = await yunnaApi.getBoardSummary(windowHours)
       setBoard(summary)
       setHostId(summary.host_id)
     } catch (err) {
-      setBoardError(err instanceof Error ? err.message : String(err))
+      if (!quiet) setBoardError(err instanceof Error ? err.message : String(err))
     } finally {
-      setBoardLoading(false)
+      if (!quiet) setBoardLoading(false)
     }
   }, [windowHours])
 
@@ -157,6 +163,21 @@ export function App() {
     }
   }, [ready])
 
+  // New steps move the board along, twice a minute at most and only while it is open
+  const newest = liveEvents[0]?.event_id
+  const shownMs = board?.generated_ms
+  useEffect(() => {
+    if (page !== 'board' || !newest || !shownMs) return
+    const id = window.setTimeout(() => void loadBoard(true), Math.max(0, shownMs + BOARD_REFRESH_MS - Date.now()))
+    return () => window.clearTimeout(id)
+  }, [page, newest, shownMs, loadBoard])
+
+  const showEvents = useCallback((next: EventFocus | null = null) => {
+    setFocus(next)
+    setPage('events')
+  }, [])
+  const refreshBoard = useCallback(() => void loadBoard(), [loadBoard])
+
   return (
     <div className="yunna-shell flex min-h-screen flex-col bg-background text-foreground lg:flex-row">
       {/* Sidebar */}
@@ -177,7 +198,7 @@ export function App() {
             return (
               <button
                 key={item.id}
-                onClick={() => setPage(item.id)}
+                onClick={() => { setFocus(null); setPage(item.id) }}
                 aria-current={active ? 'page' : undefined}
                 className={`flex items-center gap-2 rounded-md px-2.5 py-2 text-13 transition-colors ${
                   active
@@ -229,9 +250,11 @@ export function App() {
               windowHours={windowHours}
               liveEvents={liveEvents}
               liveConnected={liveConnected}
-              onShowEvents={() => setPage('events')}
+              onShowEvents={showEvents}
+              geek={geek}
+              onGeek={setGeek}
               onChangeWindowHours={setWindowHours}
-              onRefresh={loadBoard}
+              onRefresh={refreshBoard}
             />
           )}
           {page === 'events' && (
@@ -239,10 +262,12 @@ export function App() {
               liveEvents={liveEvents}
               liveConnected={liveConnected}
               knownHosts={board?.known_hosts ?? [hostId]}
+              focus={focus}
+              onFocus={setFocus}
             />
           )}
           {page === 'usage' && <UsageCachePage />}
-          {page === 'sync' && <SyncDevicesPage onBoardRefresh={loadBoard} />}
+          {page === 'sync' && <SyncDevicesPage onBoardRefresh={refreshBoard} geek={geek} onGeek={setGeek} />}
         </div>
       </main>
 

@@ -91,6 +91,7 @@ export interface WaveformBucket {
 
 export interface TopicSlice {
   session_id: string
+  parent_session_id: string | null
   project_id: string | null
   title: string
   source_app: string
@@ -186,11 +187,32 @@ export interface FleetDevice {
   processes: { name: string; pid: number; workload: string; ram_gb: number | null; vram_gb: number | null; cpu_pct: number | null; on_gpu?: boolean }[]
   sessions: { source_app: string; project_id: string | null; last_ms: number }[]
   releases: { name: string; eta_s: number; source: string; ram_gb: number | null; vram_gb: number | null }[]
+  jobs?: DeviceJob[]
   eta_s: number | null
   inventory: { kind: string; path: string; bytes: number; repo: string | null }[]
   inventory_complete: boolean
   reclaim_bytes: number
   cleanup_prompt: string | null
+}
+
+export interface DeviceJob { // Reported by an agent, or a heavy program that runs now
+  workload: string
+  project_id: string | null
+  start_ms: number
+  end_ms: number
+  state: 'running' | 'done' | 'failed'
+  eta_s: number | null
+}
+
+export interface SessionTimeline {
+  segments: Record<string, { start_ms: number; end_ms: number; events: number }[]>
+  flow: Record<string, {
+    calls: number
+    compactions: number
+    peak_tokens: number
+    agents: { start_ms: number; end_ms: number; calls: number }[]
+    context?: [ts_ms: number, tokens: number][]
+  }>
 }
 
 export type BridgeClient = 'claude' | 'codex'
@@ -222,6 +244,7 @@ export interface CloudPool {
   skip_preflight: boolean
   postflight_confirmed: boolean
   cold_start_s: number | null
+  jobs?: DeviceJob[]
 }
 
 export interface FleetProject {
@@ -233,6 +256,7 @@ export interface FleetProject {
 export interface FleetService extends CustomNode {
   kind: 'sandbox' | 'port' | 'egress' | 'storage' | 'images' | 'extension' | 'tripo' | 'custom'
   online: boolean
+  jobs?: DeviceJob[]
   host?: string
   host_sessions?: number
   limited?: boolean
@@ -462,6 +486,19 @@ export const yunnaApi = {
   },
   getBoardSummary: (windowHours = 168) =>
     apiJson<BoardSummary>('board.summary', `${API_PATHS.boardSummary}?window_hours=${windowHours}`),
+  // The route takes 50 sessions at a time
+  getTimeline: async (ids: string[], gapMs: number, context: boolean): Promise<SessionTimeline> => {
+    const parts = await Promise.all(Array.from({ length: Math.ceil(ids.length / 50) }, (_, i) => apiJson<SessionTimeline>(
+      'sessions.timeline',
+      `${API_PATHS.sessionsTimeline}?${new URLSearchParams({
+        session_ids: ids.slice(i * 50, i * 50 + 50).join(','), gap_ms: String(gapMs), context: context ? '1' : '0',
+      })}`,
+    )))
+    return {
+      segments: Object.assign({}, ...parts.map(p => p.segments)),
+      flow: Object.assign({}, ...parts.map(p => p.flow)),
+    }
+  },
   getTopicCandidates: (sessionId: string) =>
     apiJson<{ session_id: string; git_branch: string | null; candidates: TopicCandidate[] }>(
       'sessions.topicCandidates',

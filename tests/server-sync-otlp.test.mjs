@@ -151,10 +151,12 @@ test('End-to-end Hub + Spoke Tailscale delta sync, OTLP ingestion, and topic lin
     assert.equal(badAuth.status, 401)
 
     // 6. Regression checks for timeline, FTS search limit, invalid cursors JSON, and injected homeDir isolation
-    const timelineRes = await jsonFetch(`${hub.endpoint.url}/api/v1/sessions/timeline?session_ids=sess-laptop-1`)
+    const timelineRes = await jsonFetch(`${hub.endpoint.url}/api/v1/sessions/timeline?session_ids=sess-laptop-1&context=1`)
     assert.equal(timelineRes.status, 200)
     assert.ok(Array.isArray(timelineRes.data.segments['sess-laptop-1']))
     assert.equal(timelineRes.data.segments['sess-laptop-1'].length, 1)
+    assert.equal(timelineRes.data.flow['sess-laptop-1'].calls, 1)
+    assert.equal(timelineRes.data.flow['sess-laptop-1'].context.length, 1)
 
     const searchRes = await jsonFetch(`${hub.endpoint.url}/api/v1/events/search?q=gpt-5&limit=1`)
     assert.equal(searchRes.status, 200)

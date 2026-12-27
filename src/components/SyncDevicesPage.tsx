@@ -1,13 +1,16 @@
 import { memo, useEffect, useState } from 'react'
 import { CheckCircle2, Copy, Laptop, Network, RefreshCw, Server } from 'lucide-react'
 import { formatRelativeTime } from '../lib/format'
+import { GeekSwitch } from './ProjectFlow'
 import {
   yunnaApi,
   type SyncStatusResponse,
   type TailscaleStatusResponse,
 } from '../lib/stream-client'
 
-export const SyncDevicesPage = memo(function SyncDevicesPage({ onBoardRefresh }: { onBoardRefresh: () => void }) {
+export const SyncDevicesPage = memo(function SyncDevicesPage({ onBoardRefresh, geek, onGeek }: {
+  onBoardRefresh: () => void; geek: boolean; onGeek: (on: boolean) => void
+}) {
   const [tsStatus, setTsStatus] = useState<TailscaleStatusResponse | null>(null)
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null)
   const [role, setRole] = useState<'standalone' | 'hub' | 'spoke'>('standalone')
@@ -270,6 +273,11 @@ export const SyncDevicesPage = memo(function SyncDevicesPage({ onBoardRefresh }:
             ))}
           </div>
         )}
+      </div>
+
+      <div className="flex items-center justify-between rounded-lg border border-border bg-card p-4">
+        <h2 className="text-13 font-semibold text-foreground">项目流显示</h2>
+        <GeekSwitch on={geek} onChange={onGeek} label="极客深度视图" />
       </div>
     </div>
   )

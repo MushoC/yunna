@@ -154,6 +154,7 @@ function Decision({ fleet, nodes }: { fleet: FleetSnapshot; nodes: Node[] }) {
         <CornerDownRight size={15} />
         {backup ? <>{nameOf(backup)} {second?.accelerator} 接力{second?.source === 'cloud' && second.wait_s != null && ` · 冷启 ${second.wait_s} 秒`}</> : '备选 —'}
       </div>
+      {lead?.score_reason && <p className="fleet-why">{lead.score_reason}</p>}
     </div>
   )
 }

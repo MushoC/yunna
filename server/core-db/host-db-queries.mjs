@@ -161,6 +161,17 @@ export function createHostDbQueries({ db = undefined, withClaudeOrigin = undefin
     `).all(...ids, gapMs))
   }
 
+  /** One row per model call with the tokens it had to read, oldest first. */
+  function querySessionCalls(sessionIds) {
+    return toPlainRows(db.prepare(`
+      SELECT session_id, ts_ms, COALESCE(tokens_in, 0) + COALESCE(tokens_cache_rd, 0) + COALESCE(tokens_cache_wr, 0) AS tokens,
+             json_extract(attrs_json, '$.agent_id') AS agent, json_extract(attrs_json, '$.source_path') AS path
+      FROM trace_events
+      WHERE session_id IN (SELECT value FROM json_each(?)) AND kind = 'llm.call' AND billing_source IS NOT 'proxied_dedup'
+      ORDER BY ts_ms, seq
+    `).all(JSON.stringify(sessionIds)))
+  }
+
   function lastSessionActivityBefore(sessionId, tsMs) {
     return qStmts.lastSessionActivityBefore.get(sessionId, tsMs)?.ts_ms ?? null
   }
@@ -239,6 +250,7 @@ export function createHostDbQueries({ db = undefined, withClaudeOrigin = undefin
     searchEventsFts,
     patchSessionDisplay,
     querySessionSegments,
+    querySessionCalls,
     lastSessionActivityBefore,
     getSessionGitBranch,
     querySessionsView,

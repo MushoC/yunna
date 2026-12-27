@@ -12,6 +12,7 @@ import {
   singleLine,
 } from '../lib/format'
 import { yunnaApi, type TraceEventRow } from '../lib/stream-client'
+import type { EventFocus } from './ProjectFlow'
 import { SelectPopover } from './SelectPopover'
 import { VendorBadge } from './VendorMark'
 
@@ -19,6 +20,8 @@ interface EventStreamPageProps {
   liveEvents: TraceEventRow[]
   liveConnected: boolean
   knownHosts: string[]
+  focus: EventFocus | null
+  onFocus: (focus: EventFocus | null) => void
 }
 
 interface ParsedAttrs {
@@ -181,7 +184,7 @@ function buildFlowSummary(steps: TraceEventRow[]): string {
   return parts.join(' · ')
 }
 
-export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: EventStreamPageProps) {
+export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, onFocus }: EventStreamPageProps) {
   const [viewMode, setViewMode] = useState<'grouped' | 'timeline'>('grouped')
   const [historyEvents, setHistoryEvents] = useState<TraceEventRow[]>([])
   const [loading, setLoading] = useState(false)
@@ -205,8 +208,11 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: Event
         source_app: filterTool || undefined,
         origin_host: filterHost || undefined,
         status: filterStatus || undefined,
+        session_id: focus?.session_id,
       })
       setHistoryEvents(res.events)
+      const first = focus && res.events[0]
+      if (first) setExpandedGroupKey(`sess:${first.root_session_id || first.session_id}`)
     } finally {
       setLoading(false)
     }
@@ -214,7 +220,7 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: Event
 
   useEffect(() => {
     void loadHistory()
-  }, [filterTool, filterHost, filterStatus])
+  }, [filterTool, filterHost, filterStatus, focus])
 
   const runSearch = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -239,13 +245,14 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: Event
       if (filterTool && ev.source_app !== filterTool) continue
       if (filterHost && ev.origin_host !== filterHost) continue
       if (filterStatus && ev.status !== filterStatus) continue
+      if (focus && ev.session_id !== focus.session_id) continue
       byId.set(ev.event_id, ev)
     }
     for (const ev of historyEvents) {
       if (!byId.has(ev.event_id)) byId.set(ev.event_id, ev)
     }
     return [...byId.values()].sort((a, b) => (b.ts_ms || 0) - (a.ts_ms || 0)).slice(0, 320)
-  }, [searchResults, live, historyEvents, filterTool, filterHost, filterStatus])
+  }, [searchResults, live, historyEvents, filterTool, filterHost, filterStatus, focus])
 
   const groups = useMemo((): AttributedGroup[] => {
     if (viewMode !== 'grouped') return []
@@ -408,6 +415,10 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: Event
             {' · '}
             {viewMode === 'grouped' ? `${groups.length} 组对话 / ${displayedEvents.length} 步` : `${displayedEvents.length} 条`}
           </span>
+          {focus && <button type="button" onClick={() => onFocus(null)} aria-label="显示全部会话" title={singleLine(focus.title, 200)}
+            className="inline-flex min-w-0 max-w-xs items-center gap-1.5 self-center rounded-full border border-primary/40 bg-primary/10 px-2.5 py-0.5 text-11 text-foreground hover:bg-primary/20">
+            <span className="truncate">{singleLine(focus.title, 60) || '单个会话'}</span><X className="h-3 w-3 shrink-0" />
+          </button>}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
