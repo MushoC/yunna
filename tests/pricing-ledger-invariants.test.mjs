@@ -197,6 +197,15 @@ test('pricing refresh consumes the real httpGetConditional contract ({ json, las
       const meta = hostDb.pluginKvGet(PRICING_KV_PLUGIN_ID, 'source:litellm:meta')
       assert.equal(meta.etag, '"v1"')
       assert.equal(meta.last_modified, 'Sat, 19 Dec 2026 00:00:00 GMT')
+
+      await pricing.refresh()
+      assert.equal(fetches, 3, 'fresh sources are not fetched again')
+      await pricing.refresh({ force: true })
+      assert.equal(fetches, 6, 'a round without any fetch must not block the next forced one')
+
+      const restarted = createPricingService({ hostDb, network: true, fetchConditional: () => { throw new Error('offline') } })
+      await restarted.refresh()
+      assert.ok(restarted.getPriceSpec('zz-consensus-model'), 'the first round after a restart keeps models learned earlier')
     } finally {
       pricing.close()
       hostDb.close()

@@ -255,10 +255,12 @@ export function createPricingService({
     if (inflight) return inflight
     inflight = (async () => {
       try {
+        await null // 价目都还新鲜时，下面没有一处会等待：不先让出一拍，finally 就早于上面的赋值，inflight 从此卡住，再也不更新
         const nowMs = now()
         const nowIso = new Date(nowMs).toISOString()
         const sources = {}
-        const extraKeys = new Set([...BUILTIN_MODEL_IDS, ...wantedModels])
+        // 目录里已有的型号也带上：只认内置名单的话，重启后第一轮整理就会丢掉后来才认识的型号
+        const extraKeys = new Set([...BUILTIN_MODEL_IDS, ...Object.keys(catalog.prices), ...wantedModels])
 
         for (const sourceName of SOURCE_PRIORITY) {
           const cfg = SOURCE_FETCH[sourceName]
@@ -301,7 +303,7 @@ export function createPricingService({
           }
         }
 
-        const nextPrices = buildCatalogPrices({ seed, sources, wantedModels: [...wantedModels] })
+        const nextPrices = buildCatalogPrices({ seed, sources, wantedModels: [...extraKeys] })
         catalog = {
           schema_version: CATALOG_SCHEMA_VERSION,
           validated_at: nowIso,
