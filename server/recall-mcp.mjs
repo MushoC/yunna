@@ -726,7 +726,10 @@ function recallFleet(file, env, now) {
 
 async function getFleetStatus(getFleet, args) {
   if (args.postflight != null && !['colab', 'flow'].includes(args.postflight)) throw new RangeError('invalid postflight')
-  return getFleet({ refresh: args.refresh === true, postflight: args.postflight ?? null })
+  const { archive_candidates = [], archive_prompt, ...status } = await getFleet({ refresh: args.refresh === true, postflight: args.postflight ?? null })
+  return { ...status, archive_candidates: archive_candidates.map(({ project_id, files }) => ({
+    project_id, file_count: files.length, bytes: files.reduce((sum,file) => sum + file.bytes, 0),
+  })) }
 }
 
 async function getRecommendation(getFleet, args) {

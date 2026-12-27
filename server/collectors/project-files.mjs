@@ -83,16 +83,27 @@ async function fileText(file, signal) {
 
 const temporary = new Set(['node_modules','.git','.cache','.venv','.next','__pycache__'])
 const bytesLimit = 100 * 1024 ** 2
-async function* regularFiles(root, safe, signal, prefix = '', budget = { left: 25000 }) {
+async function* regularFiles(root, safe, signal, budget = { left: 25000, skipped: 0 }, prefix = '') {
   const directory = await opendir(path.join(root, prefix))
   for await (const item of directory) {
     signal.throwIfAborted()
     if (--budget.left < 0) throw new Error('inventory_limit')
     const rel = prefix + item.name
-    if (!safe(rel) || temporary.has(item.name) || item.isSymbolicLink()) continue
-    if (item.isDirectory()) {
-      if (await entry(path.join(root, rel, '.git'))) continue
-      yield* regularFiles(root, safe, signal, rel + '/', budget)
+    if (temporary.has(item.name) || (safe && (!safe(rel) || item.isSymbolicLink()))) {
+      budget.skipped++
+      continue
+    }
+    if (item.isSymbolicLink()) {
+      const target = await realpath(path.join(root, rel))
+      const info = await lstat(target)
+      if (info.size >= bytesLimit || (info.isDirectory() && !target.startsWith(root + path.sep))) throw new Error('unverified_link')
+    } else if (item.isDirectory()) {
+      if (await entry(path.join(root, rel, '.git'))) {
+        if (!safe) throw new Error('nested_repository')
+        budget.skipped++
+        continue
+      }
+      yield* regularFiles(root, safe, signal, budget, rel + '/')
     } else if (item.isFile()) {
       const info = await lstat(path.join(root, rel))
       if (info.isFile()) yield { path: rel, bytes: info.size, modified_ms: Math.trunc(info.mtimeMs), links: info.nlink }
@@ -106,7 +117,7 @@ export async function assetState(root, signal, run) {
   const git = args => run('git', ['--no-lazy-fetch', '--no-optional-locks', '-C', root, ...args], signal)
   const big = []
   try {
-    for await (const item of regularFiles(root, () => true, signal)) {
+    for await (const item of regularFiles(root, null, signal)) {
       if (item.bytes >= bytesLimit) big.push(item.path)
     }
     if (!big.length) return 'clear'
@@ -141,7 +152,8 @@ async function projectRoots(homeDir, repos) {
   return [...roots].sort()
 }
 
-export async function projectFiles({ homeDir, setup, repos = [], signal }) {
+export async function projectFiles({ homeDir, setup, repos = [], signal, manifestLimit = 5000 }) {
+  let error = null
   const { selected, local } = setup
   const sandbox = selected.has('claude_cloud') || selected.has('codex_cloud')
   const egress = selected.has('cloudflare') || selected.has('aws')
@@ -193,17 +205,17 @@ export async function projectFiles({ homeDir, setup, repos = [], signal }) {
       }
       seen.add(id.toLowerCase())
       if (!policy || !policy.allows(id) || !policy.safe(display) || relative.startsWith('../')) continue
-      const files = []
-      for await (const item of regularFiles(root, file => policy.safe(display + '/' + file), signal)) {
+      const files = [], budget = { left: 25000, skipped: 0 }
+      for await (const item of regularFiles(root, file => policy.safe(display + '/' + file), signal, budget)) {
         if (item.links === 1) files.push({ path:item.path, bytes:item.bytes, modified_ms:item.modified_ms })
-        if (files.length > 5000) throw new Error('manifest_limit')
+        else budget.skipped++
+        if (files.length > manifestLimit) throw new Error('manifest_limit')
       }
-      if (files.length) archives.push({ project_id: id, root: display, files })
+      if (files.length) archives.push({ project_id: id, root: display, files, skipped: budget.skipped })
     } catch (err) {
       if (signal.aborted) throw err
-      // A partial or unreadable project is never offered as a complete archive.
-      continue
+      if (policy && policy.allows(id)) error = 'archive_incomplete'
     }
   }
-  return { paths, projects, archives }
+  return { paths, projects, archives, error }
 }

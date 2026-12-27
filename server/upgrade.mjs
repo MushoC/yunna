@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { promisify } from 'node:util'
 import pkg from '../package.json' with { type: 'json' }
 import { fleetPeers } from './fleet.mjs'
-import { boundedProbe, runCommand } from './collectors/fleet-probe.mjs'
+import { boundedProbe, commandPath, runCommand } from './collectors/fleet-probe.mjs'
 import { redactEgressJson } from './lib/egress-redact.mjs'
 
 const upstream = pkg.repository.url.replace(/^https:\/\//, '').replace(/\.git$/, '')
@@ -20,7 +20,7 @@ async function latestRelease() {
 
 async function download(tag, file) {
   const task = exec('gh', ['release', 'download', tag, '--repo', upstream, '--pattern', file, '--output', '-'], {
-    encoding: 'buffer', env: { ...process.env, ...ghEnv }, windowsHide: true,
+    encoding: 'buffer', env: { ...process.env, ...ghEnv, PATH: commandPath() }, windowsHide: true,
     timeout: 90_000, killSignal: 'SIGKILL', maxBuffer: file.endsWith('.sha256') ? 1024 : 64 * 1024 ** 2,
   })
   task.child.stdin?.end()

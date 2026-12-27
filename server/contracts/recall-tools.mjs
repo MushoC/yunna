@@ -118,7 +118,7 @@ export function buildRecallToolSpecs(handlers) {
     },
     {
       name: 'yunna_get_fleet_status',
-      description: 'Read physical devices, active tasks, release estimates, space, opted-in cloud, storage and studio nodes. After using a cloud pool always request its postflight check.',
+      description: 'Read physical devices, active tasks, release estimates, space, opted-in cloud, storage and studio nodes. Archive summaries contain per-project file counts and bytes. After using a cloud pool always request its postflight check.',
       annotations: { readOnlyHint: true },
       inputSchema: {
         type: 'object', additionalProperties: false,

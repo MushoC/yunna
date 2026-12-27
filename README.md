@@ -168,7 +168,7 @@ Optional local configuration in `~/.yunna/providers.json` can add project roots,
 
 Custom nodes accept `cloud` or `studio`. Enable them in settings or set `enabled` to `true` in the file. Saved UI choices take precedence. Only local configuration can supply trusted read-only commands. They run without a shell and return a single JSON line with `status`, `online` or numeric `balance`, `frozen`, `used`, `total`, `remaining` or `count`. A UI-created node can use a command defined under the same ID.
 
-Drive uses an existing rclone remote, gws or gdrive login. Set `drive.client_id` for a personal OAuth client. Checks, including rate limits, are cached for 45 minutes. Only explicitly allowed main projects under the home directory are eligible for a local `/Project-Archive/` prompt. Blocked paths, worktrees, links, credential files, private records and session databases are excluded. Review the file list before approving a copy in another agent. Yunna performs no upload.
+Drive uses an existing rclone remote, gws or gdrive login. Set `drive.client_id` for a personal OAuth client. Checks, including rate limits, are cached for 45 minutes. Only explicitly allowed main projects under the home directory are eligible for a local `/Project-Archive/` prompt. The blocklist matches literal path fragments and takes priority. An unsupported wildcard (`*` or `?`) disables archive selection. Blocked paths, worktrees, links, credential files, private records and session databases are excluded. Review the file list before approving a copy in another agent. Yunna performs no upload.
 
 ### Release upgrades
 

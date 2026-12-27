@@ -6,7 +6,7 @@ import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { driveQuota, parseDriveQuota } from '../server/collectors/cloud-nodes.mjs'
 import { hostWindows } from '../server/collectors/normalizers-common.mjs'
-import { parseOrigin, parseRoutes, publicDomain } from '../server/collectors/project-files.mjs'
+import { parseOrigin, parseRoutes, publicDomain, projectFiles } from '../server/collectors/project-files.mjs'
 import { archivePolicy, archivePrompt, familyName, safeArchivePath } from '../server/lib/archive.mjs'
 import { readFleetActivity, recommendCompute } from '../server/projections/fleet.mjs'
 import { callRecallTool } from '../server/recall-mcp.mjs'
@@ -57,6 +57,7 @@ test('setup uses local key names and PATH only, ignores credential values, and r
   assert.ok(config.providers.some(d=>d.id==='pixellab' && !d.enabled))
   assert.equal(called,0)
   clean(config)
+  await json(home,'config.json',{archive_blocklist:['client'], archive_allowlist:['Orbit']})
   const put = await fetch(url,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({
     enabled_collectors:{claude:false,codex:true,antigravity:false}, enabled_providers:{pixellab:true,codex_cloud:true,cloudflare:true,forge:true},
     custom_nodes:[{id:'forge',label:'Forge',layer:'studio',command:['bad',secret]}],
@@ -65,6 +66,7 @@ test('setup uses local key names and PATH only, ignores credential values, and r
   const after = await fetch(url).then(r=>r.json())
   assert.deepEqual(after.providers.filter(p=>p.enabled).map(d=>d.id).sort(),['cloudflare','codex_cloud','forge'])
   assert.ok(!(await readFile(path.join(home,'config.json'),'utf8')).includes('command'))
+  assert.deepEqual((await providerSetup(settings(home))).policy,{archive_blocklist:['client'],archive_allowlist:['Orbit']})
   clean(after)
 })
 
@@ -116,6 +118,8 @@ test('archive policy resolves the main family, drops sensitive paths, nested rep
     assert.equal(familyName(value),'Orbit')
   }
   const rejected = ['passport','viSa','H-1B','i_797','I94','SSN','Tax','W-2','1040','Bank','Resume','证件','签证','税','合同','工资',
+    '财务/预算.xlsx','护照扫描.jpg','身份证正面.png','银行流水.pdf','invoice-001.pdf','payroll.xlsx',
+    'state.db-wal','log.jsonl.gz','auth.json.bak','id_rsa','.dev.vars','.npmrc',
     '.env.local','tokeN.txt','service-credential','secret-file','auth.JSON','identity.pem','sign.key','id.p12','temp.db','s.SQLITE-wal','log.jsonl',
     '.git/worktrees/slot/file','old-wt-topic/file','.codex/worktrees/a/b','.claude/worktrees/w/a','.worktrees/n/f','client/scene.glb']
   for(const name of rejected) {
@@ -144,16 +148,32 @@ test('archive policy resolves the main family, drops sensitive paths, nested rep
   assert.equal(groups[0].files.length,1)
   assert.equal(groups[0].files[0].bytes,size)
   assert.equal(groups[0].files[0].path,'scenes/light.glb')
+  const status = await callRecallTool('yunna_get_fleet_status',{}, { probeFleet:probe })
+  assert.deepEqual(status.structuredContent.archive_candidates,[{project_id:'Orbit',file_count:1,bytes:size}])
+  assert.ok(!JSON.stringify(status).includes('light.glb'))
   const text = snapshot.archive_prompt
   for(const value of ['gws drive about','rclone copyto','/Project-Archive/_colab-shared/','/Project-Archive/Orbit/scenes/light.glb','studio:','Owner']) assert.ok(text.includes(value),value)
   for(const name of [...rejected,'Client/','Other/','Orbit-wt-demo','shortcut.pdf','hardlink.pdf','nested/','Linked/']) assert.ok(!text.includes(name),name)
   assert.equal(archivePrompt(groups,archivePolicy({...policy,archive_blocklist:['orbit']}),'studio'),null)
   assert.equal(archivePolicy({...policy,archive_blocklist:'bad'}),null)
+  assert.equal(archivePolicy({...policy,archive_blocklist:['private/**']}),null)
+  assert.match(text,/已过滤 [1-9]\d* 项/)
   assert.equal(archivePrompt(groups,archivePolicy(policy),'--bad'),null)
   assert.equal(archivePrompt([{...groups[0],root:'~/Projects/Other'}],archivePolicy(policy),'studio'),null)
   await json(home,'providers.json',{})
   assert.deepEqual((await probe()).archive_candidates,[])
   assert.equal((await probe({board:true})).archive_prompt,undefined)
+})
+
+test('incomplete archive scans are explicit and never issue partial manifests',async t=>{
+  const home=await isolated(t)
+  await enable(home,['drive'])
+  await json(home,'providers.json',{archive_allowlist:['Orbit']})
+  await put(home,'Projects/Orbit/scene.mov')
+  await put(home,'Projects/Orbit/other.mov')
+  const res=await projectFiles({homeDir:home,setup:await providerSetup(settings(home)),signal:new AbortController().signal,manifestLimit:1})
+  assert.deepEqual(res.archives,[])
+  assert.equal(res.error,'archive_incomplete')
 })
 
 test('Drive caches quota and 403s for 45 minutes, honors the local binding and degrades on timeout',async t=>{
@@ -278,6 +298,9 @@ test('host compute needs a remote project, memory pressure, verified assets and 
   assert.ok(!JSON.stringify(cloud).includes('balance'))
   assert.equal((await recommend('Orbit-wt-code','code_review')).host_cli,'claude ultrareview --json')
   assert.ok(calls.every(argv=>argv.slice(1).every(s=>['exec','--help','agents','--all','--json','ultrareview'].includes(s))))
+  const schemaOnly = await createFleet({...opts(home), run:async (file,args)=>
+    args[0] === 'ultrareview' ? '--json-schema' : cli(file,args)})()
+  assert.equal(schemaOnly.services.find(s=>s.id==='claude_cloud').capabilities.ultrareview,false)
   const denied=await recommend('Local')
   assert.equal(denied.target_id,null)
   assert.equal(denied.excluded.filter(e=>e.reason==='no_remote').length,2)
@@ -289,11 +312,21 @@ test('host compute needs a remote project, memory pressure, verified assets and 
   ready.devices=[mac]
   ready.services=ready.services.map(s=>({...s,limited:true}))
   assert.equal(recommendCompute(ready,{workload:'code_review',project_id:'Orbit'}).target_id,null)
+  const external=await put(home,'Assets/video.mov')
+  await truncate(external,110*1024**2)
+  const linkPath=path.join(home,'Projects/Orbit/external')
+  for (const target of [external,path.dirname(external)]) {
+    await symlink(target,linkPath)
+    assert.equal((await recommend('Orbit')).target_id,null)
+    await rm(linkPath)
+  }
   const binary=await put(home,'Projects/Orbit/frames/master.blend')
   await truncate(binary,110*1024**2)
   const held=await recommend('Orbit')
   assert.equal(held.target_id,null)
   assert.equal(held.excluded.filter(e=>e.reason==='local_large_assets').length,2)
+  await put(home,'Projects/Orbit/frames/.git/config')
+  assert.equal((await recommend('Orbit')).target_id,null)
 })
 
 test('rolling windows use numeric host samples and actual recent calls, dropping expired limits',async t=>{

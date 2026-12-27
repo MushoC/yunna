@@ -10,7 +10,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import pkg from '../package.json' with { type: 'json' }
 import { queryCacheAnalytics } from './cache-analytics.mjs'
-import { ensureSyncToken, getConfigWarning, readConfig, sanitizeConfigForClient, saveSettings, writeConfig } from './config.mjs'
+import { ensureSyncToken, getConfigWarning, readConfig, readSettings, sanitizeConfigForClient, saveSettings, writeConfig } from './config.mjs'
 import { matchApiRoute } from './contracts/api-contract.mjs'
 import { customNodes, providerFlags, providerSetup, setupCollectors } from './collectors/providers.mjs'
 import { ingestNormalized } from './collectors/normalizers-common.mjs'
@@ -317,7 +317,7 @@ export function createYunnaServer({
 
       // 3. Config & onboarding
       if (routeId === 'config.get') {
-        const cfg = readConfig(yunnaHome, { cached: true, now })
+        const cfg = await readSettings(yunnaHome)
         const setup = await providerSetup({ homeDir, yunnaHome, config: cfg })
         return sendJson(res, 200, {
           host_id: hostDb.hostId,
@@ -338,7 +338,7 @@ export function createYunnaServer({
         if (custom && (!Array.isArray(body.custom_nodes) || custom.length !== body.custom_nodes.length)) {
           return sendJson(res, 400, { error: 'Invalid custom nodes' }, cors)
         }
-        const cur = readConfig(yunnaHome, { cached: true, now })
+        const cur = await readSettings(yunnaHome)
         const next = {
           ...cur,
           ...(body.enabled_providers ? { enabled_providers: providerFlags(body.enabled_providers) } : {}),

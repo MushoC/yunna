@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -107,7 +107,8 @@ test('CLI check and push round-trip binary bytes via isolated gh, npm and SSH st
   const log = path.join(root, 'installs')
   await symlink(process.execPath, path.join(root, 'node'))
   const shim = (name, code) => writeFile(path.join(root,name), '#!/usr/bin/env node\n' + code, { mode: 0o700 })
-  await shim('gh', `const args = process.argv.slice(2)
+  await mkdir(path.join(root,'.local','bin'),{recursive:true})
+  await shim('.local/bin/gh', `const args = process.argv.slice(2)
     if (args[1] === 'view') console.log(JSON.stringify(${JSON.stringify(meta)}))
     else if (args.includes('${file}')) process.stdout.write(Buffer.from(${JSON.stringify([...bytes])}))
     else console.log('${hash}  ${file}')`)

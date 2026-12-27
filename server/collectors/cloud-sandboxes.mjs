@@ -72,9 +72,9 @@ export async function sandboxes({ setup, homeDir, now, run, timeout }) {
     ])
     const text = help.status === 'fulfilled' ? help.value : ''
     const capabilities = {
-      cloud:/--cloud\b/.test(text), teleport:claude && /--teleport\b/.test(text),
-      ultrareview:claude && review.status === 'fulfilled' && /--json\b/.test(review.value),
-      environment:!claude && /--env\b/.test(text),
+      cloud:/--cloud(?![\w-])/.test(text), teleport:claude && /--teleport(?![\w-])/.test(text),
+      ultrareview:claude && review.status === 'fulfilled' && /--json(?![\w-])/.test(review.value),
+      environment:!claude && /--env(?![\w-])/.test(text),
     }
     return { ...node, online:capabilities.cloud, capabilities,
       activity:activity.status === 'fulfilled' ? activity.value : null }

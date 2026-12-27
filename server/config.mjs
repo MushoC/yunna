@@ -137,6 +137,18 @@ export function writeConfig(yunnaHome, next, { preserveWarning = false } = {}) {
   return merged
 }
 
+// A running server may have an older cached copy than the owner's hand-edited archive policy.
+export async function readSettings(yunnaHome) {
+  try {
+    const raw = JSON.parse(await fs.promises.readFile(configPath(yunnaHome), 'utf8'))
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) return mergeWithDefaults(raw)
+  } catch (err) {
+    if (err.code === 'ENOENT') return defaultConfig()
+    if (!(err instanceof SyntaxError)) throw err
+  }
+  throw Object.assign(new Error('Invalid local configuration'), { status: 409 })
+}
+
 export async function saveSettings(yunnaHome, next) {
   const config = mergeWithDefaults(next)
   await writeFileAtomicAsync(configPath(yunnaHome), JSON.stringify(config, null, 2) + '\n')
