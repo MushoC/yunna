@@ -540,7 +540,7 @@ export function loadArchive(inputPath, { format = 'auto', maxBytes = DEFAULT_MAX
       }
       used = format === 'auto' ? detectJsonFormat(data) : format
       if (!used) {
-        warnings.push(`${source.name}：认不出是哪家的导出，已跳过（可用 --format 点名）`)
+        warnings.push(`${source.name}：认不出是哪家的导出，已跳过`)
         continue
       }
       parsed = JSON_PARSERS[used](data)

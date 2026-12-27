@@ -150,16 +150,6 @@ function localDayOf(tsMs) {
   return `${y}-${m}-${day}`
 }
 
-function extractCwdFromAttrs(attrsJson) {
-  if (!attrsJson || typeof attrsJson !== 'string') return null
-  try {
-    const o = JSON.parse(attrsJson)
-    return typeof o?.cwd === 'string' && o.cwd ? o.cwd : null
-  } catch {
-    return null
-  }
-}
-
 export function queryCacheAnalytics(
   hostDb,
   pricingService,
@@ -194,12 +184,14 @@ export function queryCacheAnalytics(
 
   const sql = `
     SELECT ts_ms, source_app, project_id, session_id, provider, model, billing_source,
-           tokens_in, tokens_out, tokens_cache_rd, tokens_cache_wr, tokens_reasoning, cost_usd, attrs_json
+           tokens_in, tokens_out, tokens_cache_rd, tokens_cache_wr, tokens_reasoning, cost_usd,
+           CASE WHEN json_valid(attrs_json) THEN attrs_json ->> '$.cwd' END AS cwd
     FROM trace_events te
     WHERE ${where.join(' AND ')}
     ORDER BY ts_ms ASC
   `
-  const rows = db.prepare(sql).all(...params)
+  // 逐行读：一周有两万多次调用，整批读进数组会把堆顶到 200 MB 且不还给系统
+  const rows = db.prepare(sql).iterate(...params)
 
   // Map session_id -> resolved project so events lacking per-row cwd inherit their session's workspace
   const sessionProjCache = new Map()
@@ -236,7 +228,7 @@ export function queryCacheAnalytics(
     const family = canonicalModelFamily(model)
     const tool = r.source_app || 'unknown'
     const resolvedProj = resolveProject
-      ? (resolveProject(r.project_id, extractCwdFromAttrs(r.attrs_json)) || (r.session_id ? sessionProjCache.get(r.session_id) : null) || '临时 / 未归类')
+      ? (resolveProject(r.project_id, r.cwd || null) || (r.session_id ? sessionProjCache.get(r.session_id) : null) || '临时 / 未归类')
       : (r.project_id || '临时 / 未归类')
     if (projectId && resolveProject && resolvedProj !== projectId) continue
 

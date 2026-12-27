@@ -167,6 +167,20 @@ test('archive policy resolves the main family, drops sensitive paths, nested rep
   assert.equal((await probe({board:true})).archive_prompt,undefined)
 })
 
+test('archive candidates keep true totals but only carry the largest files, and the prompt says what is unlisted',async t=>{
+  const home = await isolated(t)
+  await enable(home,['drive'])
+  await json(home,'providers.json',{archive_allowlist:['Orbit']})
+  for (let i = 1; i <= 203; i++) await put(home,`Projects/Orbit/f${i}.csv`,'x'.repeat(i))
+  const res = await projectFiles({homeDir:home,setup:await providerSetup(settings(home)),signal:new AbortController().signal})
+  const [group] = res.archives
+  assert.equal(group.file_count,203)
+  assert.equal(group.bytes,203 * 204 / 2)
+  assert.equal(group.files.length,200)
+  assert.equal(group.files[0].bytes,203)
+  assert.match(archivePrompt(res.archives,archivePolicy({archive_allowlist:['Orbit'],archive_blocklist:[]},[home]),'studio'),/另有 3 个较小文件未列/)
+})
+
 test('incomplete archive scans are explicit and never issue partial manifests',async t=>{
   const home=await isolated(t)
   await enable(home,['drive'])

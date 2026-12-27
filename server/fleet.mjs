@@ -114,6 +114,7 @@ export function createFleet({
   let pending
   const projectPaths = new WeakMap()
   let settingsStamp
+  const roles = new Map() // 机型不会变：每台机器每个进程只探测一次（system_profiler 很贵）
   async function sample({ refresh, postflight }) {
     const observed = now()
     const [cfg, aliases, setup, ts] = await Promise.all([
@@ -128,7 +129,7 @@ export function createFleet({
     const [results, quota, recent, access, files, extra, boxes] = await Promise.all([
       Promise.allSettled(hosts.map(host => host.offline
         ? Promise.reject(new Error('offline'))
-        : boundedProbe(signal => probeHost({ ...host, agentRoots }, signal, run), timeout))),
+        : boundedProbe(signal => probeHost({ ...host, agentRoots, role: host.role || roles.get(host.id) }, signal, run), timeout))),
       pools.length ? readCloudQuota({ yunnaHome, now: observed, refresh, postflight, run, timeout, enabled: pools })
         : { pools: [], cache_error: null },
       activity?.(observed, setup.selected) ?? { sessions: [], tasks: [] },
@@ -137,6 +138,9 @@ export function createFleet({
         .catch(err=>({ projects:[], archives:[], paths:new Map(), error:err.message==='probe_timeout'?'project_timeout':'project_scan_failed' })),
       serviceNodes(options), sandboxes(options),
     ])
+    results.forEach((r, i) => {
+      if (!hosts[i].role && r.status === 'fulfilled' && r.value.role && r.value.role !== 'mac') roles.set(hosts[i].id, r.value.role)
+    })
     const devices = hosts.map((host, i) => projectDevice(deviceData(host, results[i]), recent, observed,
       [host.host_name, ...(host.local ? [hostId, ts?.self?.host_name] : [])].filter(Boolean)))
     for (const pool of quota.pools) {

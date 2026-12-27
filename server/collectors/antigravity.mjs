@@ -1,9 +1,8 @@
 // Built-in Collector Plugin: Antigravity CLI & Desktop (~/.gemini/antigravity-cli & ~/.gemini/antigravity)
 
-import fs from 'node:fs'
 import path from 'node:path'
 import { createAgyTailer } from './agy-tailer.mjs'
-import { countRecentFiles } from './walk-files.mjs'
+import { detectRoots } from './walk-files.mjs'
 
 export const antigravityCollector = Object.freeze({
   id: 'antigravity',
@@ -18,20 +17,8 @@ export const antigravityCollector = Object.freeze({
       { path: path.join(homeDir, '.gemini', 'antigravity'), label: '~/.gemini/antigravity', collectorId: 'agy-desktop-tailer' },
     ]
   },
-  detect({ homeDir, recentWindowMs = 7 * 24 * 60 * 60_000 }) {
-    const cutoffMs = Date.now() - recentWindowMs
-    const roots = this.defaultPaths(homeDir).map(r => {
-      const exists = fs.existsSync(r.path)
-      const convDir = path.join(r.path, 'conversations')
-      return {
-        ...r,
-        exists,
-        recentFiles: exists
-          ? countRecentFiles(convDir, { cutoffMs, maxDepth: 0, predicate: name => name.endsWith('.db') })
-          : 0,
-      }
-    })
-    return { found: roots.some(r => r.exists), roots }
+  detect({ homeDir, recentWindowMs }) {
+    return detectRoots(this.defaultPaths(homeDir), { recentWindowMs, subdir: 'conversations', maxDepth: 0, predicate: name => name.endsWith('.db') })
   },
   createWatcher({ hostDb, hostId, pricingService, resolveProjectId = null, roots, onEventsCommitted, hotWindowMs = 7 * 24 * 60 * 60_000, watch = true }) {
     const emitAfterMs = Date.now() - hotWindowMs
@@ -47,9 +34,7 @@ export const antigravityCollector = Object.freeze({
         resolveProjectId,
         emitAfterMs,
         watch,
-        onCommitted: events => {
-          if (onEventsCommitted && events?.length) onEventsCommitted(events, { is_replayed: false })
-        },
+        onCommitted: onEventsCommitted,
       })
       tailers.push(tailer)
     }

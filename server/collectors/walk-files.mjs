@@ -1,4 +1,4 @@
-// Shared read-only recent-file directory walkers for built-in Yunna collectors.
+// Shared read-only root detection and recent-file directory walkers for built-in Yunna collectors.
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -49,18 +49,34 @@ export function countRecentFiles(rootDir, { cutoffMs, maxDepth = 5, cap = 200, p
 }
 
 /**
- * Collect recently modified file paths under `rootDir`, sorted oldest-first by mtimeMs.
+ * Which log roots exist, and how many files changed recently. `recentWindowMs: 0` skips the count: it walks every tree
+ * synchronously (3 s on a cold disk cache) and only the setup page shows it.
+ * @param {{ path: string, label: string }[]} roots
+ * @param {{ recentWindowMs?: number, subdir?: string, maxDepth: number, predicate: (entryName: string) => boolean }} opts
+ */
+export function detectRoots(roots, { recentWindowMs = 7 * 24 * 60 * 60_000, subdir = '', ...walk }) {
+  const detected = roots.map(r => {
+    const exists = fs.existsSync(r.path)
+    const recentFiles = !exists ? 0 : recentWindowMs === 0 ? null
+      : countRecentFiles(path.join(r.path, subdir), { ...walk, cutoffMs: Date.now() - recentWindowMs })
+    return { ...r, exists, recentFiles }
+  })
+  return { found: detected.some(r => r.exists), roots: detected }
+}
+
+/**
+ * Collect recently modified files under `rootDir`, sorted oldest-first by mtimeMs. Async, so the HTTP server stays responsive.
  * @param {string} rootDir
  * @param {{ cutoffMs: number, maxDepth?: number, filter?: (fullPath: string) => boolean }} opts
- * @returns {string[]}
+ * @returns {Promise<Array<{ path: string, mtimeMs: number }>>}
  */
-export function collectRecentFiles(rootDir, { cutoffMs, maxDepth = 8, filter }) {
+export async function collectRecentFiles(rootDir, { cutoffMs, maxDepth = 8, filter }) {
   const results = []
-  const walk = (cur, depth) => {
+  const walk = async (cur, depth) => {
     if (depth > maxDepth) return
     let entries
     try {
-      entries = fs.readdirSync(cur, { withFileTypes: true })
+      entries = await fs.promises.readdir(cur, { withFileTypes: true })
     } catch (err) {
       if (!isExpectedWalkError(err)) {
         console.warn(`[yunna-collector] readdir failed (${cur}): ${err instanceof Error ? err.message : String(err)}`)
@@ -70,11 +86,11 @@ export function collectRecentFiles(rootDir, { cutoffMs, maxDepth = 8, filter }) 
     for (const ent of entries) {
       const full = path.join(cur, ent.name)
       if (ent.isDirectory()) {
-        walk(full, depth + 1)
+        await walk(full, depth + 1)
       } else if (ent.isFile()) {
         if (filter && !filter(full)) continue
         try {
-          const st = fs.statSync(full)
+          const st = await fs.promises.stat(full)
           if (st.mtimeMs >= cutoffMs) results.push({ path: full, mtimeMs: st.mtimeMs })
         } catch (err) {
           if (!isExpectedWalkError(err)) {
@@ -84,7 +100,6 @@ export function collectRecentFiles(rootDir, { cutoffMs, maxDepth = 8, filter }) 
       }
     }
   }
-  walk(rootDir, 0)
-  results.sort((a, b) => a.mtimeMs - b.mtimeMs)
-  return results.map(r => r.path)
+  await walk(rootDir, 0)
+  return results.sort((a, b) => a.mtimeMs - b.mtimeMs)
 }

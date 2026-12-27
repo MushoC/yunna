@@ -1,4 +1,4 @@
-// Active read/state query layer for Yunna host.db (FTS5, sessions, segments, cursors, leases, plugin_kv).
+// Active read/state query layer for Yunna host.db (FTS5, sessions, segments, cursors, plugin_kv).
 
 import { fail } from '../lib/errors.mjs'
 import { clipText } from './event-codec.mjs'
@@ -6,7 +6,6 @@ import { SESSION_ACTIVITY_SQL } from './schema.mjs'
 
 const DEFAULT_QUERY_LIMIT = 50
 const MAX_QUERY_LIMIT = 1_000
-const DEFAULT_LEASE_TTL_MS = 30_000
 const PREVIEW_MAX_CHARS = 200
 
 function toPlainRow(row) {
@@ -53,7 +52,7 @@ function buildFtsMatchExpr(rawQuery) {
   return tokens.map(t => `"${t}"`).join(' AND ')
 }
 
-export function createHostDbQueries({ db = undefined, withTransaction = undefined, hostId = undefined, withClaudeOrigin = undefined } = {}) {
+export function createHostDbQueries({ db = undefined, withClaudeOrigin = undefined } = {}) {
   const qStmts = {
     lastSessionActivityBefore: db.prepare(`
       SELECT ts_ms FROM trace_events
@@ -65,7 +64,16 @@ export function createHostDbQueries({ db = undefined, withTransaction = undefine
       WHERE session_id = ? AND kind IN ('turn.user', 'session.start') AND json_extract(attrs_json, '$.git_branch') IS NOT NULL
       ORDER BY ts_ms DESC LIMIT 1
     `),
-    originWatermarks: db.prepare('SELECT origin_host, MAX(origin_seq) AS max_origin_seq FROM trace_events GROUP BY origin_host'),
+    // 沿 UNIQUE(origin_host, origin_seq) 逐台设备跳着取：GROUP BY 会把整条索引扫一遍，一轮同步要问好几次
+    originWatermarks: db.prepare(`
+      WITH RECURSIVE hosts(host) AS (
+        SELECT MIN(origin_host) FROM trace_events
+        UNION ALL
+        SELECT (SELECT MIN(origin_host) FROM trace_events WHERE origin_host > host) FROM hosts WHERE host IS NOT NULL
+      )
+      SELECT host AS origin_host, (SELECT MAX(origin_seq) FROM trace_events WHERE origin_host = host) AS max_origin_seq
+      FROM hosts WHERE host IS NOT NULL
+    `),
     searchFts: db.prepare(`
       SELECT te.*, bm25(trace_events_fts) AS rank
       FROM trace_events_fts
@@ -75,9 +83,7 @@ export function createHostDbQueries({ db = undefined, withTransaction = undefine
       LIMIT ?
     `),
     sessionsAll: db.prepare('SELECT * FROM sessions_view WHERE state = ? ORDER BY last_ms DESC LIMIT ?'),
-    sessionsByProject: db.prepare('SELECT * FROM sessions_view WHERE state = ? AND project_id = ? ORDER BY last_ms DESC LIMIT ?'),
     sessionsAnyState: db.prepare('SELECT * FROM sessions_view ORDER BY last_ms DESC LIMIT ?'),
-    sessionsByProjectAnyState: db.prepare('SELECT * FROM sessions_view WHERE project_id = ? ORDER BY last_ms DESC LIMIT ?'),
     patchSessionDisplay: db.prepare(`
       UPDATE sessions_view SET
         title             = CASE WHEN title = '' AND ?1 <> '' THEN ?1 ELSE title END,
@@ -90,30 +96,6 @@ export function createHostDbQueries({ db = undefined, withTransaction = undefine
         AND ((title = '' AND ?1 <> '')
           OR (?2 <> '' AND (first_preview IS NULL OR first_preview = '' OR first_preview = 'agy' OR (last_model IS NOT NULL AND last_model <> '' AND first_preview = 'agy ' || last_model)) AND first_preview IS NOT ?2)
           OR (parent_session_id IS NULL AND ?3 <> ''))
-    `),
-    getSessionLease: db.prepare('SELECT * FROM session_leases WHERE session_id = ?'),
-    insertSessionLease: db.prepare(`
-      INSERT INTO session_leases (
-        session_id, active_host, active_product, lease_epoch, lease_expires_ms,
-        head_event_id, checkpoint_event_id, draft_json, wip_git_ref, wip_base_commit,
-        read_cursors_json, external_ref_json, updated_ms
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `),
-    updateSessionLeaseCas: db.prepare(`
-      UPDATE session_leases SET
-        active_host         = ?,
-        active_product      = ?,
-        lease_epoch         = ?,
-        lease_expires_ms    = ?,
-        head_event_id       = ?,
-        checkpoint_event_id = ?,
-        draft_json          = ?,
-        wip_git_ref         = ?,
-        wip_base_commit     = ?,
-        read_cursors_json   = ?,
-        external_ref_json   = ?,
-        updated_ms          = ?
-      WHERE session_id = ? AND lease_epoch = ?
     `),
     getCollectorCursor: db.prepare('SELECT * FROM collector_cursors WHERE collector_id = ? AND source_path = ?'),
     getCollectorCursorByFile: db.prepare('SELECT * FROM collector_cursors WHERE collector_id = ? AND file_identity = ? ORDER BY updated_ms DESC LIMIT 1'),
@@ -179,7 +161,6 @@ export function createHostDbQueries({ db = undefined, withTransaction = undefine
     `).all(...ids, gapMs))
   }
 
-
   function lastSessionActivityBefore(sessionId, tsMs) {
     return qStmts.lastSessionActivityBefore.get(sessionId, tsMs)?.ts_ms ?? null
   }
@@ -189,22 +170,10 @@ export function createHostDbQueries({ db = undefined, withTransaction = undefine
     return qStmts.sessionGitBranch.get(sessionId)?.git_branch ?? null
   }
 
-  function querySessionsView({ projectId = null, state = 'active', limit = DEFAULT_QUERY_LIMIT } = {}) {
+  function querySessionsView({ state = 'active', limit = DEFAULT_QUERY_LIMIT } = {}) {
     const capped = clampLimit(limit, DEFAULT_QUERY_LIMIT)
-    const anyState = !state || state === 'all'
-    if (anyState) {
-      const rows = projectId
-        ? qStmts.sessionsByProjectAnyState.all(projectId, capped)
-        : qStmts.sessionsAnyState.all(capped)
-      return toPlainRows(rows)
-    }
-    const rows = projectId
-      ? qStmts.sessionsByProject.all(state, projectId, capped)
-      : qStmts.sessionsAll.all(state, capped)
-    return toPlainRows(rows)
+    return toPlainRows(!state || state === 'all' ? qStmts.sessionsAnyState.all(capped) : qStmts.sessionsAll.all(state, capped))
   }
-
-  /** 查询 tickets_view 工单物化列表（按最后更新时间倒序）。 */
 
   function getOriginWatermarks() {
     const map = {}
@@ -212,133 +181,6 @@ export function createHostDbQueries({ db = undefined, withTransaction = undefine
       map[row.origin_host] = Number(row.max_origin_seq)
     }
     return map
-  }
-
-  /** 按 session_id 读 sessions_view 单行（只读），找不到返回 null。 */
-
-  function getSessionLease(sessionId) {
-    if (!sessionId || typeof sessionId !== 'string') return null
-    return toPlainRow(qStmts.getSessionLease.get(sessionId))
-  }
-
-  /** CAS 写入/续期/接管会话软租约：expected_epoch 与库内 lease_epoch 不一致时拒写并返回 conflict。 */
-  function upsertSessionLease(input) {
-    if (!input || typeof input !== 'object') {
-      fail('DESK_LEASE_INVALID', 'lease 参数必须是对象')
-    }
-    const sessionId = nullableText(input.session_id)
-    const activeHost = nullableText(input.active_host)
-    if (!sessionId || !activeHost) {
-      fail('DESK_LEASE_INVALID', 'session_id 与 active_host 为必填项')
-    }
-
-    const expectedEpoch = input.expected_epoch !== undefined
-      ? input.expected_epoch
-      : (input.expectedEpoch !== undefined ? input.expectedEpoch : null)
-    const nowMs = Number.isFinite(input.now_ms) ? Math.trunc(input.now_ms) : Date.now()
-    const ttlMs = Number.isFinite(input.lease_ttl_ms) ? Math.trunc(input.lease_ttl_ms) : DEFAULT_LEASE_TTL_MS
-    const leaseExpiresMs = Number.isFinite(input.lease_expires_ms)
-      ? Math.trunc(input.lease_expires_ms)
-      : nowMs + ttlMs
-
-    db.exec('BEGIN IMMEDIATE')
-    try {
-      const existing = toPlainRow(qStmts.getSessionLease.get(sessionId))
-      if (!existing) {
-        if (expectedEpoch !== null && expectedEpoch !== 0) {
-          db.exec('COMMIT')
-          return {
-            ok: false,
-            conflict: true,
-            code: 'DESK_LEASE_EPOCH_CONFLICT',
-            expected_epoch: expectedEpoch,
-            current_epoch: 0,
-            lease: null,
-          }
-        }
-        const initialEpoch = 1
-        const draftJson = serializeJsonField(input.draft_json, input.draft, '{}', 'draft_json')
-        const readCursorsJson = serializeJsonField(input.read_cursors_json, input.read_cursors, '{}', 'read_cursors_json')
-        const externalRefJson = serializeJsonField(input.external_ref_json, input.external_ref, null, 'external_ref_json')
-        qStmts.insertSessionLease.run(
-          sessionId,
-          activeHost,
-          nullableText(input.active_product),
-          initialEpoch,
-          leaseExpiresMs,
-          nullableText(input.head_event_id),
-          nullableText(input.checkpoint_event_id),
-          draftJson,
-          nullableText(input.wip_git_ref),
-          nullableText(input.wip_base_commit),
-          readCursorsJson,
-          externalRefJson,
-          nowMs,
-        )
-        const lease = toPlainRow(qStmts.getSessionLease.get(sessionId))
-        db.exec('COMMIT')
-        return { ok: true, conflict: false, lease_epoch: initialEpoch, lease }
-      }
-
-      if (expectedEpoch === null || Math.trunc(Number(expectedEpoch)) !== existing.lease_epoch) {
-        db.exec('COMMIT')
-        return {
-          ok: false,
-          conflict: true,
-          code: 'DESK_LEASE_EPOCH_CONFLICT',
-          expected_epoch: expectedEpoch,
-          current_epoch: existing.lease_epoch,
-          active_host: existing.active_host,
-          lease: existing,
-        }
-      }
-
-      const nextEpoch = existing.lease_epoch + 1
-      const draftJson = input.draft_json !== undefined || input.draft !== undefined
-        ? serializeJsonField(input.draft_json, input.draft, existing.draft_json, 'draft_json')
-        : existing.draft_json
-      const readCursorsJson = input.read_cursors_json !== undefined || input.read_cursors !== undefined
-        ? serializeJsonField(input.read_cursors_json, input.read_cursors, existing.read_cursors_json, 'read_cursors_json')
-        : existing.read_cursors_json
-      const externalRefJson = input.external_ref_json !== undefined || input.external_ref !== undefined
-        ? serializeJsonField(input.external_ref_json, input.external_ref, existing.external_ref_json, 'external_ref_json')
-        : existing.external_ref_json
-
-      const res = qStmts.updateSessionLeaseCas.run(
-        activeHost,
-        input.active_product !== undefined ? nullableText(input.active_product) : existing.active_product,
-        nextEpoch,
-        leaseExpiresMs,
-        input.head_event_id !== undefined ? nullableText(input.head_event_id) : existing.head_event_id,
-        input.checkpoint_event_id !== undefined ? nullableText(input.checkpoint_event_id) : existing.checkpoint_event_id,
-        draftJson,
-        input.wip_git_ref !== undefined ? nullableText(input.wip_git_ref) : existing.wip_git_ref,
-        input.wip_base_commit !== undefined ? nullableText(input.wip_base_commit) : existing.wip_base_commit,
-        readCursorsJson,
-        externalRefJson,
-        nowMs,
-        sessionId,
-        existing.lease_epoch,
-      )
-      if (res.changes !== 1) {
-        const latest = toPlainRow(qStmts.getSessionLease.get(sessionId))
-        db.exec('COMMIT')
-        return {
-          ok: false,
-          conflict: true,
-          code: 'DESK_LEASE_EPOCH_CONFLICT',
-          expected_epoch: expectedEpoch,
-          current_epoch: latest?.lease_epoch ?? 0,
-          lease: latest,
-        }
-      }
-      const lease = toPlainRow(qStmts.getSessionLease.get(sessionId))
-      db.exec('COMMIT')
-      return { ok: true, conflict: false, lease_epoch: nextEpoch, lease }
-    } catch (error) {
-      db.exec('ROLLBACK')
-      throw error
-    }
   }
 
   /** 读取采集器持久化游标，不存在返回 null。 */
@@ -372,8 +214,6 @@ export function createHostDbQueries({ db = undefined, withTransaction = undefine
     )
   }
 
-  /** 删除指定采集器游标。 */
-
   function pluginKvGet(pluginId, nsKey) {
     if (!pluginId || !nsKey) fail('DESK_PLUGIN_KV_INVALID', 'pluginId 与 nsKey 不能为空')
     const row = qStmts.kvGet.get(String(pluginId), String(nsKey))
@@ -395,7 +235,6 @@ export function createHostDbQueries({ db = undefined, withTransaction = undefine
     qStmts.kvSet.run(String(pluginId), String(nsKey), serialized, Math.trunc(nowMs))
   }
 
-
   return {
     searchEventsFts,
     patchSessionDisplay,
@@ -404,8 +243,6 @@ export function createHostDbQueries({ db = undefined, withTransaction = undefine
     getSessionGitBranch,
     querySessionsView,
     getOriginWatermarks,
-    getSessionLease,
-    upsertSessionLease,
     getCollectorCursor,
     getCollectorCursorByFile,
     upsertCollectorCursor,

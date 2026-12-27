@@ -24,7 +24,7 @@ import { redactEgressJson } from './lib/egress-redact.mjs'
 import { randomSpanId, randomTraceId } from './lib/trace-ids.mjs'
 import { ulid } from './lib/ulid.mjs'
 import { buildBoardSummary, projectSessions } from './projections/board-summary.mjs'
-import { createSseHub } from './sse-hub.mjs'
+import { createSseHub, SSE_REPLAY_LIMIT } from './sse-hub.mjs'
 import { createSyncDeltaEngine, decodeSyncBody, gzipJson } from './sync-delta.mjs'
 import { probeTailscaleStatus } from './tailscale.mjs'
 import { rankTopicCandidates, TOPIC_STRONG_CANDIDATE_SCORE } from './topic-candidates.mjs'
@@ -34,6 +34,11 @@ const DEFAULT_DIST_DIR = path.resolve(__dirname, '..', 'dist')
 const YUNNA_VERSION = typeof pkg?.version === 'string' && pkg.version ? pkg.version : '0.1.0'
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024
+// 事件列表与实时推送用同一组列
+const EVENT_COLUMNS = `seq AS id, seq, event_id, trace_id, span_id, parent_span_id, origin_host, origin_seq,
+  source_kind, source_app, project_id, session_id, kind, actor, provider, model,
+  status, ts_ms, duration_ms, billing_source, tokens_in, tokens_out,
+  tokens_cache_rd, tokens_cache_wr, tokens_reasoning, cost_usd, summary_text, attrs_json`
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -163,7 +168,20 @@ export function createYunnaServer({
     activity: (ts,selected) => readFleetActivity(hostDb.db, ts,selected),
   })
   const resolveProject = createProjectResolver()
-  const sseHub = createSseHub()
+
+  // 看板和用量汇总要扫几万行。库没有新写入（本连接看 total_changes，别的进程看 data_version）且仍在同一分钟内，直接用上一份
+  const dbStamp = hostDb.db.prepare('SELECT total_changes() AS own, data_version AS others FROM pragma_data_version')
+  const summaries = new Map()
+  function reuseSummary(key, build) {
+    const { own, others } = dbStamp.get()
+    const stamp = `${own}:${others}:${Math.floor(now() / 60_000)}`
+    const kept = summaries.get(key)
+    if (kept?.stamp === stamp) return kept.value
+    const value = build()
+    if (summaries.size >= 4) summaries.clear()
+    summaries.set(key, { stamp, value })
+    return value
+  }
 
   function enrichEventsAttribution(rawRows) {
     if (!Array.isArray(rawRows) || rawRows.length === 0 || !hostDb?.db) return rawRows
@@ -272,16 +290,15 @@ export function createYunnaServer({
     })
   }
 
-  const onEventsCommitted = (events, meta = {}) => {
-    if (!Array.isArray(events) || events.length === 0) return
-    sseHub.publishTraceEvents(enrichEventsAttribution(events), meta)
-  }
-
-  const syncEngine = createSyncDeltaEngine({
-    hostDb,
-    sseHub,
-    onEventsCommitted,
+  const newestSeq = hostDb.db.prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM trace_events')
+  const newestAfter = hostDb.db.prepare(`SELECT ${EVENT_COLUMNS} FROM trace_events WHERE seq > ? ORDER BY seq DESC LIMIT ${SSE_REPLAY_LIMIT}`)
+  const sseHub = createSseHub({
+    latestId: () => newestSeq.get().seq,
+    eventsAfter: seq => enrichEventsAttribution(newestAfter.all(seq).reverse()),
   })
+  const onEventsCommitted = sseHub.announce
+
+  const syncEngine = createSyncDeltaEngine({ hostDb, onEventsCommitted })
 
   function isSyncAuthorized(req) {
     const cfg = readConfig(yunnaHome, { cached: true, now })
@@ -402,7 +419,8 @@ export function createYunnaServer({
       // 1. Health
       if (routeId === 'health') {
         const cfg = readConfig(yunnaHome, { cached: true, now })
-        const totalEvents = Number(hostDb.db.prepare('SELECT COUNT(*) AS cnt FROM trace_events').get()?.cnt ?? 0)
+        const counts = hostDb.db.prepare(`SELECT (SELECT COUNT(*) FROM trace_events) AS events,
+          (SELECT COUNT(*) FROM sessions_view WHERE state = 'active') AS sessions`).get()
         return sendJson(res, 200, {
           ok: true,
           service: 'yunna',
@@ -410,8 +428,8 @@ export function createYunnaServer({
           host_id: hostDb.hostId,
           role: cfg.sync?.role || 'standalone',
           uptime_ms: Math.max(0, now() - startedAtMs),
-          events_count: totalEvents,
-          sessions_count: hostDb.querySessionsView({ limit: 5000 }).length,
+          events_count: counts?.events,
+          sessions_count: counts?.sessions,
           sse: sseHub.stats(),
           config_warning: getConfigWarning(yunnaHome, { publicOnly: true }),
         }, cors)
@@ -530,7 +548,8 @@ export function createYunnaServer({
       // 6. Board summary
       if (routeId === 'board.summary') {
         const windowHours = parseIntParam(url, 'window_hours', 168, { min: 1, max: 24 * 90 })
-        return sendJson(res, 200, buildBoardSummary(hostDb, pricingService, resolveProject, { windowHours, nowMs: now() }), cors)
+        return sendJson(res, 200, reuseSummary(`board:${windowHours}`,
+          () => buildBoardSummary(hostDb, pricingService, resolveProject, { windowHours, nowMs: now() })), cors)
       }
 
       if (routeId === 'fleet.status') {
@@ -629,7 +648,7 @@ export function createYunnaServer({
           attrs_json: JSON.stringify({ parent_session_id: parentSessionId }),
         }
         hostDb.appendEventsBatch([ev])
-        onEventsCommitted([ev], { is_replayed: false })
+        onEventsCommitted()
         return sendJson(res, 200, { ok: true, session_id: sessionId, parent_session_id: parentSessionId }, cors)
       }
 
@@ -654,7 +673,7 @@ export function createYunnaServer({
         const where = ["kind NOT LIKE 'gov.%'"]
         const params = []
         if (sourceApp) { where.push('source_app = ?'); params.push(sourceApp) }
-        if (originHost) { where.push('origin_host = ?'); params.push(originHost) }
+        if (originHost) { where.push('+origin_host = ?'); params.push(originHost) } // + 号不走主机索引：走了要给整台机器的事件排序
         if (sessionId) { where.push('session_id = ?'); params.push(sessionId) }
         if (status) { where.push('status = ?'); params.push(status) }
         if (kind) { where.push('kind = ?'); params.push(kind) }
@@ -673,11 +692,7 @@ export function createYunnaServer({
           }
         }
         const rows = hostDb.db.prepare(`
-          SELECT seq AS id, seq, event_id, trace_id, span_id, parent_span_id, origin_host, origin_seq,
-                 source_kind, source_app, project_id, session_id, kind, actor, provider, model,
-                 status, ts_ms, duration_ms, billing_source, tokens_in, tokens_out,
-                 tokens_cache_rd, tokens_cache_wr, tokens_reasoning, cost_usd, summary_text, attrs_json
-          FROM trace_events
+          SELECT ${EVENT_COLUMNS} FROM trace_events
           WHERE ${where.join(' AND ')}
           ORDER BY ts_ms DESC, seq DESC
           LIMIT ?
@@ -692,16 +707,17 @@ export function createYunnaServer({
         const days = parseIntParam(url, 'days', 30, { min: 1, max: 365 })
         const projectId = url.searchParams.get('project_id') || null
         const sourceApp = url.searchParams.get('source_app') || null
-        const untilMs = now()
-        const sinceMs = untilMs - days * 24 * 3_600_000
-        const analytics = queryCacheAnalytics(hostDb, pricingService, { sinceMs, untilMs, projectId, sourceApp, resolveProject })
-        return sendJson(res, 200, {
-          days,
-          since_ms: sinceMs,
-          until_ms: untilMs,
-          pricing_validated_at: pricingService?.getCatalog?.()?.validated_at ?? null,
-          ...analytics,
-        }, cors)
+        return sendJson(res, 200, reuseSummary(`usage:${JSON.stringify([days, projectId, sourceApp])}`, () => {
+          const untilMs = now()
+          const sinceMs = untilMs - days * 24 * 3_600_000
+          return {
+            days,
+            since_ms: sinceMs,
+            until_ms: untilMs,
+            pricing_validated_at: pricingService?.getCatalog?.()?.validated_at ?? null,
+            ...queryCacheAnalytics(hostDb, pricingService, { sinceMs, untilMs, projectId, sourceApp, resolveProject }),
+          }
+        }), cors)
       }
 
       if (routeId === 'pricing.refresh') {
@@ -714,18 +730,13 @@ export function createYunnaServer({
         const payload = await readJsonBody(req)
         const normalized = normalizeOtlpTracesPayload(payload, {
           originHost: hostDb.hostId,
-          priceUsage: pricingService ? (model, usage) => pricingService.priceUsage(model, usage) : null,
         })
         const ingested = ingestNormalized(hostDb, normalized)
-        const insertedEvents = ingested.events?.inserted ?? 0
-        const insertedLinks = ingested.links?.inserted ?? 0
-        if (insertedEvents > 0 && normalized.events.length > 0) {
-          onEventsCommitted(normalized.events, { is_replayed: false })
-        }
+        if (ingested.events.inserted > 0) onEventsCommitted()
         return sendJson(res, 200, {
           partialSuccess: {},
-          ingested_events: insertedEvents,
-          ingested_links: insertedLinks,
+          ingested_events: ingested.events.inserted,
+          ingested_links: ingested.links.inserted,
         }, cors)
       }
 
@@ -775,7 +786,8 @@ export function createYunnaServer({
           }
         }
         const limit = parseIntParam(url, 'limit', body.limit ?? 500, { min: 1, max: 2000 })
-        const delta = syncEngine.pullDelta({ cursors, limit })
+        const includeLinks = !['0', 'leases'].includes(url.searchParams.get('include_state') ?? '')
+        const delta = syncEngine.pullDelta({ cursors, limit, includeLinks })
         const acceptGzip = String(req.headers['accept-encoding'] || '').includes('gzip')
         if (acceptGzip) {
           const gz = await gzipJson(delta)
@@ -789,10 +801,8 @@ export function createYunnaServer({
         if (!isSyncAuthorized(req)) return sendJson(res, 401, { error: 'Invalid sync token' }, cors)
         const raw = await readRawBody(req)
         const payload = await decodeSyncBody(raw, req.headers['content-encoding'])
-        // Explicitly ignore incoming leases (read-only event aggregation only)
         const applied = await syncEngine.applyIncomingDelta(payload.events ?? [], {
-          peerHost: payload.host ?? null,
-          sessionLeases: [],
+          peerHost: payload.peer_host ?? null,
           traceLinks: Array.isArray(payload.trace_links) ? payload.trace_links : [],
         })
         return sendJson(res, 200, applied, cors)
@@ -849,7 +859,9 @@ export function createYunnaServer({
 
   async function close() {
     sseHub.close()
-    await new Promise(resolve => server.close(() => resolve()))
+    const closed = new Promise(resolve => server.close(() => resolve()))
+    server.closeAllConnections() // 不等进行中的请求：机队探测要好几秒，桌面壳退出时只等 2 秒
+    await closed
   }
 
   return {

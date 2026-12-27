@@ -180,15 +180,15 @@ function createReader(db, tables) {
   }
 
   // 两头的会话号：有会话级事件的按 span 找；Claude 没有会话级事件，关联的 evidence 里直接带着两个会话号。
-  // CROSS JOIN 让小表 trace_links 在外层，大表 trace_events 按 span_id 索引查
+  // CROSS JOIN 让小表 trace_links 在外层，大表 trace_events 走 idx_te_session_span（条件要与索引的 WHERE 一字不差）
   const linkParents = new Map()
   if (tables.has('trace_links')) {
     for (const row of db.prepare(`
       SELECT parent_sid, child_sid FROM (
         SELECT te_from.session_id AS parent_sid, te_to.session_id AS child_sid, tl.created_ms AS created_ms
         FROM trace_links tl
-        CROSS JOIN trace_events te_from ON te_from.span_id = tl.from_span_id
-        CROSS JOIN trace_events te_to   ON te_to.span_id   = tl.to_span_id
+        CROSS JOIN trace_events te_from ON te_from.span_id = tl.from_span_id AND te_from.kind IN ('session.start', 'session.created')
+        CROSS JOIN trace_events te_to   ON te_to.span_id   = tl.to_span_id   AND te_to.kind   IN ('session.start', 'session.created')
         WHERE tl.relation IN ('forked_from', 'spawned_subagent')
           AND te_from.session_id IS NOT NULL AND te_to.session_id IS NOT NULL
           AND te_from.session_id <> te_to.session_id
@@ -727,9 +727,7 @@ function recallFleet(file, env, now) {
 async function getFleetStatus(getFleet, args) {
   if (args.postflight != null && !['colab', 'flow'].includes(args.postflight)) throw new RangeError('invalid postflight')
   const { archive_candidates = [], archive_prompt, ...status } = await getFleet({ refresh: args.refresh === true, postflight: args.postflight ?? null })
-  return { ...status, archive_candidates: archive_candidates.map(({ project_id, files }) => ({
-    project_id, file_count: files.length, bytes: files.reduce((sum,file) => sum + file.bytes, 0),
-  })) }
+  return { ...status, archive_candidates: archive_candidates.map(({ project_id, file_count, bytes }) => ({ project_id, file_count, bytes })) }
 }
 
 async function getRecommendation(getFleet, args) {

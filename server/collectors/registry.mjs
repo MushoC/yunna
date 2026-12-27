@@ -68,9 +68,9 @@ export function createCollectorRegistry(plugins = createBuiltinCollectors()) {
     return map.get(id) ?? null
   }
 
-  function detectAll({ homeDir = os.homedir(), enabledMap = null } = {}) {
+  function detectAll({ homeDir = os.homedir(), enabledMap = null, recentWindowMs = undefined } = {}) {
     return list().map(plugin => {
-      const detected = plugin.detect({ homeDir })
+      const detected = plugin.detect({ homeDir, recentWindowMs })
       const defaultEnabled = detected.found
       const enabled = enabledMap && Object.hasOwn(enabledMap, plugin.id)
         ? Boolean(enabledMap[plugin.id])
@@ -107,7 +107,7 @@ export function startCollectorManager({
   watch = true,
   onEventsCommitted = null,
 } = {}) {
-  const detected = registry.detectAll({ homeDir })
+  const detected = registry.detectAll({ homeDir, recentWindowMs: 0 })
   const enabledSet = enabledIds ? new Set(enabledIds) : new Set(detected.filter(d => d.found).map(d => d.id))
   const resolveProject = createProjectResolver({ homeDir })
   const resolveProjectId = raw => resolveProject(raw, raw)
@@ -115,7 +115,6 @@ export function startCollectorManager({
   const jsonlPlugins = []
   const customWatchers = []
   const watchers = []
-  const activeRoots = []
 
   const tailer = new IncrementalFileTailer({
     hostDb,
@@ -134,7 +133,6 @@ export function startCollectorManager({
       jsonlPlugins.push({ plugin, roots: existingRoots })
       for (const r of existingRoots) {
         pluginByRoot.push({ root: path.resolve(r.path), plugin })
-        activeRoots.push({ collectorId: plugin.id, path: r.path })
       }
     } else if (plugin.kind === 'custom') {
       const w = plugin.createWatcher({
@@ -148,13 +146,8 @@ export function startCollectorManager({
         onEventsCommitted,
       })
       customWatchers.push({ plugin, watcher: w })
-      for (const r of existingRoots) {
-        activeRoots.push({ collectorId: plugin.id, path: r.path })
-      }
     }
   }
-
-  const priceUsage = pricingService ? (model, usage) => pricingService.priceUsage(model, usage) : null
 
   async function ingestJsonlFile(filePath, plugin) {
     if (plugin.shouldIncludeFile && !plugin.shouldIncludeFile(filePath)) return { committed: 0 }
@@ -162,20 +155,18 @@ export function startCollectorManager({
     let pendingLinks = []
     let totalCommitted = 0
 
-    // 写入攒下的一批；有新插入时返回这批事件（提交后再推给订阅方）
+    // 写入攒下的一批，返回新入库的条数（提交后再通知订阅方去库里取）
     const writeBatch = () => {
-      if (pendingEvents.length === 0 && pendingLinks.length === 0) return null
-      const events = pendingEvents
-      const res = ingestNormalized(hostDb, { events, links: pendingLinks })
+      const { events } = ingestNormalized(hostDb, { events: pendingEvents, links: pendingLinks })
       pendingEvents = []
       pendingLinks = []
-      totalCommitted += res.events?.inserted ?? 0
-      return events.length > 0 && (res.events?.inserted ?? 0) > 0 ? events : null
+      totalCommitted += events.inserted
+      return events.inserted
     }
-    const notify = events => {
-      if (!events || !onEventsCommitted) return
+    const notify = inserted => {
+      if (inserted === 0 || !onEventsCommitted) return
       try {
-        onEventsCommitted(events, { is_replayed: false })
+        onEventsCommitted()
       } catch (err) {
         console.warn(`[yunna-collector] onEventsCommitted failed: ${err instanceof Error ? err.message : String(err)}`)
       }
@@ -188,7 +179,6 @@ export function startCollectorManager({
             originHost: hostId,
             parserState: meta.parserState,
             pricing: pricingService,
-            priceUsage,
             resolveProjectId,
             rawRef: { path: filePath, line: meta.lineNo, offset: meta.byteOffset },
           })
@@ -238,12 +228,12 @@ export function startCollectorManager({
 
     for (const { plugin, roots } of jsonlPlugins) {
       for (const r of roots) {
-        const files = collectRecentFiles(r.path, {
+        const files = await collectRecentFiles(r.path, {
           cutoffMs,
           maxDepth: HOT_SCAN_MAX_DEPTH,
           filter: f => !plugin.shouldIncludeFile || plugin.shouldIncludeFile(f),
         })
-        for (const f of files) {
+        for (const { path: f } of files) {
           if (closed) return
           try {
             await ingestJsonlFile(f, plugin)
@@ -323,8 +313,6 @@ export function startCollectorManager({
   }
 
   return {
-    activeRoots,
-    enabledCollectors: [...enabledSet],
     bootstrap,
     startWatchers,
     close,

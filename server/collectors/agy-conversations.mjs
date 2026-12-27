@@ -3,9 +3,7 @@
 // Storage layout (~/.gemini/antigravity-cli or ~/.gemini/antigravity):
 //   - conversation_summaries.db: metadata table (title, preview, step_count, workspace_uris,
 //     last_modified_time, parent_conversation_id).
-//   - conversations/<uuid>.db: per-conversation SQLite with protobuf steps:
-//       step_type 14 (user message): field 19 -> field 2
-//       step_type 15 (assistant reply): field 20 -> field 1
+//   - conversations/<uuid>.db: per-conversation SQLite with protobuf steps (step_type 14 = user message, 15 = assistant reply)
 // Read-only opening discipline:
 //   - Active non-empty -wal -> open standard read-only so in-flight turns remain visible.
 //   - Missing or empty -wal -> open with immutable=1 so no -shm/-wal files are created.
@@ -17,10 +15,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { fail } from '../lib/errors.mjs'
 
 export const AGY_SUMMARIES_DB = 'conversation_summaries.db'
-export const AGY_USER_STEP = 14
-export const AGY_REPLY_STEP = 15
-const AGY_USER_PATH = [19, 2] // 用户步：字段 19 → 字段 2
-const AGY_REPLY_PATH = [20, 1] // 助手步：字段 20 → 字段 1
+const AGY_NO_USAGE_STEPS = new Set([14, 132]) // 用户步与工具步从不带用量（实测 3.1 万步），卡住也不必等
+const AGY_REREAD_TAIL = 20 // 改写上一条消息会原位替换末尾几步、总步数不变，所以末尾这几步每次都重读
 const AGY_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SUMMARY_COLUMNS = ['conversation_id', 'title', 'preview', 'step_count', 'last_modified_time', 'workspace_uris', 'parent_conversation_id', 'last_user_input_time']
 
@@ -168,57 +164,46 @@ function protoPath(buf, fields) {
   return cur
 }
 
-/**
- * 一段 agy 对话的文字 → [{ step, role: 'user' | 'assistant', text }]（按步号排）；对话库不在 → null。
- * 步的 protobuf 解不开、或者有用户步却一条文字都没解出来 → 抛 DESK_SESSION_FORMAT_UNKNOWN（续接要原文，不能当成空对话接着聊）。
- */
-export function readAgySteps(root, id) {
-  if (!root || !AGY_ID_RE.test(String(id))) return null
-  const handle = openReadOnly(path.join(root, 'conversations', `${id}.db`))
-  if (!handle) return null
-  try {
-    const rows = query(handle, 'SELECT idx, step_type, step_payload FROM steps WHERE step_type IN (?, ?) ORDER BY idx', AGY_USER_STEP, AGY_REPLY_STEP)
-    const steps = []
-    let userSteps = 0
-    for (const row of rows) {
-      const isUser = row.step_type === AGY_USER_STEP
-      if (isUser) userSteps += 1
-      const payload = row.step_payload instanceof Uint8Array ? Buffer.from(row.step_payload) : Buffer.alloc(0)
-      const field = protoPath(payload, isUser ? AGY_USER_PATH : AGY_REPLY_PATH)
-      if (field === null) unknown(handle.file, `第 ${row.idx} 步的内容解不开（不是认得的 protobuf）`)
-      const text = field ? field.toString('utf8').trim() : ''
-      if (text) steps.push({ step: row.idx, role: isUser ? 'user' : 'assistant', text })
-    }
-    if (userSteps && !steps.some(step => step.role === 'user')) unknown(handle.file, `${userSteps} 个用户步里一条文字都没解出来，agy 的存储格式可能变了`)
-    return steps
-  } finally {
-    handle.db.close()
-  }
-}
-
 // Extract per-call model usage from steps.metadata & gen_metadata protobuf blobs.
 //   steps.metadata field 1 = start timestamp (sec/nsec), field 8 = end timestamp,
 //   field 9 = usage block (1 model enum, 2 uncached input, 3 total output incl. reasoning, 5 cache read, 7 call id).
 //   gen_metadata.data maps model enum (field 1 -> 4 -> 1) to model name (field 3 -> 28).
 // Returns [{ ts, duration_ms, key, model, usage }] or null when the conversation DB is absent.
-export function readAgyCallUsage(file) {
+//
+// `progress` = { from, mark, names } makes repeated reads of one conversation incremental. A model step is written before its
+// usage arrives, so `from` never passes the first step that may still get one (no usage, no end time), nor the last few steps.
+// `mark` is the metadata of the last skipped step. If it changed, the conversation was rewound (and may have grown back): start over.
+export function readAgyCallUsage(file, progress = { from: 0, mark: undefined, names: new Map() }) {
   const handle = openReadOnly(file)
   if (!handle) return null
   try {
-    const names = new Map()
-    for (const row of query(handle, 'SELECT data FROM gen_metadata')) {
-      const data = row.data instanceof Uint8Array ? Buffer.from(row.data) : Buffer.alloc(0)
-      const usage = protoPath(data, [1, 4])
-      const name = protoPath(data, [3, 28])
-      const id = usage ? protoVarint(usage, 1) : null
-      if (Number.isInteger(id) && name) names.set(id, name.toString('utf8'))
+    const markBefore = idx => query(handle, 'SELECT hex(metadata) AS mark FROM steps WHERE idx = ?', idx - 1)[0]?.mark
+    if (progress.from > 0 && markBefore(progress.from) !== progress.mark) progress.from = 0
+    let namesRead = false
+    const modelOf = id => {
+      if (!progress.names.has(id) && !namesRead) {
+        namesRead = true
+        for (const row of query(handle, 'SELECT data FROM gen_metadata')) {
+          const data = row.data instanceof Uint8Array ? Buffer.from(row.data) : Buffer.alloc(0)
+          const usage = protoPath(data, [1, 4])
+          const name = protoPath(data, [3, 28])
+          const key = usage ? protoVarint(usage, 1) : null
+          if (Number.isInteger(key) && name) progress.names.set(key, name.toString('utf8'))
+        }
+      }
+      return progress.names.get(id) ?? null
     }
     const calls = []
-    for (const row of query(handle, 'SELECT idx, metadata FROM steps ORDER BY idx')) {
+    let open = null
+    let last = -1
+    for (const row of query(handle, 'SELECT idx, step_type, metadata FROM steps WHERE idx >= ? ORDER BY idx', progress.from)) {
+      last = row.idx
       const meta = row.metadata instanceof Uint8Array ? Buffer.from(row.metadata) : null
-      if (!meta) continue
-      const usage = protoField(meta, 9)
-      if (!usage) continue
+      const usage = meta ? protoField(meta, 9) : null
+      if (!usage) {
+        if (open === null && !AGY_NO_USAGE_STEPS.has(row.step_type) && !(meta && protoField(meta, 8))) open = row.idx
+        continue
+      }
       const started = protoField(meta, 1)
       const seconds = started ? protoVarint(started, 1) : null
       if (!Number.isInteger(seconds)) unknown(handle.file, `第 ${row.idx} 步有用量但没有时间`)
@@ -232,11 +217,13 @@ export function readAgyCallUsage(file) {
         ts,
         duration_ms: endMs !== null && endMs >= ts ? endMs - ts : null,
         key: key ? key.toString('utf8') : `step:${row.idx}`,
-        model: names.get(protoVarint(usage, 1)) ?? null,
+        model: modelOf(protoVarint(usage, 1)),
         // Gemini 没有缓存写入费：cache_create 记 null（记 0 会因为价目表里 Gemini 没配缓存写入价而整行估不了）
         usage: { input: count(2), output: count(3), cache_read: count(5), reasoning: count(9), cache_create: null },
       })
     }
+    progress.from = Math.max(0, Math.min(open ?? last + 1, last + 1 - AGY_REREAD_TAIL))
+    progress.mark = markBefore(progress.from)
     return calls
   } finally {
     handle.db.close()

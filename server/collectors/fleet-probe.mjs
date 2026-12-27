@@ -97,7 +97,7 @@ sysctl -n hw.memsize
 memory_pressure
 sysctl vm.swapusage
 printf '::model\n'
-system_profiler SPHardwareDataType -json | awk -F'"' '/"machine_name"/ {print $4; exit}'
+if [[ "$1" == model ]]; then system_profiler SPHardwareDataType -json | awk -F'"' '/"machine_name"/ {print $4; exit}'; fi
 printf '::disks\n'
 df -Pk -l | awk 'NR == 1 || $NF == "/" || $0 ~ / \/Volumes\//'
 printf '::processes\n'
@@ -362,11 +362,12 @@ async function hostCommand(host, script, args, signal, run) {
   ], signal)
 }
 
+// `host.role` skips the model lookup once it is known.
 export async function probeDevice(host, signal, run = runCommand) {
   const win = host.os === 'windows'
   const roots = inventoryRoots(host)
   const [metrics, disk] = await Promise.allSettled([
-    hostCommand(host, win ? WINDOWS_METRICS : MAC_METRICS, [], signal, run)
+    hostCommand(host, win ? WINDOWS_METRICS : MAC_METRICS, host.role ? [] : ['model'], signal, run)
       .then(win ? parseWindowsMetrics : parseMacMetrics),
     boundedProbe(inner => {
       return hostCommand(host, win ? windowsInventory(roots) : MAC_INVENTORY,
@@ -375,7 +376,7 @@ export async function probeDevice(host, signal, run = runCommand) {
   ])
   if (metrics.status === 'rejected') throw metrics.reason
   return redactEgressJson({
-    ...metrics.value,
+    ...metrics.value, role: host.role || metrics.value.role,
     ...(disk.status === 'fulfilled' ? disk.value : { inventory: [], inventory_complete: false }),
   }).value
 }

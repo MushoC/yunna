@@ -259,9 +259,12 @@ export function createProjectResolver({ homeDir = os.homedir(), ttlMs = 60_000 }
 
   return function resolveProject(rawProjectId, cwd = null) {
     const knownProjects = getKnownProjects()
-    const cleanCwd = typeof cwd === 'string' && cwd.startsWith('file://')
-      ? decodeURIComponent(cwd.replace(/^file:\/\//, ''))
-      : cwd
+    let cleanCwd = cwd
+    if (typeof cwd === 'string' && cwd.startsWith('file://')) {
+      cleanCwd = cwd.slice(7)
+      // 百分号残缺（file:///x/50%off）就原样用。库只增不改，抛错会让含这一行的查询从此都失败
+      try { cleanCwd = decodeURIComponent(cleanCwd) } catch (err) { if (!(err instanceof URIError)) throw err }
+    }
     const gitRoot = cleanCwd ? lookupGitMain(cleanCwd) : null
 
     for (const candidate of [rawProjectId, gitRoot, cleanCwd]) {

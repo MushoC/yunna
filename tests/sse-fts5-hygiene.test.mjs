@@ -15,7 +15,7 @@ import { openHostDb, randomSpanId, randomTraceId } from '../server/core-db/host-
 import { ulid } from '../server/lib/ulid.mjs'
 import { callRecallTool } from '../server/recall-mcp.mjs'
 import { createYunnaServer } from '../server/server.mjs'
-import { createSseHub } from '../server/sse-hub.mjs'
+import { createSseHub, SSE_REPLAY_LIMIT } from '../server/sse-hub.mjs'
 import { subscribeLiveStream } from '../src/lib/stream-client.ts'
 
 const FAKE_KEY = ['sk', 'proj', 'abcdef1234567890abcdef1234'].join('-')
@@ -196,6 +196,66 @@ test('local observer: events-only SSE triggers a two-day summary with separate l
   }
 })
 
+test('SSE: a reconnecting client gets the committed rows it missed from the database, even across a server restart', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'yunna-replay-'))
+  const hostDb = openHostDb({ dbPath: ':memory:', hostId: 'hygiene-host' })
+  const start = async () => {
+    const server = createYunnaServer({ hostDb, yunnaHome: home, homeDir: home, port: 0 })
+    return { server, ...(await server.listen()) }
+  }
+  const ids = client => [...client.text().matchAll(/^id: (\d+)$/gm)].map(m => Number(m[1]))
+  let { server, port } = await start()
+  let client
+  try {
+    const [a, b, c] = seedEvents(Date.now())
+    // A badly escaped file URI must not break the stream or, worse, end the process after the header is sent.
+    hostDb.appendEventsBatch([a, { ...b, project_id: null, attrs: { cwd: ['file://', 'home', 'me', 'Projects', '中文', '50%off'].join('/') } }])
+    server.onEventsCommitted()
+    client = await openRawStream(port, 'Last-Event-ID: 1\r\n')
+    await waitFor(() => ids(client).length === 1, { label: 'missed row' })
+    assert.deepEqual(ids(client), [2])
+    assert.match(client.text(), /"resolved_project":"中文"/)
+    client.socket.destroy()
+    await server.close()
+
+    ;({ server, port } = await start())
+    hostDb.appendEventsBatch([c])
+    client = await openRawStream(port, 'Last-Event-ID: 2\r\n')
+    await waitFor(() => ids(client).length === 1, { label: 'row committed around the restart' })
+    server.onEventsCommitted()
+    hostDb.appendEventsBatch([{ ...c, event_id: ulid(Date.now()) }])
+    server.onEventsCommitted()
+    await waitFor(() => ids(client).length === 2, { label: 'live row' })
+    assert.deepEqual(ids(client), [3, 4], 'each row arrives once')
+    assert.doesNotMatch(client.text(), new RegExp(FAKE_KEY))
+
+    const more = n => hostDb.appendEventsBatch(Array.from({ length: n }, () => ({ ...c, event_id: ulid(Date.now()) })))
+    more(250)
+    server.onEventsCommitted()
+    await waitFor(() => ids(client).at(-1) === 254, { label: 'a commit larger than one replay' })
+    assert.equal(ids(client).length, 2 + SSE_REPLAY_LIMIT)
+    assert.equal(countFrames(client.text(), 'resync.required'), 1, 'a live client learns about the gap')
+    client.socket.destroy()
+    client = await openRawStream(port, 'Last-Event-ID: 4\r\n')
+    await waitFor(() => ids(client).at(-1) === 254, { label: 'the newest missed rows' })
+    assert.deepEqual([ids(client)[0], countFrames(client.text(), 'resync.required')], [255 - SSE_REPLAY_LIMIT, 1])
+  } finally {
+    client?.socket.destroy()
+    await server.close()
+    hostDb.close()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('SSE hub: a failing replay read surfaces before the response starts', () => {
+  const hub = createSseHub({ eventsAfter: () => { throw new Error('database unavailable') } })
+  const res = Object.assign(new EventEmitter(), { writeHead: () => assert.fail('header sent'), write: () => assert.fail('body sent') })
+  const req = Object.assign(new EventEmitter(), { headers: { 'last-event-id': '1' } })
+  assert.throws(() => hub.handleStream(req, res, new URL('http://127.0.0.1/api/v1/stream')), /database unavailable/)
+  assert.equal(hub.stats().active_clients, 0)
+  hub.close()
+})
+
 test('SSE hub: 100 abrupt disconnects release subscriptions, heartbeat timer and req/res listeners', async () => {
   const { hub, conns, port, stop } = await startHubServer({ heartbeatMs: 20 })
   try {
@@ -277,18 +337,23 @@ test('SSE hub: a stalled consumer is dropped with bounded backlog; writes to des
   }
 })
 
-test('SSE: yunnaServer.close() ends every live stream, stops the heartbeat and resolves promptly', async () => {
+test('SSE: yunnaServer.close() ends every live stream and in-flight request, stops the heartbeat and resolves promptly', async () => {
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'yunna-sse-close-'))
   const hostDb = openHostDb({ dbPath: ':memory:', hostId: 'hygiene-host' })
-  const yunnaServer = createYunnaServer({ hostDb, yunnaHome: tmpHome, homeDir: tmpHome, port: 0 })
+  const probing = Promise.withResolvers()
+  const probeFleet = () => { probing.resolve(undefined); return new Promise(() => {}) }
+  const yunnaServer = createYunnaServer({ hostDb, yunnaHome: tmpHome, homeDir: tmpHome, port: 0, probeFleet })
   try {
-    const { port } = await yunnaServer.listen()
+    const { port, url } = await yunnaServer.listen()
+    const slowRequest = assert.rejects(fetch(url + '/api/v1/fleet'))
+    await probing.promise
     const clients = []
     for (let i = 0; i < 5; i += 1) clients.push(await openRawStream(port))
     assert.equal(yunnaServer.sseHub.stats().active_clients, 5)
     const socketsClosed = Promise.all(clients.map(c => new Promise(resolve => c.socket.once('close', resolve))))
     await withTimeout(yunnaServer.close(), 2000, 'yunnaServer.close()')
     await withTimeout(socketsClosed, 2000, 'client sockets closing')
+    await slowRequest
     const stats = yunnaServer.sseHub.stats()
     assert.equal(stats.active_clients, 0)
     assert.equal(stats.heartbeat_active, false)

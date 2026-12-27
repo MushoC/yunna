@@ -356,15 +356,44 @@ test('lazy single-flight probes expire at 30s and one rejected or hanging host d
   assert.equal(aborted, 2)
 })
 
+test('the Mac model is looked up once per process and a role from settings is not remembered', async t => {
+  const yunnaHome = await tempHome(t)
+  let lookups = 0
+  let stamp = NOW
+  const status = createFleet({
+    yunnaHome, homeDir: yunnaHome, platform: 'darwin', hostId: 'book', now: () => stamp,
+    probeTailscale: async () => ({ peers: [] }),
+    run: async (bin, args) => {
+      if (!args.some(arg => arg.includes('memory_pressure'))) return cli(bin, args)
+      if (args.at(-1) !== 'model') return sampleMac.replace('MacBook Pro\n', '')
+      lookups++
+      return sampleMac
+    },
+  })
+  const role = async seconds => { stamp = NOW + seconds * 1000; return (await status()).devices[0].role }
+  await writeFile(path.join(yunnaHome, 'fleet.json'), JSON.stringify({ hosts: [{ id: 'book', local: true, role: 'mac_mini' }] }))
+  assert.equal(await role(0), 'mac_mini')
+  await rm(path.join(yunnaHome, 'fleet.json'))
+  for (const s of [1, 31, 61, 91]) assert.equal(await role(s), 'macbook')
+  assert.equal(lookups, 1)
+})
+
 test('a concurrent postflight always runs a fresh check and cannot reuse a pending preflight', async t => {
   const yunnaHome = await tempHome(t)
   await writeFile(path.join(yunnaHome, 'config.json'), JSON.stringify({ enabled_providers: { colab: true, flow: true } }))
   let flowChecks = 0
+  const preflight = Promise.withResolvers()
   const status = createFleet({
     yunnaHome, homeDir: yunnaHome, platform: 'linux', probeTailscale: async () => ({ peers: [] }),
-    run: async (bin, args) => bin === 'gflow' ? 'Credits: ' + (1000 - ++flowChecks) : cli(bin, args),
+    run: async (bin, args) => {
+      if (bin !== 'gflow') return cli(bin, args)
+      preflight.resolve()
+      return 'Credits: ' + (1000 - ++flowChecks)
+    },
   })
-  const [before, after] = await Promise.all([status(), status({ postflight: 'flow' })])
+  const first = status()
+  await preflight.promise
+  const [before, after] = await Promise.all([first, status({ postflight: 'flow' })])
   assert.equal(before.pools[1].balance_credits, 999)
   assert.equal(after.pools[1].balance_credits, 998)
   assert.equal(after.pools[1].postflight_confirmed, true)

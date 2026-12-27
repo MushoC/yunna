@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { clearConfigCache, configPath, getConfigWarning, readConfig } from '../server/config.mjs'
+import { openHostDb } from '../server/core-db/host-db.mjs'
 import { startYunnaStack } from '../server/index.mjs'
 
 async function jsonFetch(url, opts = {}) {
@@ -122,6 +123,19 @@ test('End-to-end Hub + Spoke Tailscale delta sync, OTLP ingestion, and topic lin
     assert.ok(hubBoard.data.known_hosts.includes('device-laptop'))
     assert.equal(hubBoard.data.topics.length, 1)
 
+    // 4b. Trace links travel once: matching digests make an idle round a single handshake
+    const syncNow = async () => (await jsonFetch(`${spoke.endpoint.url}/api/v1/sync/now`, { method: 'POST' })).data
+    const link = n => ({ from_span_id: `a${n}`, to_span_id: `b${n}`, trace_id: 't', relation: 'forked_from' })
+    spoke.hostDb.insertTraceLinks([link(1)])
+    assert.equal((await syncNow()).pushed_links_inserted, 1)
+    let idle = await syncNow()
+    assert.deepEqual([idle.ok, idle.pull_pages, idle.push_pages], [true, 0, 0])
+    hub.hostDb.insertTraceLinks([link(2)])
+    const fetched = await syncNow()
+    assert.deepEqual([fetched.pulled_links_inserted, fetched.push_pages], [1, 0], 'links just pulled are not pushed back')
+    idle = await syncNow()
+    assert.deepEqual([idle.pull_pages, idle.push_pages], [0, 0])
+
     // 5. Reject unauthorized sync handshake with wrong token (strict 401)
     const badAuth = await jsonFetch(`${hub.endpoint.url}/api/v1/sync/handshake`, {
       method: 'POST',
@@ -158,6 +172,85 @@ test('End-to-end Hub + Spoke Tailscale delta sync, OTLP ingestion, and topic lin
     fs.rmSync(hubHome, { recursive: true, force: true })
     fs.rmSync(spokeHome, { recursive: true, force: true })
     fs.rmSync(fakeUserHome, { recursive: true, force: true })
+  }
+})
+
+test('An idle spoke syncs every 4th tick; new events sync on the next tick and an open window on every tick', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'yunna-idle-'))
+  fs.writeFileSync(configPath(home), JSON.stringify({ sync: { role: 'spoke', interval_ms: 5000, hub_url: 'http://127.0.0.1:1' } }))
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const spoke = await startYunnaStack({
+    yunnaHome: home, homeDir: home, hostId: 'device-laptop', port: 0, watch: false,
+    probes: { networkPricing: false, allowSystemHostProbe: false },
+  })
+  const { syncEngine, sseHub } = spoke.yunnaServer
+  const sync = t.mock.method(syncEngine, 'syncWithPeer', async () => ({ ok: true }))
+  const ticks = async n => {
+    const before = sync.mock.callCount()
+    for (let i = 0; i < n; i += 1) {
+      t.mock.timers.tick(5000)
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    return sync.mock.callCount() - before
+  }
+  const work = () => spoke.hostDb.appendEventsBatch([{ source_kind: 'otlp', source_app: 'x', kind: 'turn.user', actor: 'user', ts_ms: 1 }])
+  try {
+    work()
+    assert.equal(await ticks(9), 3, 'ticks 0, 4 and 8')
+    await ticks(1)
+    work()
+    assert.equal(await ticks(1), 1, 'new local events sync on the next tick')
+    assert.equal(await ticks(3), 0)
+    let finish = () => {}
+    sync.mock.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ok: true }) }))
+    work()
+    assert.equal(await ticks(1), 1)
+    work()
+    assert.equal(await ticks(2), 0, 'one round at a time')
+    finish()
+    assert.equal(await ticks(2), 1, 'events written during a round go out right after it')
+    const view = new AbortController()
+    await fetch(`${spoke.endpoint.url}/api/v1/stream`, { signal: view.signal })
+    assert.equal(sseHub.stats().active_clients, 1)
+    assert.equal(await ticks(6), 6, 'an open window keeps the normal cadence')
+    view.abort()
+  } finally {
+    await spoke.close()
+    clearConfigCache(home)
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('Board and usage summaries are reused within a minute until this or another process writes', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'yunna-memo-'))
+  let clock = Date.UTC(2026, 5, 15, 12)
+  const stack = await startYunnaStack({
+    yunnaHome: home, homeDir: home, hostId: 'device-laptop', port: 0, watch: false,
+    probes: { networkPricing: false, allowSystemHostProbe: false, now: () => clock },
+  })
+  const call = n => ({ source_kind: 'otlp', source_app: 'x', kind: 'llm.call', actor: 'assistant', ts_ms: clock, session_id: 's', tokens_in: n })
+  const read = async () => {
+    const board = await jsonFetch(`${stack.endpoint.url}/api/v1/board/summary?window_hours=24`)
+    const usage = await jsonFetch(`${stack.endpoint.url}/api/v1/usage/summary?days=1`)
+    return [board.data.generated_ms - usage.data.until_ms, board.data.totals.total_tokens, usage.data.totals.tokens_in, usage.data.until_ms]
+  }
+  const other = openHostDb({ dbPath: stack.hostDb.path, hostId: 'device-laptop' })
+  try {
+    stack.hostDb.appendEventsBatch([call(10)])
+    const start = clock
+    assert.deepEqual(await read(), [0, 10, 10, start])
+    clock += 30_000
+    assert.deepEqual(await read(), [0, 10, 10, start], 'nothing changed: the kept summary is served')
+    stack.hostDb.appendEventsBatch([call(5)])
+    assert.deepEqual(await read(), [0, 15, 15, clock])
+    other.appendEventsBatch([call(7)])
+    assert.deepEqual(await read(), [0, 22, 22, clock], 'a write from another process is seen')
+    clock += 60_000
+    assert.deepEqual(await read(), [0, 22, 22, clock], 'the window moves on after a minute')
+  } finally {
+    other.close()
+    await stack.close()
+    fs.rmSync(home, { recursive: true, force: true })
   }
 })
 

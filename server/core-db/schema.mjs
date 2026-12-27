@@ -10,7 +10,6 @@ export const CLAUDE_REQUEST = "json_extract(attrs_json, '$.request_id')"
 
 const LEGACY_CHAT_USAGE = `source_app = 'desk-chat' AND kind = 'chat.assistant'
   AND billing_source = 'subscription' AND duration_ms > 0`
-const NATIVE_CHAT_BODIES = new Map([['claude_cli', 'claude-cli'], ['codex_cli', 'codex-cli'], ['kimi_cli', 'kimi-cli']])
 // 用量投影补到了哪条事件。投影多出一张表（或口径变了）就换一个键名：老库打开时找不到新键，按全部历史事件重算一遍
 const USAGE_SEQ_KEY = 'projected_seq_v4'
 
@@ -29,6 +28,15 @@ const TOPIC_RELATION_INDEX_SQL = `
 CREATE INDEX IF NOT EXISTS idx_trace_events_span_id ON trace_events(span_id, session_id) WHERE span_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_te_topic_relation_kind ON trace_events(kind, ts_ms ASC, lamport_ts ASC, origin_host ASC, origin_seq ASC)
   WHERE kind = 'session.topic.linked' OR kind = 'session.created';
+`
+
+// 前 7 个索引没有查询走（origin_cursor 还与 UNIQUE(origin_host, origin_seq) 重复），每写一行却都要维护一遍。
+// span_id 全量索引最大，键是散列，写一行就弄脏一页；唯一用它的查询（recall 由关联边找会话）只会命中会话级事件，换成只收这类事件的小索引。
+// 打开库时改，不升版本号：旧版程序照样能开同一个库。
+export const INDEX_DIET_SQL = `
+${['origin_cursor', 'trace_span', 'parent_span', 'project_seq', 'project_ts', 'source_seq', 'cost_cover'].map(name => `DROP INDEX IF EXISTS idx_te_${name};`).join('\n')}
+DROP INDEX IF EXISTS idx_trace_events_span_id;
+CREATE INDEX IF NOT EXISTS idx_te_session_span ON trace_events(span_id, session_id) WHERE kind IN ('session.start', 'session.created');
 `
 
 // Per-session model usage rollup (aggregated alongside usage_daily_rollup with identical dedup/reversal rules).
@@ -95,22 +103,11 @@ CREATE TABLE IF NOT EXISTS trace_events (
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_te_ts_desc       ON trace_events(ts_ms DESC, seq DESC);
-CREATE INDEX IF NOT EXISTS idx_te_trace_span    ON trace_events(trace_id, ts_ms ASC, seq ASC);
-CREATE INDEX IF NOT EXISTS idx_te_parent_span   ON trace_events(parent_span_id) WHERE parent_span_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_te_origin_cursor ON trace_events(origin_host, origin_seq);
-CREATE INDEX IF NOT EXISTS idx_te_project_seq   ON trace_events(project_id, seq DESC) WHERE project_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_te_project_ts    ON trace_events(project_id, ts_ms DESC) WHERE project_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_te_ticket_seq    ON trace_events(ticket_id, seq ASC) WHERE ticket_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_te_session_ts    ON trace_events(session_id, ts_ms ASC) WHERE session_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_te_source_seq    ON trace_events(source_kind, seq DESC);
 CREATE INDEX IF NOT EXISTS idx_te_source_ts     ON trace_events(source_kind, source_app, ts_ms DESC);
 ${DESK_CORE_INDEX_SQL}
 ${TOPIC_RELATION_INDEX_SQL}
-CREATE INDEX IF NOT EXISTS idx_te_cost_cover    ON trace_events(
-  ts_ms, provider, model, billing_source,
-  tokens_in, tokens_out, tokens_cache_rd, tokens_cache_wr, cost_usd
-) WHERE tokens_in IS NOT NULL OR tokens_out IS NOT NULL OR cost_usd IS NOT NULL;
-
 CREATE TRIGGER IF NOT EXISTS te_immutable_update
 BEFORE UPDATE ON trace_events
 BEGIN

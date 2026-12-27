@@ -83,6 +83,7 @@ async function fileText(file, signal) {
 
 const temporary = new Set(['node_modules','.git','.cache','.venv','.next','__pycache__','.claude','.codex','.private'])
 const bytesLimit = 100 * 1024 ** 2
+const ARCHIVE_TOP_FILES = 200 // 归档清单每个项目只带体积最大的这些：上万行的提示词谁也贴不进去，还让每次看板请求多出 5 MB
 async function* regularFiles(root, safe, signal, budget = { left: 50000, skipped: 0 }, prefix = '') {
   const directory = await opendir(path.join(root, prefix))
   for await (const item of directory) {
@@ -211,7 +212,9 @@ export async function projectFiles({ homeDir, setup, repos = [], signal, manifes
         else budget.skipped++
         if (files.length > manifestLimit) throw new Error('manifest_limit')
       }
-      if (files.length) archives.push({ project_id: id, root: display, files, skipped: budget.skipped })
+      if (files.length) archives.push({ project_id: id, root: display, file_count: files.length,
+        bytes: files.reduce((sum, f) => sum + f.bytes, 0),
+        files: files.sort((a, b) => b.bytes - a.bytes).slice(0, ARCHIVE_TOP_FILES), skipped: budget.skipped })
     } catch (err) {
       if (signal.aborted) throw err
       if (policy && policy.allows(id)) error = 'archive_incomplete'

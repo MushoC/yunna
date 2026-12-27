@@ -3,7 +3,6 @@
 
 import fs from 'node:fs'
 import os from 'node:os'
-import path from 'node:path'
 import { ensureSyncToken, readConfig, writeConfig } from './config.mjs'
 import { createBuiltinCollectors, createCollectorRegistry, startCollectorManager } from './collectors/registry.mjs'
 import { openHostDb } from './core-db/host-db.mjs'
@@ -146,7 +145,7 @@ export async function startYunnaStack({
       onEventsCommitted: yunnaServer.onEventsCommitted,
     })
     collectorManager.startWatchers()
-    // Non-blocking hot bootstrap so HTTP server opens in <100ms
+    // Non-blocking hot bootstrap: the HTTP server keeps answering while old logs are read
     void collectorManager.bootstrap().catch(err => {
       console.warn(`[yunna] collector bootstrap failed: ${err instanceof Error ? err.message : String(err)}`)
     })
@@ -172,12 +171,8 @@ export async function startYunnaStack({
         }
         return res
       } catch (err) {
-        syncState = {
-          last_sync_ms: Date.now(),
-          last_sync_ok: false,
-          last_error: err?.message || String(err),
-          last_result: null,
-        }
+        // last_sync_ms 仍指上一次成功：界面只显示它，失败的尝试不能冒充刚同步过
+        syncState = { ...syncState, last_sync_ok: false, last_error: err?.message || String(err), last_result: null }
         throw err
       } finally {
         syncInFlight = null
@@ -190,7 +185,16 @@ export async function startYunnaStack({
     if (syncTimer) { clearInterval(syncTimer); syncTimer = null }
     if (currentCfg.sync?.role === 'spoke' && currentCfg.sync?.hub_url) {
       const interval = Math.max(5_000, Number(currentCfg.sync.interval_ms) || 30_000)
+      const newest = hostDb.db.prepare('SELECT MAX(seq) AS seq FROM trace_events')
+      let seen = null
+      let quiet = 0
       syncTimer = setInterval(() => {
+        if (syncInFlight) return // 上一轮还没完：它可能没带上刚写入的事件，留给下一拍认出来
+        const seq = newest.get()?.seq
+        quiet = seq === seen && yunnaServer.sseHub.stats().active_clients === 0 ? quiet + 1 : 0
+        seen = seq
+        // 库没动、界面也没人看：每 4 拍才联机一次（默认 2 分钟）；对端离线时的重试也按这个节奏
+        if (quiet % 4) return
         void runSyncOnce().catch(err => {
           console.warn(`[yunna] scheduled sync failed: ${err instanceof Error ? err.message : String(err)}`)
         })
@@ -200,10 +204,9 @@ export async function startYunnaStack({
   }
 
   const latestCfg = readConfig(yunnaHome)
+  const endpoint = await yunnaServer.listen()
   await restartCollectors(latestCfg)
   restartSyncLoop(latestCfg)
-
-  const endpoint = await yunnaServer.listen()
 
   async function close() {
     if (syncTimer) { clearInterval(syncTimer); syncTimer = null }

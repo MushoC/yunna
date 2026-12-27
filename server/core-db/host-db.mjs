@@ -38,6 +38,7 @@ import {
   CLAUDE_USAGE_APPS,
   CLAUDE_USAGE_PREDICATE,
   HOST_DB_SCHEMA_VERSION,
+  INDEX_DIET_SQL,
   INSERT_EVENT_TAIL,
   LEGACY_CHAT_USAGE,
   migrateSchema,
@@ -47,8 +48,8 @@ import {
 } from './schema.mjs'
 
 const SQLITE_BUSY_TIMEOUT_MS = 5_000
-const SQLITE_CACHE_SIZE_KIB = -32_768
-const SQLITE_MMAP_SIZE_BYTES = 268_435_456
+// 不开 mmap：整库映射会让 RSS 多出一个库的大小（132 MB）；代价是看板与用量重算约慢 20 ms，库没变时本来就不重算
+const SQLITE_CACHE_SIZE_KIB = -8_192
 const SUMMARY_MAX_CHARS = 240
 const PREVIEW_MAX_CHARS = 200
 const VALID_LINK_CONFIDENCE = new Set(['exact', 'inferred'])
@@ -60,7 +61,6 @@ export function openHostDb({
   dbPath = undefined,
   deskHome = undefined,
   hostId = undefined,
-  computeHash = true,
   platform = process.platform,
   env = process.env,
   homeDir = os.homedir(),
@@ -78,7 +78,6 @@ export function openHostDb({
       PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS};
       PRAGMA temp_store = MEMORY;
       PRAGMA cache_size = ${SQLITE_CACHE_SIZE_KIB};
-      PRAGMA mmap_size = ${SQLITE_MMAP_SIZE_BYTES};
       PRAGMA foreign_keys = ON;
     `)
 
@@ -91,6 +90,7 @@ export function openHostDb({
         { currentVersion, supportedVersion: HOST_DB_SCHEMA_VERSION, path: resolvedPath },
       )
     }
+    db.exec(INDEX_DIET_SQL)
   } catch (error) {
     db.close()
     throw error
@@ -377,7 +377,7 @@ export function openHostDb({
     const eventId = nullableText(raw.event_id) ?? ulid(tsMs)
     const traceId = nullableText(raw.trace_id) ?? randomTraceId()
     const spanId = nullableText(raw.span_id) ?? randomSpanId()
-    const prevHash = nullableText(raw.prev_hash) ?? (computeHash && !requireRemoteOrigin ? getLastHash(originHost) : null)
+    const prevHash = nullableText(raw.prev_hash) ?? (requireRemoteOrigin ? null : getLastHash(originHost))
 
     const ev = {
       event_id: eventId,
@@ -415,7 +415,7 @@ export function openHostDb({
       content_hash: nullableText(raw.content_hash),
     }
 
-    if (!ev.content_hash && computeHash) {
+    if (!ev.content_hash) {
       ev.content_hash = computeContentHash(ev)
     }
     return ev
@@ -517,7 +517,7 @@ export function openHostDb({
 
   }
 
-  const queries = createHostDbQueries({ db, withTransaction, hostId, withClaudeOrigin })
+  const queries = createHostDbQueries({ db, withClaudeOrigin })
 
   // 旧版先采了 SSH 镜像时，原机 Delta 会命中相同的 event_id。只在原生路径和内容
   // 都核实后记录来源；账本、哈希链和供同步使用的设备序号保持原样。
@@ -565,14 +565,15 @@ export function openHostDb({
       fail('DESK_TRACE_INVALID', 'events 必须是数组')
     }
     if (events.length === 0) {
-      return { inserted: 0, ignored: 0, insertedSeqs: [] }
+      return { inserted: 0, ignored: 0 }
     }
 
     // 事务回滚时需恢复内存水位缓存，避免失败事务污染后续 origin_seq / lamport_ts
     const prevLamport = maxLamportTs
     const prevOriginSeq = new Map(originSeqByHost)
     const prevHashSnap = new Map(lastHashByHost)
-    const insertedSeqs = []
+    let inserted = 0
+    let lastInsertedSeq = 0
     let ignored = 0
     const insertStmt = requireRemoteOrigin ? stmts.insertEvent : stmts.insertEventLocal
 
@@ -632,7 +633,8 @@ export function openHostDb({
           )
           if (res.changes === 1 && 'lastInsertRowid' in res) {
             const seq = Number(res.lastInsertRowid)
-            insertedSeqs.push(seq)
+            inserted += 1
+            lastInsertedSeq = seq
             if (ev.content_hash) lastHashByHost.set(ev.origin_host, ev.content_hash)
             projectInsertedEvent(ev, seq)
           } else {
@@ -662,7 +664,7 @@ export function openHostDb({
             ignored += 1
           }
         }
-        if (insertedSeqs.length && usageCaughtUp) queries.pluginKvSet('_system.usage', USAGE_SEQ_KEY, insertedSeqs.at(-1))
+        if (inserted && usageCaughtUp) queries.pluginKvSet('_system.usage', USAGE_SEQ_KEY, lastInsertedSeq)
       })
     } catch (error) {
       maxLamportTs = prevLamport
@@ -674,11 +676,7 @@ export function openHostDb({
       throw error
     }
 
-    return {
-      inserted: insertedSeqs.length,
-      ignored,
-      insertedSeqs,
-    }
+    return { inserted, ignored }
   }
 
   /** 单事务批量写入本地事件，并原子更新 usage_daily_rollup、sessions_view 与 tickets_view。 */
@@ -686,7 +684,7 @@ export function openHostDb({
     return writeBatchInternal(events, { requireRemoteOrigin: false })
   }
 
-  /** 幂等合流远端设备 Delta 批次（要求含 origin_host 与 origin_seq），返回 insertedSeqs 与水位。 */
+  /** 幂等合流远端设备 Delta 批次（要求含 origin_host 与 origin_seq），返回新入库的行与水位。 */
   function applyDeltaBatch(remoteEvents) {
     const result = writeBatchInternal(remoteEvents, { requireRemoteOrigin: true })
     return {

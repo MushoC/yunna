@@ -582,3 +582,68 @@ test('agy: a conversation with absurd protobuf varints or a corrupt DB does not 
     }
   })
 })
+
+test('agy: incremental reads pick up usage that lands late on an in-flight step, survive a rewind, and announce only real inserts', async () => {
+  await withTmpDir('yunna-agy-inc-', async dir => {
+    const id = '00000001-0000-4000-8000-000000000000'
+    const sec = Math.floor(T0 / 1000)
+    const root = path.join(dir, 'agy')
+    const usage = (callId, at) => agyStep({ sec: at, input: 10, output: 5, callId })
+    const inFlight = pbBytes(1, Buffer.concat([pbVarint(1, sec), pbVarint(2, 0)])) // metadata exists, usage does not yet
+    writeAgyRoot(root, [{ id, lastModified: '2026-01-01 00:00:01.000000+00:00', steps: [usage('c0', sec), usage('c1', sec + 1), inFlight] }])
+    const hostDb = openHostDb({ dbPath: path.join(dir, 'host.db'), hostId: 'resilience-host' })
+    let commits = 0
+    const tailer = createAgyTailer({ hostDb, root, onCommitted: () => { commits += 1 } })
+    const summaries = new DatabaseSync(path.join(root, 'conversation_summaries.db'))
+    const conv = new DatabaseSync(path.join(root, 'conversations', `${id}.db`))
+    let turn = 1
+    const sync = async () => {
+      summaries.prepare('UPDATE conversation_summaries SET last_modified_time = ? WHERE conversation_id = ?').run(`2026-01-01 00:00:${String(++turn).padStart(2, '0')}.000000+00:00`, id)
+      return (await tailer.sync()).eventsInserted
+    }
+    const addStep = (idx, type, meta) => conv.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(idx, type, Buffer.alloc(0), meta)
+    try {
+      assert.equal(await sync(), 2)
+      addStep(3, 132, inFlight)
+      assert.equal(await sync(), 0, 'nothing is billed before the usage arrives')
+      conv.prepare('UPDATE steps SET metadata = ? WHERE idx = 2').run(usage('c2', sec + 2))
+      addStep(4, 15, usage('c4', sec + 4))
+      assert.equal(await sync(), 2, 'the late usage of step 2 is not skipped')
+      assert.equal(await sync(), 0)
+
+      conv.exec('DELETE FROM steps WHERE idx >= 3')
+      addStep(3, 14, Buffer.alloc(0))
+      addStep(4, 15, inFlight)
+      assert.equal(await sync(), 0)
+      conv.prepare('UPDATE steps SET metadata = ? WHERE idx = 4').run(usage('c4-edited', sec + 6))
+      assert.equal(await sync(), 1, 'an edited last message replaces steps in place: same count, new call')
+
+      for (let i = 5; i < 60; i += 1) addStep(i, 15, usage(`c${i}`, sec + 10 + i))
+      assert.equal(await sync(), 55)
+      conv.exec('DELETE FROM steps WHERE idx >= 10')
+      addStep(10, 15, usage('c10-retry', sec + 99))
+      assert.equal(await sync(), 1, 'a rewound conversation is read from the start again')
+
+      for (let i = 11; i < 60; i += 1) addStep(i, 15, usage(`d${i}`, sec + 200 + i))
+      assert.equal(await sync(), 49)
+      conv.exec('DELETE FROM steps WHERE idx >= 20')
+      for (let i = 20; i < 65; i += 1) addStep(i, 15, usage(`e${i}`, sec + 300 + i))
+      assert.equal(await sync(), 45, 'rewound and grown past its old length between two reads')
+
+      assert.equal(commits, 7, 'only rounds that inserted something are announced')
+
+      const written = []
+      const { patchSessionDisplay } = hostDb
+      hostDb.patchSessionDisplay = display => { written.push(display.sessionId); return patchSessionDisplay(display) }
+      summaries.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id.replace('1', '2'), 'title', '', 1, '2025-12-01 00:00:00.000000+00:00', '[]', null, null)
+      await tailer.sync()
+      await sync()
+      assert.deepEqual(written, [`agy:${id.replace('1', '2')}`, `agy:${id}`], 'a changed summary list writes only the conversations that changed')
+    } finally {
+      summaries.close()
+      conv.close()
+      tailer.close()
+      hostDb.close()
+    }
+  })
+})

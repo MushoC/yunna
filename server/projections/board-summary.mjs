@@ -288,20 +288,15 @@ export function buildBoardSummary(
     by_tool: {},
   }))
 
-  const recentEvs = hostDb.db.prepare(`
-    SELECT ts_ms, source_app
+  const recent = hostDb.db.prepare(`
+    SELECT CAST((ts_ms - ?1) / ?2 AS INTEGER) AS idx, source_app, COUNT(*) AS events
     FROM trace_events
-    WHERE ts_ms >= ? AND kind NOT LIKE 'gov.%'
-    ORDER BY ts_ms ASC
-  `).all(waveStartMs)
-  for (const ev of recentEvs) {
-    const idx = Math.floor((Number(ev.ts_ms) - waveStartMs) / bucketMs)
-    if (idx >= 0 && idx < bucketCount) {
-      const b = waveform[idx]
-      b.total += 1
-      const tool = String(ev.source_app || 'unknown')
-      b.by_tool[tool] = (b.by_tool[tool] || 0) + 1
-    }
+    WHERE ts_ms >= ?1 AND ts_ms < ?1 + ?2 * ?3 AND kind NOT LIKE 'gov.%'
+    GROUP BY idx, source_app ORDER BY MIN(ts_ms)
+  `).all(waveStartMs, bucketMs, bucketCount)
+  for (const { idx, source_app, events } of recent) {
+    waveform[idx].total += events
+    waveform[idx].by_tool[source_app] = events
   }
 
   const topics = [...topicMap.values()]
@@ -368,7 +363,7 @@ export function buildBoardSummary(
     }))
     .sort((a, b) => b.last_event_ms - a.last_event_ms)
 
-  const cacheSummary = queryCacheAnalytics(hostDb, pricingService, { sinceMs, untilMs: nowMs, resolveProject })
+  const cacheSummary = queryCacheAnalytics(hostDb, pricingService, { sinceMs, untilMs: nowMs }) // 只取合计，不必逐行认项目
 
   return {
     generated_ms: nowMs,
