@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, Pause, Play, RefreshCw, Search, X } from 'lucide-react'
 import { formatClock, formatDurationMs, formatTokens, formatUsd, singleLine } from '../lib/format'
 import { yunnaApi, type TraceEventRow } from '../lib/stream-client'
+import { SelectPopover } from './SelectPopover'
 import { VendorBadge } from './VendorMark'
 
 interface EventStreamPageProps {
@@ -128,37 +129,37 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: Event
           )}
         </form>
 
-        <select
+        <SelectPopover
+          ariaLabel="筛选工具"
           value={filterTool}
-          onChange={e => setFilterTool(e.target.value)}
-          className="rounded-md border border-border bg-background px-2.5 py-1.5 text-12 text-foreground"
-        >
-          <option value="">全部工具</option>
-          {toolOptions.map(t => (
-            <option key={t} value={t}>{singleLine(t, 32)}</option>
-          ))}
-        </select>
+          onChange={setFilterTool}
+          options={[
+            { value: '', label: '全部工具' },
+            ...toolOptions.map(t => ({ value: t, label: singleLine(t, 32) })),
+          ]}
+        />
 
-        <select
+        <SelectPopover
+          ariaLabel="筛选设备"
           value={filterHost}
-          onChange={e => setFilterHost(e.target.value)}
-          className="rounded-md border border-border bg-background px-2.5 py-1.5 text-12 text-foreground"
-        >
-          <option value="">全部设备</option>
-          {knownHosts.map(h => (
-            <option key={h} value={h}>{singleLine(h, 32)}</option>
-          ))}
-        </select>
+          onChange={setFilterHost}
+          options={[
+            { value: '', label: '全部设备' },
+            ...knownHosts.map(h => ({ value: h, label: singleLine(h, 32) })),
+          ]}
+        />
 
-        <select
+        <SelectPopover
+          ariaLabel="筛选状态"
           value={filterStatus}
-          onChange={e => setFilterStatus(e.target.value)}
-          className="rounded-md border border-border bg-background px-2.5 py-1.5 text-12 text-foreground"
-        >
-          <option value="">全部状态</option>
-          <option value="ok">ok</option>
-          <option value="error">error</option>
-        </select>
+          onChange={setFilterStatus}
+          alignRight
+          options={[
+            { value: '', label: '全部状态' },
+            { value: 'ok', label: 'ok' },
+            { value: 'error', label: 'error' },
+          ]}
+        />
       </div>
 
       {/* Events Table */}

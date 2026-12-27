@@ -2,6 +2,7 @@ import { useId, useRef, useState } from 'react'
 import { Check, ChevronDown, ChevronRight, FolderGit2, GitBranch, Monitor, Search } from 'lucide-react'
 import type { ProjectIndex, ProjectOption, Scope } from '../lib/topic-filters'
 import { useDismiss } from '../lib/use-dismiss'
+import { SelectPopover } from './SelectPopover'
 
 interface Props {
   index: ProjectIndex
@@ -118,14 +119,17 @@ export function TopicFilters({ index, scope, onScope, search, onSearch }: Props)
             <span className="truncate">{host}</span>
           </button>)}
         </div>
-        <label className="device-select">
-          <Monitor size={14} />
-          <select aria-label="筛选设备" value={scope.host ?? ''} onChange={e => onScope({ ...scope, host: e.target.value || null })}>
-            <option value="">全部设备</option>
-            {index.hosts.map(host => <option key={host} disabled={disabled(host)} value={host}>{host}</option>)}
-          </select>
-          <ChevronDown size={14} />
-        </label>
+        <SelectPopover
+          ariaLabel="筛选设备"
+          className="device-select"
+          value={scope.host ?? ''}
+          icon={<Monitor size={14} />}
+          options={[
+            { value: '', label: '全部设备' },
+            ...index.hosts.map(host => ({ value: host, label: host, disabled: disabled(host) })),
+          ]}
+          onChange={val => onScope({ ...scope, host: val || null })}
+        />
       </div>
       <label className="topic-search">
         <Search size={14} />

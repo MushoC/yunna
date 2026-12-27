@@ -6,6 +6,7 @@ import {
 import { useDismiss } from '../lib/use-dismiss'
 import type { BridgeClient, CloudPool, FleetDevice, FleetSnapshot, Workload } from '../lib/stream-client'
 import { formatClock, formatToolLabel } from '../lib/format'
+import { SelectPopover } from './SelectPopover'
 
 const jobs = [
   ['blender_3d', '3D 烘焙', Box], ['video_encode', '视频编码', Film], ['veo_video', 'Veo 视频', Video],
@@ -358,16 +359,20 @@ export function FleetPanel({ fleet, workload, onChange, loading, failed }: {
       <div ref={root}>
         <div className="fleet-main">
           <div className="fleet-dispatch">
-            <div className="fleet-job">
-              <Icon size={16} />
-              <select aria-label="任务类型" value={workload} onChange={e => {
-                const next = jobs.find(([id]) => id === e.target.value)
-                if (next) { setExpanded(null); onChange(next[0]) }
-              }}>
-                {jobs.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
-              </select>
-              <ChevronDown size={14} />
-            </div>
+            <SelectPopover
+              ariaLabel="任务类型"
+              className="fleet-job"
+              value={workload}
+              icon={<Icon size={15} />}
+              options={jobs.map(([id, title]) => ({ value: id, label: title }))}
+              onChange={val => {
+                const next = jobs.find(([id]) => id === val)
+                if (next) {
+                  setExpanded(null)
+                  onChange(next[0])
+                }
+              }}
+            />
             {failed ? <span role="alert">算力探测失败</span> : !fleet || fleet.recommendation.workload !== workload
               ? <span className="flex items-center gap-2 text-13 text-muted-foreground"><LoaderCircle size={15} className="animate-spin" />正在探测</span>
               : <Decision fleet={fleet} nodes={nodes} />}
