@@ -17,7 +17,7 @@ export interface CollectorRootInfo {
   path: string
   label: string
   exists: boolean
-  recentFiles: number
+  recentFiles: number | null
 }
 
 export interface CollectorInfo {
@@ -32,12 +32,41 @@ export interface CollectorInfo {
   roots: CollectorRootInfo[]
 }
 
+export interface CustomNode {
+  id: string
+  label: string
+  layer: 'cloud' | 'studio'
+}
+
+export interface ProviderChoice {
+  id: string
+  label: string
+  layer: 'personal' | 'cloud' | 'studio'
+  host?: string
+  independent: boolean
+  detected: boolean
+  enabled: boolean
+}
+
+export interface ReleaseStatus {
+  current: string
+  latest: string | null
+  available: boolean
+  code: string
+}
+
 export interface YunnaConfigResponse {
+  version: string
+  local: boolean
+  providers: ProviderChoice[]
+  provider_error: string | null
   host_id: string
   config: {
     schema_version: number
     onboarding_completed: boolean
     enabled_collectors: Record<string, boolean> | null
+    enabled_providers: Record<string, boolean>
+    custom_nodes: CustomNode[]
     sync: {
       role: 'standalone' | 'hub' | 'spoke'
       hub_url: string | null
@@ -384,6 +413,10 @@ function isTraceEventRow(value: unknown): value is TraceEventRow {
 
 export const yunnaApi = {
   getHealth: () => apiJson<HealthResponse>('health', API_PATHS.health),
+  getRelease: () => apiJson<ReleaseStatus>('upgrade.status', API_PATHS.upgrade),
+  installRelease: (version: string) => apiJson<{ ok: boolean; code: string }>('upgrade.install', API_PATHS.upgrade, {
+    method: 'POST', body: JSON.stringify({ version }),
+  }),
   getConfig: () => apiJson<YunnaConfigResponse>('config.get', API_PATHS.config),
   updateConfig: (body: Record<string, unknown>) =>
     apiJson<{ ok: boolean; config: YunnaConfigResponse['config'] }>('config.put', API_PATHS.config, {

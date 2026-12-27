@@ -1,191 +1,145 @@
-import { useState } from 'react'
-import { Check, CheckCircle2, FolderSearch, ShieldCheck, X } from 'lucide-react'
-import { yunnaApi, type CollectorInfo } from '../lib/stream-client'
+import { useEffect, useRef, useState } from 'react'
+import { Check, ChevronLeft, Cloud, FolderGit2, HardDrive, Plus, Radio, X } from 'lucide-react'
+import { yunnaApi, type CustomNode, type ProviderChoice, type YunnaConfigResponse } from '../lib/stream-client'
+import { SelectPopover } from './SelectPopover'
 
 interface OnboardingWizardProps {
-  collectors: CollectorInfo[]
+  setup: YunnaConfigResponse
   onCompleted: () => void
   onClose: () => void
 }
 
-export function OnboardingWizard({ collectors, onCompleted, onClose }: OnboardingWizardProps) {
-  const [step, setStep] = useState<1 | 2 | 3>(1)
-  const [selected, setSelected] = useState<Record<string, boolean>>(() => {
-    const init: Record<string, boolean> = {}
-    for (const c of collectors) init[c.id] = c.enabled
-    return init
-  })
+const hosts: Record<string, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' }
+const ports = ['github', 'gitee', 'cnb', 'gitcode', 'gitlab']
+const groups = [{ value: 'cloud', label: '云服务' }, { value: 'studio', label: '生产力工坊' }]
+
+export function OnboardingWizard({ setup, onCompleted, onClose }: OnboardingWizardProps) {
+  const { collectors, config } = setup
+  const modal = useRef<HTMLDialogElement>(null)
+  const [connections, setConnections] = useState(false)
+  const [selected, setSelected] = useState(() => Object.fromEntries(collectors.map(c => [c.id, c.enabled])))
+  const [choices, setChoices] = useState(setup.providers)
+  const [custom, setCustom] = useState(config.custom_nodes)
+  const [draft, setDraft] = useState<CustomNode | null>(null)
   const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const dialog = modal.current
+    dialog?.showModal()
+    return () => dialog?.close()
+  }, [])
 
-  const toggle = (id: string) => {
-    setSelected(prev => ({ ...prev, [id]: !prev[id] }))
+  const toggle = (id: string) => setChoices(list => list.map(p => p.id === id ? { ...p, enabled: !p.enabled } : p))
+  const addNode = () => {
+    if (!draft) return
+    const id = draft.id.trim()
+    if (!/^[a-z][a-z0-9_-]{0,47}$/.test(id) || /^(extension_|constructor$|prototype$|pixellab$|nano_banana$)/.test(id)
+      || choices.some(p => p.id === id)) {
+      setError('节点 ID 无效或已存在')
+      return
+    }
+    const node = { ...draft, id, label: draft.label.trim() || id }
+    setCustom(list => [...list, node])
+    setChoices(list => [...list, { ...node, enabled: true, independent: true, detected: false }])
+    setError('')
+    setDraft(null)
   }
-
   const finish = async () => {
     setSaving(true)
+    setError('')
     try {
+      const flags = Object.fromEntries(choices.map(p => [p.id, p.enabled && (p.independent || !!p.host && !!selected[p.host])]))
       await yunnaApi.updateConfig({
-        onboarding_completed: true,
-        enabled_collectors: selected,
+        onboarding_completed: true, enabled_collectors: selected,
+        ...(setup.local ? { enabled_providers: { ...config.enabled_providers, ...flags }, custom_nodes: custom } : {}),
       })
       onCompleted()
+    } catch {
+      setError('保存失败，请检查节点配置')
     } finally {
       setSaving(false)
     }
   }
 
+  const chip = (p: ProviderChoice) => (
+    <button key={p.id} type="button" className="provider-chip" data-provider={p.id}
+      aria-pressed={p.enabled} disabled={!setup.local} onClick={() => toggle(p.id)}
+      title={p.label + (p.detected ? ' · 本机已检出' : '')}>
+      {p.enabled ? <Check size={13} /> : <Plus size={13} />}
+      <span className="truncate">{p.label}</span>
+      {p.detected && <i className="detected" aria-label="已检出" />}
+    </button>
+  )
+  const independent = choices.filter(p => p.independent && (!p.host || !selected[p.host]))
+  const ordered = [...collectors].sort((a, b) => Number(b.id in hosts) - Number(a.id in hosts))
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-      <div className="w-full max-w-2xl rounded-xl border border-border bg-card p-6 text-foreground">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-ok/15 px-2.5 py-0.5 text-11 font-medium text-ok">
-              <ShieldCheck className="h-3.5 w-3.5" /> 纯只读观测 · 不碰 API Key · 不改工作区代码
+    <dialog ref={modal} aria-labelledby="setup-title" className="setup-dialog"
+      onClick={event => { if (event.target === modal.current) onClose() }}
+      onKeyDown={event => {
+        if (event.key === 'Escape' && modal.current?.querySelector('[role=listbox]')) event.preventDefault()
+      }}
+      onCancel={event => { event.preventDefault(); onClose() }}>
+      <div className="setup-content">
+        <header>
+          <h2 id="setup-title">{connections ? '连接信息' : '采集源与节点'}</h2>
+          <span className="setup-host"><HardDrive size={13} /><span className="truncate">{setup.host_id}</span></span>
+          <button type="button" aria-label="关闭设置" onClick={onClose}><X size={17} /></button>
+        </header>
+        <div className="setup-body" key={String(connections)}>
+          {connections ? (
+            <div className="space-y-4 text-13">
+              <h3>Tailscale</h3><code>{config.sync.role}</code>
+              <h3>OTLP · HTTP / JSON</h3><code className="break-all">{location.origin}/v1/traces</code>
+              <h3>API 代理</h3><span>{config.api_proxy.enabled ? '已启用' : '已关闭'}</span>
             </div>
-            <h2 className="mt-2 text-20 font-semibold">欢迎使用 Yunna</h2>
-            <p className="mt-0.5 text-12 text-muted-foreground">
-              10 秒自动发现本机 AI 会话日志，把多工具、多设备的工作流与缓存账汇聚到同一屏。
-            </p>
-          </div>
-          <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Stepper */}
-        <div className="mt-5 flex items-center gap-2 text-11">
-          {([
-            { n: 1, label: '1. 本机工具探测' },
-            { n: 2, label: '2. 跨设备 Tailscale（可选）' },
-            { n: 3, label: '3. OTLP 与可选代理说明' },
-          ] as const).map(item => (
-            <button
-              key={item.n}
-              onClick={() => setStep(item.n)}
-              className={`rounded-full px-3 py-1 font-medium transition-colors ${
-                step === item.n
-                  ? 'bg-primary text-primary-foreground'
-                  : 'bg-secondary text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Step 1 */}
-        {step === 1 && (
-          <div className="mt-4 space-y-3">
-            <div className="flex items-center gap-1.5 text-12 text-muted-foreground">
-              <FolderSearch className="h-4 w-4" />
-              <span>已自动扫描本机目录，勾选你想纳入观测的工具（只读尾随，不修改原文件）：</span>
-            </div>
-            <div className="space-y-2">
-              {collectors.map(c => {
-                const checked = Boolean(selected[c.id])
-                const recentTotal = c.roots.reduce((sum, r) => sum + r.recentFiles, 0)
+          ) : <>
+            <h3>本机工具<span><i className="detected" />本机已检出</span></h3>
+            <div className="host-choices">
+              {ordered.map(c => {
+                const children = choices.filter(p => p.host === c.id)
                 return (
-                  <label
-                    key={c.id}
-                    className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-border bg-background/60 p-3 hover:bg-secondary/40"
-                  >
-                    <div className="flex items-start gap-2.5">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggle(c.id)}
-                        className="mt-0.5 h-4 w-4 accent-primary"
-                      />
-                      <div>
-                        <div className="flex items-center gap-2 text-13 font-medium">
-                          <span>{c.name}</span>
-                          {c.found ? (
-                            <span className="rounded-full bg-ok/15 px-2 py-0.5 font-mono text-10 text-ok">
-                              已探测 · 近 7 天 {recentTotal} 个文件
-                            </span>
-                          ) : (
-                            <span className="rounded-full bg-secondary px-2 py-0.5 text-10 text-muted-foreground">
-                              未检测到默认目录
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 font-mono text-11 text-muted-foreground">
-                          {c.roots.map(r => r.label).join(' · ')}
-                        </div>
-                      </div>
-                    </div>
-                  </label>
+                  <div className="host-choice" key={c.id} data-host={c.id}>
+                    <label title={c.name}>
+                      <input type="checkbox" checked={selected[c.id]} onChange={() => setSelected(s => ({ ...s, [c.id]: !s[c.id] }))} />
+                      {hosts[c.id] ?? c.name}
+                      {c.found && <i className="detected" aria-label="已检出" />}
+                    </label>
+                    {selected[c.id] && children.length > 0 && <div className="provider-choices">{children.map(chip)}</div>}
+                  </div>
                 )
               })}
             </div>
-            <p className="text-11 text-muted-foreground">
-              说明：作者本人日常不使用 Pi / Cursor，因此首期暂未内置；Yunna 提供标准插件式 Collector 接口（见 <code className="font-mono">docs/writing-a-collector.md</code>），欢迎自由扩展、魔改或 fork。
-            </p>
-          </div>
-        )}
-
-        {/* Step 2 */}
-        {step === 2 && (
-          <div className="mt-4 space-y-3 text-12">
-            <p className="text-foreground">
-              Yunna 默认以<strong>单机模式</strong>运行，零额外配置即可开箱使用。
-            </p>
-            <div className="rounded-lg border border-border bg-background/60 p-4 space-y-2">
-              <div className="font-medium text-foreground">有多台设备（例如家里常开服务器 + 随身笔记本）？</div>
-              <p className="text-muted-foreground">
-                完成后前往左侧「跨设备同步」页，通过 Tailscale 私有网 3 步配对即可把多台设备的同工作区/同话题会话合并到同一条换乘时间线，全程零云端中转。
-              </p>
+            <h3>独立节点</h3>
+            <div className="independent-nodes">
+              <div className="provider-choices"><Cloud size={16} />{independent.filter(p => !ports.includes(p.id)).map(chip)}</div>
+              <div className="provider-choices"><FolderGit2 size={16} />{independent.filter(p => ports.includes(p.id)).map(chip)}</div>
             </div>
-          </div>
-        )}
-
-        {/* Step 3 */}
-        {step === 3 && (
-          <div className="mt-4 space-y-3 text-12">
-            <div className="rounded-lg border border-border bg-background/60 p-4 space-y-2">
-              <div className="font-medium text-foreground">零侵入采集直连 API 调用与缓存命中率（推荐）</div>
-              <p className="text-muted-foreground">
-                无需安装本地代理、无需交出 API Key。任何支持 OpenTelemetry GenAI 的框架/SDK 只需指向本机 OTLP HTTP/JSON 接口：
-              </p>
-              <pre className="rounded bg-secondary p-2.5 font-mono text-11 text-foreground">
-                OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:18900/v1/traces
-              </pre>
-            </div>
-            <div className="rounded-lg border border-dashed border-border bg-background/40 p-3.5 text-11 text-muted-foreground">
-              <strong className="text-foreground">关于可选的本地 API 代理 / 预算门禁：</strong> 默认跳过。不装代理也能完整使用只读采集、看板、Tailscale 同步、事件流与缓存效能分析。
-            </div>
-          </div>
-        )}
-
-        {/* Footer Actions */}
-        <div className="mt-6 flex items-center justify-between border-t border-border pt-4">
-          <button
-            onClick={() => (step === 3 ? setStep(2) : step === 2 ? setStep(1) : onClose())}
-            className="rounded-md border border-border px-3 py-1.5 text-12 text-muted-foreground hover:text-foreground"
-          >
-            {step > 1 ? '上一步' : '稍后再说'}
-          </button>
-          <div className="flex items-center gap-2">
-            {step < 3 ? (
-              <button
-                onClick={() => setStep(step === 1 ? 2 : 3)}
-                className="inline-flex items-center gap-1 rounded-md bg-primary px-4 py-1.5 text-12 font-medium text-primary-foreground hover:opacity-90"
-              >
-                <span>下一步</span>
-              </button>
-            ) : (
-              <button
-                onClick={finish}
-                disabled={saving}
-                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-1.5 text-12 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-              >
-                {saving ? <Check className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-                <span>{saving ? '保存中…' : '完成并进入看板'}</span>
-              </button>
-            )}
-          </div>
+            {setup.local && (draft ? <div className="node-draft">
+              <SelectPopover ariaLabel="节点层级" value={draft.layer} options={groups}
+                onChange={layer => setDraft({ ...draft, layer: layer === 'studio' ? 'studio' : 'cloud' })} />
+              <input aria-label="节点 ID" placeholder="节点 ID" maxLength={48} value={draft.id}
+                onChange={e => setDraft({ ...draft, id: e.target.value })} />
+              <input aria-label="节点名称" placeholder="显示名称" maxLength={48} value={draft.label}
+                onChange={e => setDraft({ ...draft, label: e.target.value })} />
+              <button className="text-ok" onClick={addNode}>加入</button>
+              <button aria-label="取消添加" onClick={() => { setDraft(null); setError('') }}><X size={15} /></button>
+            </div> :
+              <button type="button" className="add-node" onClick={() => setDraft({ id: '', label: '', layer: 'studio' })}>
+                <Plus size={14} />自定义节点
+              </button>)}
+          </>}
+          {(error || setup.provider_error) && <div className="mt-2 text-12 text-destructive" role="alert">{error || '节点配置异常'}</div>}
         </div>
+        <footer>
+          <button className="inline-flex items-center gap-1.5 text-muted-foreground" onClick={() => setConnections(v => !v)}>
+            {connections ? <ChevronLeft size={15} /> : <Radio size={15} />}{connections ? '返回节点' : '连接信息'}
+          </button>
+          <button className="setup-save" disabled={saving || !!draft} onClick={() => void finish()}>
+            <Check size={15} />{saving ? '保存中…' : config.onboarding_completed ? '保存设置' : '进入看板'}
+          </button>
+        </footer>
       </div>
-    </div>
+    </dialog>
   )
 }

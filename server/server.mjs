@@ -334,11 +334,15 @@ export function createYunnaServer({
         if ((body.enabled_providers || body.custom_nodes) && !isLoopbackAddress(req.socket.remoteAddress)) {
           return sendJson(res, 403, { error: 'Local provider settings only' }, cors)
         }
+        const custom = body.custom_nodes && customNodes(body.custom_nodes)
+        if (custom && (!Array.isArray(body.custom_nodes) || custom.length !== body.custom_nodes.length)) {
+          return sendJson(res, 400, { error: 'Invalid custom nodes' }, cors)
+        }
         const cur = readConfig(yunnaHome, { cached: true, now })
         const next = {
           ...cur,
           ...(body.enabled_providers ? { enabled_providers: providerFlags(body.enabled_providers) } : {}),
-          ...(body.custom_nodes ? { custom_nodes: customNodes(body.custom_nodes) } : {}),
+          ...(custom ? { custom_nodes: custom } : {}),
           ...(typeof body.onboarding_completed === 'boolean' ? { onboarding_completed: body.onboarding_completed } : {}),
           ...(body.enabled_collectors && typeof body.enabled_collectors === 'object' ? { enabled_collectors: body.enabled_collectors } : {}),
           sync: {

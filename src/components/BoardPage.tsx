@@ -19,6 +19,7 @@ import { LedgerPair, VendorBadge } from './VendorMark'
 
 interface BoardPageProps {
   board: BoardSummary | null
+  fleetRevision: number
   loading: boolean
   error: string | null
   windowHours: number
@@ -60,7 +61,7 @@ function MiniTopicWave({ topic }: { topic: BoardTopic }) {
 }
 
 export function BoardPage({
-  board,
+  board, fleetRevision,
   loading,
   error,
   windowHours,
@@ -92,9 +93,11 @@ export function BoardPage({
     }
   }
   useEffect(() => {
-    void loadFleet('blender_3d')
-    void yunnaApi.getEvents({ limit: 2 }).then(res => setHistory(res.events), () => setHistoryFailed(true))
+    void loadFleet(workload)
     return () => { request.current++ }
+  }, [fleetRevision])
+  useEffect(() => {
+    void yunnaApi.getEvents({ limit: 2 }).then(res => setHistory(res.events), () => setHistoryFailed(true))
   }, [])
   const latest = [...new Map([...history, ...liveEvents.slice(0, 2)].map(ev => [ev.event_id, ev])).values()]
     .sort((a, b) => b.ts_ms - a.ts_ms).slice(0, 2)

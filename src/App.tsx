@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Activity,
   BarChart3,
+  Download,
   Laptop,
   LayoutDashboard,
   Moon,
   SlidersHorizontal,
   Sun,
 } from 'lucide-react'
+import { useDismiss } from './lib/use-dismiss'
 import { BoardPage } from './components/BoardPage'
 import { EventStreamPage } from './components/EventStreamPage'
 import { OnboardingWizard } from './components/OnboardingWizard'
@@ -18,7 +20,8 @@ import {
   subscribeLiveStream,
   yunnaApi,
   type BoardSummary,
-  type CollectorInfo,
+  type YunnaConfigResponse,
+  type ReleaseStatus,
   type PageId,
   type TraceEventRow,
 } from './lib/stream-client'
@@ -30,6 +33,57 @@ const NAV_ITEMS: Array<{ id: PageId; label: string; icon: typeof LayoutDashboard
   { id: 'sync', label: '跨设备同步', icon: Laptop },
 ]
 
+function Version({ setup, active }: { setup: YunnaConfigResponse; active: boolean }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [release, setRelease] = useState<ReleaseStatus | null>(null)
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useDismiss(ref, open, '.yunna-version', () => setOpen(false))
+  useEffect(() => {
+    if (!active || !setup.local || release) return
+    let live = true
+    void yunnaApi.getRelease().then(state => {
+      if (live) setRelease(state)
+    }, () => { if (live) setError('检查失败') })
+    return () => { live = false }
+  }, [active, setup.local, release])
+
+  const install = async () => {
+    if (!release?.available || !release.latest || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const result = await yunnaApi.installRelease(release.latest)
+      if (result.ok) setRelease({ ...release, available: false, code: result.code })
+      else if (result.code === 'release_changed') setRelease(null)
+      else setError(result.code === 'checksum_mismatch' ? '校验失败，已中止' : '升级失败')
+    } catch {
+      setError('升级失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+  const status: Record<string,string> = {
+    restart: '已安装，重启 Yunna 生效', current: '已是最新版', gh_missing: '未检出 gh',
+    no_release: '暂无 Release', release_unavailable: '暂时无法检查',
+  }
+  return (
+    <div className="yunna-version" ref={ref}>
+      <button onClick={() => setOpen(v => !v)} disabled={!setup.local}
+        aria-label={release?.available ? '新版本 ' + release.latest : 'Yunna 版本'} aria-expanded={open}>
+        v{setup.version}{release?.available && <i className="update-dot" />}
+      </button>
+      {open && <div className="version-menu">
+        {release?.available ? <button onClick={() => void install()} disabled={busy}>
+          <Download size={14} />{busy ? '正在升级…' : '升级到 v' + release.latest}
+        </button> : !error && <span>{release ? status[release.code] : '检查中…'}</span>}
+        {error && <span role="alert">{error}</span>}
+      </div>}
+    </div>
+  )
+}
+
 export function App() {
   const [page, setPage] = useState<PageId>('board')
   const [dark, setDark] = useState(true)
@@ -37,7 +91,9 @@ export function App() {
   const [windowHours, setWindowHours] = useState<number>(168)
   const [boardLoading, setBoardLoading] = useState(false)
   const [boardError, setBoardError] = useState<string | null>(null)
-  const [collectors, setCollectors] = useState<CollectorInfo[]>([])
+  const [setup, setSetup] = useState<YunnaConfigResponse | null>(null)
+  const [ready, setReady] = useState(false)
+  const [fleetRevision, setFleetRevision] = useState(0)
   const [showWizard, setShowWizard] = useState(false)
   const [liveEvents, setLiveEvents] = useState<TraceEventRow[]>([])
   const [liveConnected, setLiveConnected] = useState(false)
@@ -62,33 +118,37 @@ export function App() {
     }
   }, [windowHours])
 
-  const loadConfig = useCallback(async () => {
+  const loadConfig = useCallback(async (open = false) => {
     try {
       const cfg = await yunnaApi.getConfig()
-      setCollectors(cfg.collectors)
+      setSetup(cfg)
       setHostId(cfg.host_id)
       setSyncRole(cfg.config.sync.role)
-      if (!cfg.config.onboarding_completed) {
-        setShowWizard(true)
-      }
+      setShowWizard(open || !cfg.config.onboarding_completed)
+      if (cfg.config.onboarding_completed) setReady(true)
     } catch (err) {
+      setReady(true)
       setBoardError(prev => prev ?? (err instanceof Error ? err.message : String(err)))
     }
   }, [])
 
   useEffect(() => {
     void loadConfig()
-    void loadBoard()
-  }, [loadConfig, loadBoard])
+  }, [loadConfig])
 
   useEffect(() => {
+    if (ready) void loadBoard()
+  }, [ready, loadBoard])
+
+  useEffect(() => {
+    if (!ready) return
     const batch = batchTraceEvents(setLiveEvents)
     const unsub = subscribeLiveStream(batch.push, setLiveConnected)
     return () => {
       unsub()
       batch.close()
     }
-  }, [])
+  }, [ready])
 
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground lg:flex-row">
@@ -146,21 +206,23 @@ export function App() {
             </button>
           </div>
           <button
-            onClick={() => setShowWizard(true)} title="采集源与引导设置"
+            onClick={() => void loadConfig(true)} title="采集源与引导设置"
             className="flex lg:w-full items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">采集源与引导设置</span>
           </button>
+          {setup && <Version setup={setup} active={ready && !showWizard} />}
         </div>
       </aside>
 
       {/* Main Content */}
       <main className="min-w-0 flex-1 p-4 md:p-6 xl:px-8">
         <div className="mx-auto max-w-6xl">
-          {page === 'board' && (
+          {ready && page === 'board' && (
             <BoardPage
               board={board}
+              fleetRevision={fleetRevision}
               loading={boardLoading}
               error={boardError}
               windowHours={windowHours}
@@ -183,15 +245,16 @@ export function App() {
         </div>
       </main>
 
-      {showWizard && (
+      {showWizard && setup && (
         <OnboardingWizard
-          collectors={collectors}
+          setup={setup}
           onCompleted={() => {
+            setFleetRevision(v => v + 1)
             setShowWizard(false)
             void loadConfig()
-            void loadBoard()
+            if (ready) void loadBoard()
           }}
-          onClose={() => setShowWizard(false)}
+          onClose={() => { setShowWizard(false); setReady(true) }}
         />
       )}
     </div>
