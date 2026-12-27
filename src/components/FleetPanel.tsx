@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import {
   Box, Check, ChevronDown, Clock3, Copy, CornerDownRight,
   Cpu, Film, HardDrive, LoaderCircle, Video, Zap, Cloud, CodeXml, Earth, GitBranch, Images,
@@ -466,7 +466,7 @@ function NodeDetail({ node, fleet }: { node: Node; fleet: FleetSnapshot }) {
   )
 }
 
-export function FleetPanel({ fleet, workload, onChange, loading, failed }: {
+export const FleetPanel = memo(function FleetPanel({ fleet, workload, onChange, loading, failed }: {
   fleet: FleetSnapshot | null; workload: Workload; onChange: (job: Workload) => void; loading: boolean; failed: boolean
 }) {
   const [expanded, setExpanded] = useState<string | null>(null)
@@ -536,4 +536,4 @@ export function FleetPanel({ fleet, workload, onChange, loading, failed }: {
       {fleet && <PromptRow key={fleet.observed_ms} prompt={fleet.cleanup_prompt} bytes={fleet.reclaim_bytes} complete={fleet.inventory_complete} global />}
     </section>
   )
-}
+})

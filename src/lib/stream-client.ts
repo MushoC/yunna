@@ -81,17 +81,6 @@ export interface YunnaConfigResponse {
   collectors: CollectorInfo[]
 }
 
-export interface HealthResponse {
-  ok: boolean
-  service: string
-  version: string
-  host_id: string
-  role: 'standalone' | 'hub' | 'spoke'
-  uptime_ms: number
-  events_count: number
-  sessions_count: number
-}
-
 export interface WaveformBucket {
   index: number
   start_ms: number
@@ -453,7 +442,6 @@ function isTraceEventRow(value: unknown): value is TraceEventRow {
 }
 
 export const yunnaApi = {
-  getHealth: () => apiJson<HealthResponse>('health', API_PATHS.health),
   getRelease: () => apiJson<ReleaseStatus>('upgrade.status', API_PATHS.upgrade),
   installRelease: (version: string) => apiJson<{ ok: boolean; code: string }>('upgrade.install', API_PATHS.upgrade, {
     method: 'POST', body: JSON.stringify({ version }),
@@ -464,8 +452,6 @@ export const yunnaApi = {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
-  detectCollectors: () => apiJson<{ collectors: CollectorInfo[] }>('collectors.detect', API_PATHS.collectorsDetect),
-  rescanCollectors: () => apiJson<{ ok: boolean }>('collectors.rescan', API_PATHS.collectorsRescan, { method: 'POST' }),
   getFleet: (workload: Workload, refresh = false, project?: string | null) => {
     const params = new URLSearchParams({ workload, refresh: String(refresh) })
     if (project && project.length <= 160 && (workload === 'cpu_build' || workload === 'code_review')) params.set('project_id', project)
@@ -560,7 +546,7 @@ export function subscribeLiveStream(
   let closed = false
   let es: EventSource | null = null
   let retryTimer: number | null = null
-  // 出错后会新建 EventSource，浏览器自带的 Last-Event-ID 随之丢失：自己记住游标，重连时让服务端从环形缓冲补发断线窗口
+  // 出错后会新建 EventSource，浏览器自带的 Last-Event-ID 随之丢失：自己记住游标，重连时让服务端补发断线窗口
   let lastEventId = ''
 
   const connect = () => {

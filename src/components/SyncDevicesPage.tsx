@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import { CheckCircle2, Copy, Laptop, Network, RefreshCw, Server } from 'lucide-react'
 import { formatRelativeTime } from '../lib/format'
 import {
@@ -7,7 +7,7 @@ import {
   type TailscaleStatusResponse,
 } from '../lib/stream-client'
 
-export function SyncDevicesPage({ onBoardRefresh }: { onBoardRefresh: () => void }) {
+export const SyncDevicesPage = memo(function SyncDevicesPage({ onBoardRefresh }: { onBoardRefresh: () => void }) {
   const [tsStatus, setTsStatus] = useState<TailscaleStatusResponse | null>(null)
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null)
   const [role, setRole] = useState<'standalone' | 'hub' | 'spoke'>('standalone')
@@ -273,4 +273,4 @@ export function SyncDevicesPage({ onBoardRefresh }: { onBoardRefresh: () => void
       </div>
     </div>
   )
-}
+})

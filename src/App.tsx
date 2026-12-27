@@ -85,11 +85,13 @@ function Version({ setup, active }: { setup: YunnaConfigResponse; active: boolea
   )
 }
 
+const kept = (key: string) => localStorage.getItem(`yunna.${key}`)
+
 export function App() {
-  const [page, setPage] = useState<PageId>('board')
-  const [dark, setDark] = useState(true)
+  const [page, setPage] = useState<PageId>(() => NAV_ITEMS.find(item => item.id === kept('page'))?.id ?? 'board')
+  const [dark, setDark] = useState(() => kept('theme') !== 'light')
   const [board, setBoard] = useState<BoardSummary | null>(null)
-  const [windowHours, setWindowHours] = useState<number>(168)
+  const [windowHours, setWindowHours] = useState<number>(() => (kept('hours') === '24' ? 24 : 168))
   const [boardLoading, setBoardLoading] = useState(false)
   const [boardError, setBoardError] = useState<string | null>(null)
   const [setup, setSetup] = useState<YunnaConfigResponse | null>(null)
@@ -101,9 +103,13 @@ export function App() {
   const [hostId, setHostId] = useState<string>('local')
   const [syncRole, setSyncRole] = useState<'standalone' | 'hub' | 'spoke'>('standalone')
 
+  // 关窗会销毁页面：记住主题、所在页和时间范围，重开时回到原处
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
-  }, [dark])
+    for (const [key, value] of Object.entries({ page, theme: dark ? 'dark' : 'light', hours: windowHours })) {
+      localStorage.setItem(`yunna.${key}`, String(value))
+    }
+  }, [page, dark, windowHours])
 
   const loadBoard = useCallback(async (hours = windowHours) => {
     setBoardLoading(true)
@@ -236,7 +242,7 @@ export function App() {
             />
           )}
           {page === 'usage' && <UsageCachePage />}
-          {page === 'sync' && <SyncDevicesPage onBoardRefresh={() => void loadBoard()} />}
+          {page === 'sync' && <SyncDevicesPage onBoardRefresh={loadBoard} />}
         </div>
       </main>
 

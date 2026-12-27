@@ -185,7 +185,9 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: Event
   const [viewMode, setViewMode] = useState<'grouped' | 'timeline'>('grouped')
   const [historyEvents, setHistoryEvents] = useState<TraceEventRow[]>([])
   const [loading, setLoading] = useState(false)
-  const [paused, setPaused] = useState(false)
+  const [frozen, setFrozen] = useState<TraceEventRow[] | null>(null)
+  const paused = frozen !== null
+  const live = frozen ?? liveEvents
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState<TraceEventRow[] | null>(null)
   const [filterTool, setFilterTool] = useState('')
@@ -233,21 +235,20 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: Event
   const displayedEvents = useMemo(() => {
     if (searchResults !== null) return searchResults
     const byId = new Map<string, TraceEventRow>()
-    if (!paused) {
-      for (const ev of liveEvents) {
-        if (filterTool && ev.source_app !== filterTool) continue
-        if (filterHost && ev.origin_host !== filterHost) continue
-        if (filterStatus && ev.status !== filterStatus) continue
-        byId.set(ev.event_id, ev)
-      }
+    for (const ev of live) {
+      if (filterTool && ev.source_app !== filterTool) continue
+      if (filterHost && ev.origin_host !== filterHost) continue
+      if (filterStatus && ev.status !== filterStatus) continue
+      byId.set(ev.event_id, ev)
     }
     for (const ev of historyEvents) {
       if (!byId.has(ev.event_id)) byId.set(ev.event_id, ev)
     }
     return [...byId.values()].sort((a, b) => (b.ts_ms || 0) - (a.ts_ms || 0)).slice(0, 320)
-  }, [searchResults, paused, liveEvents, historyEvents, filterTool, filterHost, filterStatus])
+  }, [searchResults, live, historyEvents, filterTool, filterHost, filterStatus])
 
   const groups = useMemo((): AttributedGroup[] => {
+    if (viewMode !== 'grouped') return []
     const map = new Map<string, {
       key: string
       steps: TraceEventRow[]
@@ -386,7 +387,7 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: Event
     }
 
     return out.sort((a, c) => c.latestTsMs - a.latestTsMs)
-  }, [displayedEvents])
+  }, [displayedEvents, viewMode])
 
   const toolOptions = useMemo(() => {
     const set = new Set<string>(['claude_code', 'codex_cli', 'kimi_cli', 'antigravity'])
@@ -435,7 +436,7 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts }: Event
 
           <button
             type="button"
-            onClick={() => setPaused(p => !p)}
+            onClick={() => setFrozen(paused ? null : liveEvents)}
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-12 font-medium text-foreground hover:bg-secondary"
           >
             {paused ? <Play className="h-3.5 w-3.5 text-ok" /> : <Pause className="h-3.5 w-3.5 text-primary" />}

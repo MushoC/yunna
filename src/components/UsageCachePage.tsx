@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, ChevronDown, ChevronRight, FolderGit2, Info, RefreshCw, Sparkles } from 'lucide-react'
 import { formatPercent, formatTokens, formatUsd } from '../lib/format'
 import { yunnaApi, type CacheBucketMetrics, type UsageCacheResponse } from '../lib/stream-client'
@@ -215,7 +215,7 @@ function DailyLineChart({ rows, metric }: { rows: DayRow[]; metric: LineMetricId
   )
 }
 
-export function UsageCachePage() {
+export const UsageCachePage = memo(function UsageCachePage() {
   const [days, setDays] = useState(30)
   const [data, setData] = useState<UsageCacheResponse | null>(null)
   const [loading, setLoading] = useState(false)
@@ -693,4 +693,4 @@ export function UsageCachePage() {
       </div>
     </div>
   )
-}
+})

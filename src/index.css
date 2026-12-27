@@ -161,7 +161,7 @@
 .yunna-nav nav [aria-current] svg { color: hsl(var(--primary)); }
 .yunna-tools { margin-top: auto; padding-top: 12px; border-top: 1px solid hsl(var(--border)); }
 .yunna-nav button, .board-page button { transition: background-color 160ms, border-color 160ms, color 160ms; }
-:is(.yunna-nav,.board-page) :is(button, select, pre):focus-visible {
+:is(.yunna-nav,.board-page) :is(button, pre):focus-visible {
   outline: 2px solid hsl(var(--ring)); outline-offset: 2px;
 }
 .board-page { overflow-wrap: anywhere; }
@@ -297,7 +297,7 @@
 .fleet-tracks { position: absolute; left: 0; top: 1px; height: 120px; width: 100%; color: hsl(var(--input) / .3); }
 .fleet-tracks path { vector-effect: non-scaling-stroke; }
 .track-primary { stroke: var(--dispatch); stroke-width: 2.5; }
-.track-signal { stroke: hsl(var(--background)); stroke-width: 2; stroke-dasharray: 5 35; stroke-linecap: round; animation: arrive 3.8s linear infinite; }
+.track-signal { stroke: hsl(var(--background)); stroke-width: 2; stroke-dasharray: 5 35; stroke-linecap: round; animation: arrive 3.8s linear 3; }
 .track-backup { stroke: var(--relay); stroke-width: 2; stroke-dasharray: 4 6; stroke-linecap: round; }
 .fleet-station {
   --status: var(--relay);
@@ -347,7 +347,8 @@
   border-radius: 50%; border: 2px solid var(--station-face);
   color: var(--status); background: currentColor;
 }
-.fleet-station:not([data-tone="muted"]) .station-lamp { animation: breathe 3.6s ease-in-out infinite; }
+/* 有限次：这两处动画若一直循环，看板静置也要占约三分之一个核（WebKit 每帧重绘 box-shadow 与虚线） */
+.fleet-station:not([data-tone="muted"]) .station-lamp { animation: breathe 3.6s ease-in-out 3; }
 [data-tone="soon"] .station-lamp { animation-duration: 1.8s; }
 .station-name {
   margin-top: 21px; display: inline-flex; align-items: center; justify-content: center; gap: 3px;
@@ -455,7 +456,7 @@
   .yunna-nav nav { gap: 2px; }
   .yunna-nav nav button { font-size: var(--fs-12); gap: 6px; justify-content: center; white-space: nowrap; }
   .yunna-brand { padding: 0; gap: 7px; }
-  .yunna-brand svg, .yunna-brand-mark { width: 24px; height: 24px; }
+  .yunna-brand-mark { width: 24px; height: 24px; }
   .yunna-brand span { font-size: 18px; }
   .yunna-host { display: none; }
   .yunna-tools { padding: 0; margin: 0; border: 0; gap: 0; }
@@ -543,7 +544,7 @@
   font-size: var(--fs-12);
   --filter-line: hsl(var(--input) / .35);
 }
-.topic-filters :is(button, input, select, label, div) { min-width: 0; }
+.topic-filters :is(button, input, label, div) { min-width: 0; }
 .topic-filters svg { flex: none; }
 .topic-filters input { width: 100%; background: transparent; outline: 0; }
 .topic-filters input::placeholder { color: hsl(var(--muted-foreground)); }
@@ -632,7 +633,6 @@
 .topic-title { max-height: 2.75em; }
 .events-page { container-type: inline-size; }
 .event-filters { grid-template-columns: minmax(0, 1fr) repeat(3, minmax(96px, 15%)); }
-.event-filters select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
 .event-row {
   display: grid; width: 100%; align-items: center; min-width: 0; gap: 10px; padding: 12px 14px;
   grid-template-columns: 14px 60px 88px 92px 100px minmax(0, 1fr) 164px;
