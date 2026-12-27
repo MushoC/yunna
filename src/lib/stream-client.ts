@@ -73,6 +73,7 @@ export interface WaveformBucket {
 
 export interface TopicSlice {
   session_id: string
+  project_id: string | null
   title: string
   source_app: string
   origin_host: string

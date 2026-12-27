@@ -65,13 +65,41 @@ function querySessionModelUsageMap(hostDb, sessionIds) {
   return bySession
 }
 
+// Keep the canonical identity for history. Only the Board needs a selectable checkout name.
+function checkoutName(project, raw, cwd) {
+  if (!project) return null
+  const lower = project.toLowerCase()
+  const dirs = String(cwd || '').replaceAll('\\', '/').split('/')
+  const inside = dirs.findIndex(d => d === '.worktrees' || d === 'worktrees')
+  if (inside > 0 && dirs[inside + 1] && (dirs[inside] === '.worktrees' || dirs[inside - 1] === '.claude')) {
+    return project + '-wt-' + dirs[inside + 1]
+  }
+  for (const part of [raw, ...dirs]) {
+    if (typeof part !== 'string' || /[/\\]/.test(part)) continue
+    if (part.toLowerCase().startsWith(lower + '-wt-')) return part
+    if (part.toLowerCase() === lower + '-wt') {
+      const i = dirs.indexOf(part)
+      if (i >= 0 && dirs[i + 1]) return part + '-' + dirs[i + 1]
+    }
+  }
+  return project
+}
+
 export function projectSessions(
   hostDb,
   pricingService,
   resolveProject,
   { limit = 300, state = 'all', projectId = null, nowMs = Date.now() } = {},
 ) {
-  const rawRows = hostDb.querySessionsView({ limit: Math.max(limit, 600) })
+  // The picker and its topics must cover the same set, including older, infrequently used projects.
+  const board = limit === null
+  const rawRows = board
+    ? hostDb.db.prepare(`
+        SELECT session_id, parent_session_id, project_id, origin_host, source_app, state, started_ms, last_ms,
+               title, first_preview, cwd, tokens_in, tokens_out, tokens_cache_rd, tokens_cache_wr, cost_usd
+        FROM sessions_view WHERE state <> 'deleted' ORDER BY last_ms DESC
+      `).all()
+    : hostDb.querySessionsView({ limit: Math.max(limit, 600) })
   const manualLinks = readTopicLinks(hostDb)
 
   const parentById = new Map()
@@ -134,7 +162,7 @@ export function projectSessions(
 
     const parentSessionId = parentById.get(r.session_id) ?? null
     const rootTopicId = resolveRootTopicId(r.session_id, parentById)
-    const gitBranch = typeof hostDb.getSessionGitBranch === 'function'
+    const gitBranch = !board && typeof hostDb.getSessionGitBranch === 'function'
       ? hostDb.getSessionGitBranch(r.session_id)
       : null
 
@@ -145,7 +173,7 @@ export function projectSessions(
       manually_linked: manualLinks.has(r.session_id) && manualLinks.get(r.session_id) !== null,
       origin_host: r.origin_host ?? hostDb.hostId,
       source_app: r.source_app ?? 'unknown',
-      project_id: resolvedProject,
+      project_id: board ? checkoutName(resolvedProject, r.project_id, r.cwd) : resolvedProject,
       cwd: r.cwd ?? null,
       git_branch: gitBranch,
       title: r.title ?? r.first_preview ?? r.session_id,
@@ -166,7 +194,7 @@ export function projectSessions(
   }
 
   projected.sort((a, b) => (b.last_event_ms || 0) - (a.last_event_ms || 0))
-  return projected.slice(0, limit)
+  return board ? projected : projected.slice(0, limit)
 }
 
 export function buildBoardSummary(
@@ -176,7 +204,7 @@ export function buildBoardSummary(
   { windowHours = 168, nowMs = Date.now() } = {},
 ) {
   const sinceMs = nowMs - windowHours * 3_600_000
-  const sessions = projectSessions(hostDb, pricingService, resolveProject, { limit: 450, nowMs })
+  const sessions = projectSessions(hostDb, pricingService, resolveProject, { limit: null, nowMs })
 
   const projectMap = new Map()
   const topicMap = new Map()
@@ -306,6 +334,7 @@ export function buildBoardSummary(
           .sort((a, b) => (a.first_event_ms || 0) - (b.first_event_ms || 0))
           .map(s => ({
             session_id: s.session_id,
+            project_id: s.project_id,
             title: s.title,
             source_app: s.source_app,
             origin_host: s.origin_host,
@@ -359,6 +388,6 @@ export function buildBoardSummary(
     },
     waveform,
     projects,
-    topics: topics.slice(0, 120),
+    topics,
   }
 }

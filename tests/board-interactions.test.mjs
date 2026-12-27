@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { openHostDb } from '../server/core-db/host-db.mjs'
+import { buildBoardSummary } from '../server/projections/board-summary.mjs'
+import { filterTopics, projectIndex, resolveScope, UNASSIGNED } from '../src/lib/topic-filters.ts'
+
+const row = (project_id, host, active_count = 0) => ({ project_id, hosts: [host], active_count })
+const scope = (project = null, host = null) => ({ project, host })
+const sample = [
+  row(null, 'mini'), row('atelier-p2p3-stage', 'gpu', 1), row('Atelier', 'book'),
+  row('Atelier-wt-lights', 'mini'), row('AtelierPro', 'book'),
+  row('Orbit_A', 'mini'), row('orbit_B', 'gpu'), row('Sky-wt-demo', 'book'),
+]
+
+test('project count uses named families, folds bounded aliases, merges hosts and puts unassigned last', () => {
+  const index = projectIndex(sample, ['book'])
+  assert.equal(index.count, 4)
+  assert.deepEqual(index.groups.map(g => g.name), ['Atelier', 'AtelierPro', 'Orbit', 'Sky', UNASSIGNED])
+  assert.deepEqual(index.groups[0].children.map(c => c.key), ['atelier-p2p3-stage', 'atelier-wt-lights'])
+  assert.deepEqual([...index.groups[0].hosts].sort(), ['book', 'gpu', 'mini'])
+  assert.ok(index.groups[0].active)
+  assert.equal(index.options.get('orbit').children.length, 2)
+  assert.equal(projectIndex([sample[0]], []).count, 0)
+  assert.equal(projectIndex([row('Example', 'mini'), row('EXAMPLE', 'book')], []).count, 1)
+})
+
+test('selection retains a compatible host and resets only an incompatible host, even across joined topics', () => {
+  const index = projectIndex(sample, ['book', 'mini', 'gpu'])
+  assert.deepEqual(resolveScope(index, scope('atelier', 'gpu')), scope('atelier', 'gpu'))
+  assert.deepEqual(resolveScope(index, scope('atelier-p2p3-stage', 'book')), scope('atelier-p2p3-stage'))
+  assert.deepEqual(resolveScope(index, scope('atelierpro', 'gpu')), scope('atelierpro'))
+  assert.deepEqual(resolveScope(index, scope(null, 'mini')), scope(null, 'mini'))
+  assert.deepEqual(resolveScope(index, scope('removed', 'gone')), scope())
+  const slices = sample.map(s => ({ project_id: s.project_id, origin_host: s.hosts[0] }))
+  const topics = [[slices[0]], [slices[1], slices[4]], [slices[2]], [slices[3]]]
+    .map((list, i) => ({ topic_id: i, title: 'Topic ' + i, project_id: list[0].project_id,
+      hosts: list.map(s => s.origin_host), tools: ['codex_cli'], slices: list }))
+  const ids = (project, host, q = '') => filterTopics(topics, index, scope(project, host), q).map(t => t.topic_id)
+  assert.deepEqual(ids('atelier'), [1, 2, 3])
+  assert.deepEqual(ids('atelier', 'book'), [2])
+  assert.deepEqual(ids('atelier-p2p3-stage', 'gpu', 'topic 1'), [1])
+  assert.deepEqual(ids('atelierpro', 'book'), [1])
+  assert.deepEqual(ids('atelier', null, 'codex'), [1, 2, 3])
+  assert.deepEqual(ids(UNASSIGNED), [0])
+})
+
+test('Board returns every indexed project with its selectable slices beyond both previous history caps', t => {
+  const db = openHostDb({ dbPath: ':memory:', hostId: 'local' })
+  t.after(() => db.close())
+  const now = 1_800_000_000_000
+  db.appendEventsBatch(Array.from({length: 1005}, (_,i) => ({
+    ts_ms: now-i*1000, session_id: 's'+i, source_app: 'codex_cli', source_kind: 'cli',
+    origin_host: i===1004?'gpu':'book', kind: 'turn.user',
+    project_id: i===1004?'Studio-wt-shadows': i===1003?'Studio':'App'+(i%14),
+    attrs: { title:'Title '+i, cwd:i===1003?'~/Projects/Studio/.worktrees/lines':null },
+  })))
+  const result = buildBoardSummary(db, null, p => p.startsWith('Studio') ? 'Studio' : p, { nowMs:now })
+  const index = projectIndex(result.projects, result.known_hosts)
+  assert.equal(result.totals.topics, result.topics.length)
+  assert.equal(result.topics.length, 1005)
+  assert.equal(index.count, 15)
+  assert.equal(index.options.get('studio').children.length, 2)
+  assert.equal(filterTopics(result.topics, index, scope('studio-wt-shadows', 'gpu'), '')[0].topic_id, 's1004')
+  for (const key of index.options.keys()) assert.ok(filterTopics(result.topics, index, scope(key), '').length > 0)
+})

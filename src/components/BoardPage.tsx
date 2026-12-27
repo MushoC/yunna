@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, ArrowUpRight, ChevronDown, ChevronRight, FolderGit2, Laptop, Link2, RefreshCw, Search, Unlink } from 'lucide-react'
+import { Activity, ArrowUpRight, ChevronDown, ChevronRight, FolderGit2, Laptop, Link2, RefreshCw, Unlink } from 'lucide-react'
 import {
   formatClock,
   formatPercent,
@@ -12,6 +12,8 @@ import {
 } from '../lib/format'
 import { yunnaApi, type BoardSummary, type BoardTopic, type FleetSnapshot, type TopicCandidate, type TopicSlice, type TraceEventRow, type Workload } from '../lib/stream-client'
 import { FleetPanel } from './FleetPanel'
+import { filterTopics, projectIndex, resolveScope, type Scope } from '../lib/topic-filters'
+import { TopicFilters } from './TopicFilters'
 import { TopicTransitMap } from './TopicTransitMap'
 import { LedgerPair, VendorBadge } from './VendorMark'
 
@@ -96,7 +98,12 @@ export function BoardPage({
   }, [])
   const latest = [...new Map([...history, ...liveEvents.slice(0, 2)].map(ev => [ev.event_id, ev])).values()]
     .sort((a, b) => b.ts_ms - a.ts_ms).slice(0, 2)
-  const [selectedProject, setSelectedProject] = useState<string | null>(null)
+  const index = useMemo(() => projectIndex(board?.projects ?? [], board?.known_hosts ?? []), [board])
+  const [scope, setScope] = useState<Scope>({ project: null, host: null })
+  const current = useMemo(() => resolveScope(index, scope), [index, scope])
+  useEffect(() => {
+    if (scope.project !== current.project || scope.host !== current.host) setScope(current)
+  }, [scope, current])
   const [search, setSearch] = useState('')
   const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null)
   const [showSingletons, setShowSingletons] = useState(false)
@@ -109,21 +116,8 @@ export function BoardPage({
     return Math.max(1, ...board.waveform.map(b => b.total))
   }, [board])
 
-  const filteredTopics = useMemo(() => {
-    const list = board?.topics ?? []
-    const q = search.trim().toLowerCase()
-    return list.filter(t => {
-      const projName = t.project_id || '临时 / 未归类'
-      if (selectedProject && projName !== selectedProject) return false
-      if (!q) return true
-      return (
-        t.title.toLowerCase().includes(q) ||
-        projName.toLowerCase().includes(q) ||
-        t.hosts.some(h => h.toLowerCase().includes(q)) ||
-        t.tools.some(tl => tl.toLowerCase().includes(q))
-      )
-    })
-  }, [board, selectedProject, search])
+  const filteredTopics = useMemo(() => filterTopics(board?.topics ?? [], index, current, search),
+    [board, index, current, search])
 
   // Split multi-slice / active / cross-tool topics (grouped by project) from single-shot sessions
   const { groupedMain, singletons } = useMemo(() => {
@@ -300,45 +294,8 @@ export function BoardPage({
         <h2 className="text-14 font-semibold">话题追溯</h2>
         <span className="text-12 text-muted-foreground">{board?.totals.active_sessions ?? 0} 个活跃会话 · {board?.totals.cross_device_topics ?? 0} 个跨设备话题</span>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            onClick={() => setSelectedProject(null)}
-            className={`rounded-full border px-2.5 py-1 text-11 transition-colors ${
-              selectedProject === null
-                ? 'border-primary bg-primary/15 font-medium text-foreground'
-                : 'border-border bg-card text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            全部项目 ({board?.totals.topics ?? 0})
-          </button>
-          {(board?.projects ?? []).slice(0, 10).map(proj => (
-            <button
-              key={proj.name}
-              onClick={() => setSelectedProject(prev => (prev === proj.name ? null : proj.name))}
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-11 transition-colors ${
-                selectedProject === proj.name
-                  ? 'border-primary bg-primary/15 font-medium text-foreground'
-                  : 'border-border bg-card text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <FolderGit2 className="h-3 w-3 opacity-70" />
-              <span>{proj.name}</span>
-              <span className="font-mono opacity-70">({proj.session_count})</span>
-            </button>
-          ))}
-        </div>
-
-        <div className="relative w-full sm:w-56">
-          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
-          <input
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            placeholder="过滤主题 / 设备 / 工具…"
-            className="w-full rounded-md border border-border bg-card py-1.5 pl-8 pr-3 text-12 text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
-          />
-        </div>
-      </div>
+      <TopicFilters index={index} scope={current} onScope={next => setScope(resolveScope(index, next))}
+        search={search} onSearch={setSearch} />
 
       {/* A7 Master-Detail Dual-Pane Workspace */}
       {filteredTopics.length === 0 ? (
@@ -434,7 +391,7 @@ export function BoardPage({
                 </button>
                 {showSingletons && (
                   <div className="mt-1 space-y-1">
-                    {singletons.slice(0, 40).map(topic => {
+                    {singletons.map(topic => {
                       const isSelected = selectedTopic?.topic_id === topic.topic_id
                       return (
                         <button

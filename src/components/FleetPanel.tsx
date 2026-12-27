@@ -3,6 +3,7 @@ import {
   Box, Check, ChevronDown, Clock3, Copy, CornerDownRight,
   Cpu, Film, HardDrive, LoaderCircle, Video, Zap,
 } from 'lucide-react'
+import { useDismiss } from '../lib/use-dismiss'
 import type { CloudPool, FleetDevice, FleetSnapshot, Workload } from '../lib/stream-client'
 import { formatClock, formatToolLabel } from '../lib/format'
 
@@ -198,26 +199,6 @@ function Cleanup({ prompt, bytes, complete, global = false }: {
       {expanded && prompt && <pre tabIndex={0} className="cleanup-text">{prompt}</pre>}
     </div>
   )
-}
-
-function useDismiss(ref: React.RefObject<HTMLElement | null>, open: boolean, inside: string, dismiss: () => void) {
-  useEffect(() => {
-    if (!open) return
-    const outside = (e: Event) => {
-      if (e.target instanceof Element && (!ref.current?.contains(e.target) || !e.target.closest(inside))) dismiss()
-    }
-    const escape = (e: KeyboardEvent) => {
-      if (!e.isComposing && e.keyCode !== 229 && e.key === 'Escape') dismiss()
-    }
-    document.addEventListener('pointerdown', outside)
-    document.addEventListener('focusin', outside)
-    document.addEventListener('keydown', escape)
-    return () => {
-      document.removeEventListener('pointerdown', outside)
-      document.removeEventListener('focusin', outside)
-      document.removeEventListener('keydown', escape)
-    }
-  }, [ref, open, inside, dismiss])
 }
 
 function Stat({ label, value }: { label: string; value: string }) {
