@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, ArrowUpRight, ChevronDown, ChevronRight, FolderGit2, Laptop, Link2, RefreshCw, Unlink } from 'lucide-react'
 import {
   formatClock,
@@ -98,92 +98,10 @@ export function BoardPage({
   }, [])
   const latest = [...new Map([...history, ...liveEvents.slice(0, 2)].map(ev => [ev.event_id, ev])).values()]
     .sort((a, b) => b.ts_ms - a.ts_ms).slice(0, 2)
-  const index = useMemo(() => projectIndex(board?.projects ?? [], board?.known_hosts ?? []), [board])
-  const [scope, setScope] = useState<Scope>({ project: null, host: null })
-  const current = useMemo(() => resolveScope(index, scope), [index, scope])
-  useEffect(() => {
-    if (scope.project !== current.project || scope.host !== current.host) setScope(current)
-  }, [scope, current])
-  const [search, setSearch] = useState('')
-  const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null)
-  const [showSingletons, setShowSingletons] = useState(false)
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
-  const [candidatesBySession, setCandidatesBySession] = useState<Record<string, TopicCandidate[]>>({})
-  const [busySession, setBusySession] = useState<string | null>(null)
-
   const maxWave = useMemo(() => {
     if (!board?.waveform?.length) return 1
     return Math.max(1, ...board.waveform.map(b => b.total))
   }, [board])
-
-  const filteredTopics = useMemo(() => filterTopics(board?.topics ?? [], index, current, search),
-    [board, index, current, search])
-
-  // Split multi-slice / active / cross-tool topics (grouped by project) from single-shot sessions
-  const { groupedMain, singletons } = useMemo(() => {
-    const main: BoardTopic[] = []
-    const ones: BoardTopic[] = []
-    for (const t of filteredTopics) {
-      if (t.session_count > 1 || t.state === 'active' || t.cross_device || t.cross_tool) {
-        main.push(t)
-      } else {
-        ones.push(t)
-      }
-    }
-    // If there are very few main topics, promote singletons so the list isn't empty
-    const effectiveMain = main.length >= 3 ? main : [...main, ...ones.slice(0, 12)]
-    const effectiveOnes = main.length >= 3 ? ones : ones.slice(12)
-
-    const map = new Map<string, BoardTopic[]>()
-    for (const t of effectiveMain) {
-      const proj = t.project_id || '临时 / 未归类'
-      const arr = map.get(proj) ?? []
-      arr.push(t)
-      map.set(proj, arr)
-    }
-    const groups = [...map.entries()].sort((a, b) => {
-      if (a[0] === '临时 / 未归类') return 1
-      if (b[0] === '临时 / 未归类') return -1
-      return (b[1][0]?.last_event_ms ?? 0) - (a[1][0]?.last_event_ms ?? 0)
-    })
-    return { groupedMain: groups, singletons: effectiveOnes }
-  }, [filteredTopics])
-
-  // Keep a valid topic selected at all times
-  const selectedTopic = useMemo(() => {
-    if (!filteredTopics.length) return null
-    if (selectedTopicId) {
-      const hit = filteredTopics.find(t => t.topic_id === selectedTopicId)
-      if (hit) return hit
-    }
-    return groupedMain[0]?.[1]?.[0] ?? filteredTopics[0] ?? null
-  }, [filteredTopics, selectedTopicId, groupedMain])
-
-  useEffect(() => {
-    if (selectedTopic && selectedTopic.topic_id !== selectedTopicId) {
-      setSelectedTopicId(selectedTopic.topic_id)
-    }
-  }, [selectedTopic, selectedTopicId])
-
-  const loadCandidates = async (sessionId: string) => {
-    setBusySession(sessionId)
-    try {
-      const res = await yunnaApi.getTopicCandidates(sessionId)
-      setCandidatesBySession(prev => ({ ...prev, [sessionId]: res.candidates }))
-    } finally {
-      setBusySession(null)
-    }
-  }
-
-  const linkTopic = async (sessionId: string, parentId: string | null) => {
-    setBusySession(sessionId)
-    try {
-      await yunnaApi.linkSessionTopic(sessionId, parentId)
-      onRefresh()
-    } finally {
-      setBusySession(null)
-    }
-  }
 
   return (
     <div className="board-page space-y-4">
@@ -279,17 +197,107 @@ export function BoardPage({
           <div className="mt-2 space-y-1 text-12">
             {!latest.length && <span className="text-muted-foreground">{historyFailed ? '历史事件加载失败' : '暂无事件'}</span>}
             {latest.map(ev => (
-              <div key={ev.event_id} className="flex min-w-0 items-center gap-2">
-                <time className="font-mono text-11 text-muted-foreground">{formatClock(ev.ts_ms)}</time>
+              <div key={ev.event_id} className="pulse-event flex min-w-0 items-center gap-2">
+                <time className="shrink-0 whitespace-nowrap font-mono text-11 text-muted-foreground">{formatClock(ev.ts_ms)}</time>
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: routeColorVar(ev.source_app) }} />
-                <span className="max-w-[25%] shrink-0 truncate text-muted-foreground">{ev.origin_host || formatToolLabel(ev.source_app)}</span>
-                <span className="truncate" title={ev.summary_text ?? undefined}>{ev.summary_text || ev.model || ev.kind}</span>
+                <span className="min-w-0 max-w-[25%] shrink-0 truncate text-muted-foreground">{singleLine(ev.origin_host || formatToolLabel(ev.source_app), 48)}</span>
+                <span className="min-w-0 truncate" title={singleLine(ev.summary_text, 240)}>{singleLine(ev.summary_text || ev.model || ev.kind, 160)}</span>
               </div>
             ))}
           </div>
         </section>
       </div>
 
+      <TopicHistory board={board} onRefresh={onRefresh} />
+    </div>
+  )
+}
+
+const TopicHistory = memo(function TopicHistory({ board, onRefresh }: Pick<BoardPageProps, 'board' | 'onRefresh'>) {
+  const index = useMemo(() => projectIndex(board?.projects ?? [], board?.known_hosts ?? []), [board])
+  const [scope, setScope] = useState<Scope>({ project: null, host: null })
+  const current = useMemo(() => resolveScope(index, scope), [index, scope])
+  useEffect(() => {
+    if (scope.project !== current.project || scope.host !== current.host) setScope(current)
+  }, [scope, current])
+  const [search, setSearch] = useState('')
+  const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null)
+  const [showSingletons, setShowSingletons] = useState(false)
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
+  const [candidatesBySession, setCandidatesBySession] = useState<Record<string, TopicCandidate[]>>({})
+  const [busySession, setBusySession] = useState<string | null>(null)
+
+  const filteredTopics = useMemo(() => filterTopics(board?.topics ?? [], index, current, search),
+    [board, index, current, search])
+
+  // Split multi-slice / active / cross-tool topics (grouped by project) from single-shot sessions
+  const { groupedMain, singletons } = useMemo(() => {
+    const main: BoardTopic[] = []
+    const ones: BoardTopic[] = []
+    for (const t of filteredTopics) {
+      if (t.session_count > 1 || t.state === 'active' || t.cross_device || t.cross_tool) {
+        main.push(t)
+      } else {
+        ones.push(t)
+      }
+    }
+    // If there are very few main topics, promote singletons so the list isn't empty
+    const effectiveMain = main.length >= 3 ? main : [...main, ...ones.slice(0, 12)]
+    const effectiveOnes = main.length >= 3 ? ones : ones.slice(12)
+
+    const map = new Map<string, BoardTopic[]>()
+    for (const t of effectiveMain) {
+      const proj = t.project_id || '临时 / 未归类'
+      const arr = map.get(proj) ?? []
+      arr.push(t)
+      map.set(proj, arr)
+    }
+    const groups = [...map.entries()].sort((a, b) => {
+      if (a[0] === '临时 / 未归类') return 1
+      if (b[0] === '临时 / 未归类') return -1
+      return (b[1][0]?.last_event_ms ?? 0) - (a[1][0]?.last_event_ms ?? 0)
+    })
+    return { groupedMain: groups, singletons: effectiveOnes }
+  }, [filteredTopics])
+
+  // Keep a valid topic selected at all times
+  const selectedTopic = useMemo(() => {
+    if (!filteredTopics.length) return null
+    if (selectedTopicId) {
+      const hit = filteredTopics.find(t => t.topic_id === selectedTopicId)
+      if (hit) return hit
+    }
+    return groupedMain[0]?.[1]?.[0] ?? filteredTopics[0] ?? null
+  }, [filteredTopics, selectedTopicId, groupedMain])
+
+  useEffect(() => {
+    if (selectedTopic && selectedTopic.topic_id !== selectedTopicId) {
+      setSelectedTopicId(selectedTopic.topic_id)
+    }
+  }, [selectedTopic, selectedTopicId])
+
+  const loadCandidates = async (sessionId: string) => {
+    setBusySession(sessionId)
+    try {
+      const res = await yunnaApi.getTopicCandidates(sessionId)
+      setCandidatesBySession(prev => ({ ...prev, [sessionId]: res.candidates }))
+    } finally {
+      setBusySession(null)
+    }
+  }
+
+  const linkTopic = async (sessionId: string, parentId: string | null) => {
+    setBusySession(sessionId)
+    try {
+      await yunnaApi.linkSessionTopic(sessionId, parentId)
+      onRefresh()
+    } finally {
+      setBusySession(null)
+    }
+  }
+
+  return (
+    <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-baseline gap-3 pt-1">
         <h2 className="text-14 font-semibold">话题追溯</h2>
         <span className="text-12 text-muted-foreground">{board?.totals.active_sessions ?? 0} 个活跃会话 · {board?.totals.cross_device_topics ?? 0} 个跨设备话题</span>
@@ -339,7 +347,7 @@ export function BoardPage({
                             }`}
                           >
                             <div className="flex items-start justify-between gap-2">
-                              <span className="line-clamp-1 text-13 font-medium text-foreground">
+                              <span className="min-w-0 truncate text-13 font-medium text-foreground">
                                 {singleLine(topic.title, 64)}
                               </span>
                               <span className="shrink-0 font-mono text-10 text-muted-foreground">
@@ -428,14 +436,14 @@ export function BoardPage({
             <div className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-3.5 sm:p-5 lg:sticky lg:top-4">
               {/* Topic Header */}
               <div className="space-y-2 border-b border-border pb-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2 text-11 text-muted-foreground">
+                <div className="topic-heading flex min-w-0 flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-[1_1_240px]">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2 text-11 text-muted-foreground">
                       <span className="inline-flex items-center gap-1 rounded bg-secondary px-2 py-0.5 font-medium text-foreground">
                         <FolderGit2 className="h-3 w-3" /> {selectedTopic.project_id || '临时 / 未归类'}
                       </span>
-                      <span className="inline-flex items-center gap-1">
-                        <Laptop className="h-3 w-3" /> {selectedTopic.hosts.join(' / ')}
+                      <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+                        <Laptop className="h-3 w-3 shrink-0" /> <span className="truncate">{singleLine(selectedTopic.hosts.join(' / '), 90)}</span>
                       </span>
                       {selectedTopic.cross_device && (
                         <span className="rounded-full bg-info/15 px-2 py-0.5 font-medium text-info">跨设备同话题</span>
@@ -444,8 +452,8 @@ export function BoardPage({
                         <span className="rounded-full bg-primary/15 px-2 py-0.5 font-medium text-primary">跨产品换乘</span>
                       )}
                     </div>
-                    <h2 className="mt-2 text-14 font-semibold leading-snug text-foreground">
-                      {selectedTopic.title}
+                    <h2 className="topic-title mt-2 min-w-0 text-14 font-semibold leading-snug text-foreground">
+                      {singleLine(selectedTopic.title, 240)}
                     </h2>
                   </div>
                   <div className="flex flex-wrap gap-1">
@@ -562,4 +570,4 @@ export function BoardPage({
       )}
     </div>
   )
-}
+})

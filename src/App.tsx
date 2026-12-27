@@ -14,6 +14,7 @@ import { OnboardingWizard } from './components/OnboardingWizard'
 import { SyncDevicesPage } from './components/SyncDevicesPage'
 import { UsageCachePage } from './components/UsageCachePage'
 import {
+  batchTraceEvents,
   subscribeLiveStream,
   yunnaApi,
   type BoardSummary,
@@ -81,13 +82,12 @@ export function App() {
   }, [loadConfig, loadBoard])
 
   useEffect(() => {
-    const unsub = subscribeLiveStream(
-      ev => {
-        setLiveEvents(prev => [ev, ...prev].slice(0, 200))
-      },
-      connected => setLiveConnected(connected),
-    )
-    return unsub
+    const batch = batchTraceEvents(setLiveEvents)
+    const unsub = subscribeLiveStream(batch.push, setLiveConnected)
+    return () => {
+      unsub()
+      batch.close()
+    }
   }, [])
 
   return (
@@ -168,7 +168,7 @@ export function App() {
               liveConnected={liveConnected}
               onShowEvents={() => setPage('events')}
               onChangeWindowHours={setWindowHours}
-              onRefresh={() => void loadBoard()}
+              onRefresh={loadBoard}
             />
           )}
           {page === 'events' && (

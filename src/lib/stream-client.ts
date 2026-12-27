@@ -433,6 +433,32 @@ export const yunnaApi = {
   triggerSyncNow: () => apiJson<Record<string, unknown>>('sync.now', API_PATHS.syncNow, { method: 'POST' }),
 }
 
+// Keep arrival order across SSE reconnects. A replay replaces its entry without consuming a second slot.
+export function batchTraceEvents(publish: (rows: TraceEventRow[]) => void) {
+  const recent = new Map<string, TraceEventRow>()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return {
+    push(row: TraceEventRow) {
+      recent.delete(row.event_id)
+      recent.set(row.event_id, row)
+      if (recent.size > 200) {
+        const oldest = recent.keys().next()
+        if (!oldest.done) recent.delete(oldest.value)
+      }
+      if (timer === undefined) {
+        timer = setTimeout(() => {
+          timer = undefined
+          publish([...recent.values()].reverse())
+        }, 100)
+      }
+    },
+    close() {
+      clearTimeout(timer)
+      recent.clear()
+    },
+  }
+}
+
 export function subscribeLiveStream(
   onTraceEvent: (ev: TraceEventRow) => void,
   onStateChange?: (connected: boolean) => void,

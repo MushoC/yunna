@@ -95,5 +95,8 @@ export function formatDurationMs(ms: number | null | undefined): string {
 export function singleLine(text: string | null | undefined, maxLen = 140): string {
   if (!text) return ''
   const cleaned = text.replace(/\s+/g, ' ').trim()
-  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned
+  if (cleaned.length <= maxLen) return cleaned
+  const end = maxLen - 1
+  const cut = cleaned.charCodeAt(end)
+  return cleaned.slice(0, cut >= 0xdc00 && cut <= 0xdfff ? end - 1 : end) + '…'
 }

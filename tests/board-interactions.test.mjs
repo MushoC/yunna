@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { batchTraceEvents, subscribeLiveStream } from '../src/lib/stream-client.ts'
+import { singleLine } from '../src/lib/format.ts'
 import { openHostDb } from '../server/core-db/host-db.mjs'
 import { buildBoardSummary } from '../server/projections/board-summary.mjs'
 import { filterTopics, projectIndex, resolveScope, UNASSIGNED } from '../src/lib/topic-filters.ts'
@@ -62,4 +64,57 @@ test('Board returns every indexed project with its selectable slices beyond both
   assert.equal(index.options.get('studio').children.length, 2)
   assert.equal(filterTopics(result.topics, index, scope('studio-wt-shadows', 'gpu'), '')[0].topic_id, 's1004')
   for (const key of index.options.keys()) assert.ok(filterTopics(result.topics, index, scope(key), '').length > 0)
+})
+
+test('50 KiB unbroken text is bounded and cleaned without splitting Unicode or modifying the raw payload', () => {
+  const body = 'X'.repeat(50 * 1024)
+  const source = ' \r\n\ttrace\r\n' + body
+  for (const cap of [48, 100, 160, 180, 240, 320]) {
+    const line = singleLine(source, cap)
+    assert.equal(line.length, cap)
+    assert.match(line, /^trace X+…$/)
+  }
+  assert.equal(singleLine('ab🟢123', 4), 'ab…')
+  assert.ok(source.endsWith(body))
+})
+
+test('500 SSE messages render in one 100 ms batch, keep the newest 200, deduplicate replay and cancel on unmount', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const saved = globalThis.EventSource
+  let deliver
+  globalThis.EventSource = class {
+    addEventListener(name, fn) { assert.equal(name, 'trace_event'); deliver = fn }
+    close() { deliver = undefined }
+  }
+  t.after(() => {
+    if (saved === undefined) delete globalThis.EventSource
+    else globalThis.EventSource = saved
+  })
+  const rendered = []
+  const batch = batchTraceEvents(events => rendered.push(events))
+  const unsubscribe = subscribeLiveStream(batch.push)
+  const emit = (i, text = 'event ' + i) => deliver({ lastEventId: String(i), data: JSON.stringify({
+    event_id: 'e'+i, id:i, trace_id:'trace', span_id:'span', ts_ms:i, summary_text:text, kind:'custom',
+  }) })
+  const huge = 'Z'.repeat(50 * 1024)
+  for (let i = 1; i <= 500; i++) emit(i, i === 500 ? huge : undefined)
+  t.mock.timers.tick(99)
+  assert.deepEqual(rendered, [])
+  t.mock.timers.tick(1)
+  assert.equal(rendered.length, 1)
+  assert.deepEqual(rendered[0].map(e => e.id), Array.from({length:200}, (_,i) => 500-i))
+  assert.equal(rendered[0][0].summary_text, huge)
+  emit(500, 'replay')
+  emit(501)
+  emit(501, 'updated')
+  t.mock.timers.tick(100)
+  assert.equal(rendered.length, 2)
+  assert.equal(rendered[1].length, 200)
+  assert.equal(new Set(rendered[1].map(e => e.event_id)).size, 200)
+  assert.deepEqual(rendered[1].slice(0,2).map(e => e.summary_text), ['updated','replay'])
+  emit(502)
+  unsubscribe()
+  batch.close()
+  t.mock.timers.tick(1000)
+  assert.equal(rendered.length, 2)
 })
