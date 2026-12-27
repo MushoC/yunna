@@ -1,0 +1,8 @@
+# verify-pipelines hashes these files byte for byte, including on Windows.
+bin/**                text=auto eol=lf
+server/**             text=auto eol=lf
+src/**                text=auto eol=lf
+scripts/**            text=auto eol=lf
+/package.json         text eol=lf
+/tsconfig.json        text eol=lf
+/tsconfig.server.json text eol=lf
