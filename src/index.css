@@ -921,7 +921,7 @@ body:has(.setup-dialog[open]) { overflow: hidden; }
 .flow-task > span::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--tool); }
 .flow-task small { font-size: inherit; font-weight: 400; opacity: .75; }
 .flow-task:hover, .flow-task[aria-expanded=true] { border-color: var(--tool); }
-.flow-task[aria-expanded=true] { background: color-mix(in srgb, var(--tool) 26%, hsl(var(--background))); }
+.flow-task[aria-expanded=true] { background: color-mix(in srgb, var(--tool) 26%, hsl(var(--background))); box-shadow: inset 0 0 0 1.5px var(--tool); }
 .flow-task[data-live=true] { border-color: color-mix(in srgb, var(--tool) 75%, transparent); background: color-mix(in srgb, var(--tool) 22%, hsl(var(--background))); }
 .flow-task[data-live=true] > span::before { color: var(--tool); animation: flow-breathe 2.4s ease-in-out 3; }
 .flow-task[data-cut=true] { border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }

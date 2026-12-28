@@ -139,9 +139,9 @@ export const ProjectFlow = memo(function ProjectFlow({ board, topics, search, fl
     back.current = 0
   }, [flow])
 
-  // The run that was picked is where the event stream opens. The one that goes on has no end
+  // The run that was picked is where the event stream opens. Nothing follows the last one, so it has no end
   const pick = ({ task }: Capsule, run: number, toggle = false) => {
-    const until_ms = task.live && run === task.runs.length - 1 ? null : task.runs[run].end_ms
+    const until_ms = run === task.runs.length - 1 ? null : task.runs[run].end_ms
     last.current = task.id
     if (toggle && picked?.id === task.id && picked.until_ms === until_ms) return setPicked(null)
     setPicked({ id: task.id, until_ms })

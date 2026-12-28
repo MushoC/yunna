@@ -11,6 +11,7 @@ import {
   inferVendorLabel,
   singleLine,
 } from '../lib/format'
+import { dayClock } from '../lib/project-flow'
 import { yunnaApi, type TraceEventRow } from '../lib/stream-client'
 import type { EventFocus } from './ProjectFlow'
 import { SelectPopover } from './SelectPopover'
@@ -420,8 +421,8 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
     <div className="events-page min-w-0 space-y-4">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 items-baseline gap-2.5">
-          <h1 className="text-20 font-semibold tracking-tight text-foreground">事件流</h1>
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-1">
+          <h1 className="shrink-0 text-20 font-semibold tracking-tight text-foreground">事件流</h1>
           <span className="font-mono text-11 text-muted-foreground">
             {paused ? '已暂停' : liveConnected ? '实时' : '重连中'}
             {' · '}
@@ -429,7 +430,9 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
           </span>
           {focus && <button type="button" onClick={() => onFocus(null)} aria-label="显示全部会话" title={singleLine(focus.title, 200)}
             className="inline-flex min-w-0 max-w-xs items-center gap-1.5 self-center rounded-full border border-primary/40 bg-primary/10 px-2.5 py-0.5 text-11 text-foreground hover:bg-primary/20">
-            <span className="truncate">{singleLine(focus.title, 60) || '单个会话'}</span><X className="h-3 w-3 shrink-0" />
+            <span className="truncate">{singleLine(focus.title, 60) || '单个会话'}</span>
+            {focus.until_ms !== null && <span className="shrink-0 font-mono text-muted-foreground">只到 {dayClock(focus.until_ms, Date.now())}</span>}
+            <X className="h-3 w-3 shrink-0" />
           </button>}
         </div>
 
