@@ -199,23 +199,33 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
   const [expandedGroupKey, setExpandedGroupKey] = useState<string | null>(null)
   const [expandedStepId, setExpandedStepId] = useState<string | null>(null)
   const [groupStepLimits, setGroupStepLimits] = useState<Record<string, number>>({})
+  const [older, setOlder] = useState<string | null>(null) // the steps before those that are loaded
 
+  const readEvents = (cursor: string | null) => yunnaApi.getEvents({
+    limit: 250, cursor,
+    source_app: filterTool || undefined,
+    origin_host: filterHost || undefined,
+    status: filterStatus || undefined,
+    session_id: focus?.session_id,
+  })
   const loadHistory = async () => {
     setLoading(true)
     try {
-      const res = await yunnaApi.getEvents({
-        limit: 250,
-        source_app: filterTool || undefined,
-        origin_host: filterHost || undefined,
-        status: filterStatus || undefined,
-        session_id: focus?.session_id,
-      })
+      // A session that was opened from a run stands at the end of that run
+      const res = await readEvents(focus?.until_ms ? `${focus.until_ms}:${Number.MAX_SAFE_INTEGER}` : null)
       setHistoryEvents(res.events)
+      setOlder(res.next_cursor)
       const first = focus && res.events[0]
       if (first) setExpandedGroupKey(`sess:${first.root_session_id || first.session_id}`)
     } finally {
       setLoading(false)
     }
+  }
+
+  const loadOlder = async () => {
+    const res = await readEvents(older)
+    setHistoryEvents(prev => [...prev, ...res.events])
+    setOlder(res.next_cursor)
   }
 
   useEffect(() => {
@@ -229,6 +239,7 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
       setSearchResults(null)
       return
     }
+    onFocus(null) // a search covers all sessions
     setLoading(true)
     try {
       const res = await yunnaApi.searchEvents(q, 180)
@@ -245,13 +256,13 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
       if (filterTool && ev.source_app !== filterTool) continue
       if (filterHost && ev.origin_host !== filterHost) continue
       if (filterStatus && ev.status !== filterStatus) continue
-      if (focus && ev.session_id !== focus.session_id) continue
+      if (focus && (ev.session_id !== focus.session_id || (focus.until_ms && ev.ts_ms > focus.until_ms))) continue
       byId.set(ev.event_id, ev)
     }
     for (const ev of historyEvents) {
       if (!byId.has(ev.event_id)) byId.set(ev.event_id, ev)
     }
-    return [...byId.values()].sort((a, b) => (b.ts_ms || 0) - (a.ts_ms || 0)).slice(0, 320)
+    return [...byId.values()].sort((a, b) => (b.ts_ms || 0) - (a.ts_ms || 0)).slice(0, focus ? undefined : 320)
   }, [searchResults, live, historyEvents, filterTool, filterHost, filterStatus, focus])
 
   const groups = useMemo((): AttributedGroup[] => {
@@ -359,7 +370,8 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
       const firstStep = chronological[0]
       const lastStep = chronological[chronological.length - 1]
       const title = singleLine(
-        b.explicitTitle
+        focus?.title
+          || b.explicitTitle
           || b.fallbackTitle
           || (b.project ? `${b.project} · ${formatToolLabel(b.sourceApp)} 会话` : `${formatToolLabel(b.sourceApp)} 会话`),
         110,
@@ -394,7 +406,7 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
     }
 
     return out.sort((a, c) => c.latestTsMs - a.latestTsMs)
-  }, [displayedEvents, viewMode])
+  }, [displayedEvents, viewMode, focus])
 
   const toolOptions = useMemo(() => {
     const set = new Set<string>(['claude_code', 'codex_cli', 'kimi_cli', 'antigravity'])
@@ -413,7 +425,7 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
           <span className="font-mono text-11 text-muted-foreground">
             {paused ? '已暂停' : liveConnected ? '实时' : '重连中'}
             {' · '}
-            {viewMode === 'grouped' ? `${groups.length} 组对话 / ${displayedEvents.length} 步` : `${displayedEvents.length} 条`}
+            {viewMode === 'grouped' ? `${groups.length} 组对话 / ${displayedEvents.length}${focus && older ? '+' : ''} 步` : `${displayedEvents.length} 条`}
           </span>
           {focus && <button type="button" onClick={() => onFocus(null)} aria-label="显示全部会话" title={singleLine(focus.title, 200)}
             className="inline-flex min-w-0 max-w-xs items-center gap-1.5 self-center rounded-full border border-primary/40 bg-primary/10 px-2.5 py-0.5 text-11 text-foreground hover:bg-primary/20">
@@ -590,7 +602,7 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
                   {/* Second Metadata Line: Steps + Flow + Host + Cache + Spend/Tokens */}
                   <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 pl-6 text-11 text-muted-foreground">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-foreground/85">{group.steps.length} 步</span>
+                      <span className="font-mono text-foreground/85">{group.steps.length}{focus && older ? '+' : ''} 步</span>
                       <span>·</span>
                       <span>{group.flowSummary}</span>
                       {hasErr && <span className="text-destructive">· {group.errorCount} 步异常</span>}
@@ -650,13 +662,16 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
                       )}
                     </div>
 
-                    {hiddenCount > 0 && (
+                    {(hiddenCount > 0 || (focus && older)) && (
                       <button
                         type="button"
-                        onClick={() => setGroupStepLimits(prev => ({ ...prev, [group.key]: limit + GROUP_STEP_PAGE }))}
+                        onClick={() => {
+                          setGroupStepLimits(prev => ({ ...prev, [group.key]: limit + GROUP_STEP_PAGE }))
+                          if (focus && older && hiddenCount <= GROUP_STEP_PAGE) void loadOlder()
+                        }}
                         className="w-full rounded-md border border-border bg-card py-1.5 text-center text-12 text-muted-foreground hover:bg-secondary hover:text-foreground"
                       >
-                        显示更早的 {Math.min(GROUP_STEP_PAGE, hiddenCount)} 步（共隐藏 {hiddenCount} 步）
+                        {focus && older ? '显示更早的步骤' : `显示更早的 ${Math.min(GROUP_STEP_PAGE, hiddenCount)} 步（共隐藏 ${hiddenCount} 步）`}
                       </button>
                     )}
 

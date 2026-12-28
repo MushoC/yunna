@@ -15,7 +15,9 @@ function option(name: string): ProjectOption {
   return { key: name.toLowerCase(), name, members: new Set(), hosts: new Set(), active: false, children: [] }
 }
 
-function include(target: ProjectOption, row: BoardProject) {
+type ProjectRow = Pick<BoardProject, 'project_id' | 'hosts' | 'active_count'>
+
+function include(target: ProjectOption, row: ProjectRow) {
   target.members.add((row.project_id || UNASSIGNED).toLowerCase())
   for (const host of row.hosts) target.hosts.add(host)
   target.active ||= row.active_count > 0
@@ -23,7 +25,7 @@ function include(target: ProjectOption, row: BoardProject) {
 
 // A literal parent must end at a separator, so "atlas" never claims "atlaspro".
 // A -wt- checkout or a set of underscore siblings can also identify an absent parent.
-export function projectIndex(projects: BoardProject[], knownHosts: string[]) {
+export function projectIndex(projects: ProjectRow[], knownHosts: string[]) {
   const names = new Map<string, string>()
   const siblings = new Map<string, Set<string>>()
   for (const { project_id: name } of projects) {

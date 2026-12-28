@@ -20,7 +20,7 @@ export function LedgerPair({
 }: {
   apiUsd: number | null | undefined
   subUsd: number | null | undefined
-  tokens: number | undefined
+  tokens?: number
 }) {
   const short = (n: number | null | undefined) => n && n >= 10000
     ? `$${(n / 1000).toFixed(1)}K` : formatUsd(n)
@@ -32,7 +32,7 @@ export function LedgerPair({
       <span className="text-ledger-sub" title={`订阅折算 ${formatUsd(subUsd)}`}>
         <i className="border border-ledger-sub" />订阅折算 <b>{short(subUsd)}</b>
       </span>
-      <span title={tokens?.toLocaleString()}><b>{formatTokens(tokens)}</b> Token</span>
+      {tokens !== undefined && <span title={tokens.toLocaleString()}><b>{formatTokens(tokens)}</b> Token</span>}
     </span>
   )
 }

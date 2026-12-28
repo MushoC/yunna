@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Activity,
   BarChart3,
@@ -172,10 +172,20 @@ export function App() {
     return () => window.clearTimeout(id)
   }, [page, newest, shownMs, loadBoard])
 
+  // The board waits behind the steps of a task, so the way back leads to where the reader was
+  const reading = page === 'events' && focus !== null
+  const top = useRef(0)
   const showEvents = useCallback((next: EventFocus | null = null) => {
+    top.current = next ? window.scrollY : 0
     setFocus(next)
     setPage('events')
   }, [])
+  useLayoutEffect(() => {
+    window.scrollTo(0, page === 'board' ? top.current : 0)
+  }, [page])
+  useEffect(() => {
+    if (!reading) top.current = 0
+  }, [reading])
   const refreshBoard = useCallback(() => void loadBoard(), [loadBoard])
 
   return (
@@ -241,8 +251,9 @@ export function App() {
       {/* Main Content */}
       <main className="min-w-0 flex-1 p-4 md:p-6 xl:px-8">
         <div className="mx-auto max-w-6xl">
-          {ready && page === 'board' && (
+          {ready && (page === 'board' || reading) && <div hidden={page !== 'board'}>
             <BoardPage
+              shown={page === 'board'}
               board={board}
               fleetRevision={fleetRevision}
               loading={boardLoading}
@@ -256,7 +267,7 @@ export function App() {
               onChangeWindowHours={setWindowHours}
               onRefresh={refreshBoard}
             />
-          )}
+          </div>}
           {page === 'events' && (
             <EventStreamPage
               liveEvents={liveEvents}

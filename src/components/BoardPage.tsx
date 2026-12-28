@@ -18,7 +18,11 @@ import { TopicFilters } from './TopicFilters'
 import { ProjectFlow, type EventFocus } from './ProjectFlow'
 import { LedgerPair, VendorBadge } from './VendorMark'
 
+// Codex does not name its sessions
+const titleOf = (title: string, app: string | undefined, max: number) => singleLine(title, max) || `${formatToolLabel(app)} 会话`
+
 interface BoardPageProps {
+  shown: boolean
   board: BoardSummary | null
   fleetRevision: number
   loading: boolean
@@ -65,8 +69,9 @@ function MiniTopicWave({ topic }: { topic: BoardTopic }) {
   )
 }
 
-export function BoardPage({
-  board, fleetRevision,
+// While it waits behind the event stream it takes no new data and asks for nothing
+export const BoardPage = memo(function BoardPage({
+  shown, board, fleetRevision,
   loading,
   error,
   windowHours,
@@ -102,6 +107,7 @@ export function BoardPage({
     }
   }
   useEffect(() => {
+    if (!shown) return
     void loadFleet(workload)
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void loadFleet(workload, false, true)
@@ -110,7 +116,7 @@ export function BoardPage({
       window.clearInterval(timer)
       request.current++
     }
-  }, [fleetRevision, workload, project])
+  }, [fleetRevision, workload, project, shown])
   useEffect(() => {
     void yunnaApi.getEvents({ limit: 2 }).then(res => setHistory(res.events), () => setHistoryFailed(true))
   }, [])
@@ -239,7 +245,7 @@ export function BoardPage({
         geek={geek} onGeek={onGeek} onShowEvents={onShowEvents} />
     </div>
   )
-}
+}, (before, after) => !before.shown && !after.shown)
 
 function ProjectBadges({ info }: { info?: FleetProject }) {
   if (!info?.code_port && !info?.domains.length) return null
@@ -260,7 +266,12 @@ const TopicHistory = memo(function TopicHistory({
   const projects = fleet?.projects
   const lookup = useMemo(() => new Map(projects?.map(p => [p.project_id.toLowerCase(),p])), [projects])
   const info = (id: string | null) => lookup.get(id?.replace(/-wt(?:-.*)?$/i,'').toLowerCase() ?? '')
-  const index = useMemo(() => projectIndex(board?.projects ?? [], board?.known_hosts ?? []), [board])
+  // A project may have compute jobs before it has a conversation
+  const index = useMemo(() => {
+    const jobs = [...(fleet?.devices ?? []), ...(fleet?.pools ?? []), ...(fleet?.services ?? [])].flatMap(node => node.jobs ?? [])
+    return projectIndex([...(board?.projects ?? []), ...jobs.filter(job => job.project_id).map(job => ({ project_id: job.project_id, hosts: [], active_count: 0 }))],
+      board?.known_hosts ?? [])
+  }, [board, fleet])
   const [scope, setScope] = useState<Scope>({ project: null, host: null })
   const current = useMemo(() => resolveScope(index, scope), [index, scope])
   useEffect(() => {
@@ -353,13 +364,10 @@ const TopicHistory = memo(function TopicHistory({
     <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-baseline gap-3 pt-1">
         <h2 className="text-14 font-semibold">话题追溯</h2>
-        <span className="text-12 text-muted-foreground">
-          {board?.totals.active_sessions ?? 0} 个活跃会话
-          {(board?.totals.cross_device_topics ?? 0) > 0 ? ` · ${board?.totals.cross_device_topics} 个跨设备` : ''}
-        </span>
+        {(board?.totals.cross_device_topics ?? 0) > 0 && <span className="text-12 text-muted-foreground">{board?.totals.cross_device_topics} 个跨设备</span>}
       </div>
       <TopicFilters index={index} scope={current} onScope={pickScope} search={search} onSearch={setSearch} />
-      {board && <ProjectFlow board={board} topics={filteredTopics} fleet={fleet} index={index} scope={current} onScope={pickScope}
+      {board && <ProjectFlow board={board} topics={filteredTopics} search={search} fleet={fleet} index={index} scope={current} onScope={pickScope}
         geek={geek} onGeek={onGeek} onTopic={setSelectedTopicId} onShowEvents={onShowEvents} />}
 
       {/* A7 Master-Detail Dual-Pane Workspace */}
@@ -406,7 +414,7 @@ const TopicHistory = memo(function TopicHistory({
                           >
                             <div className="flex items-start justify-between gap-2">
                               <span className="min-w-0 truncate text-13 font-medium text-foreground">
-                                {singleLine(topic.title, 64)}
+                                {titleOf(topic.title, topic.tools[0], 64)}
                               </span>
                               <span className="shrink-0 font-mono text-10 text-muted-foreground">
                                 {formatRelativeTime(topic.last_event_ms)}
@@ -475,7 +483,7 @@ const TopicHistory = memo(function TopicHistory({
                               className="h-2 w-2 shrink-0 rounded-full"
                               style={{ backgroundColor: routeColorVar(topic.tools[0]) }}
                             />
-                            <span className="truncate text-foreground">{singleLine(topic.title, 44)}</span>
+                            <span className="truncate text-foreground">{titleOf(topic.title, topic.tools[0], 44)}</span>
                           </span>
                           <span className="shrink-0 font-mono text-10 text-muted-foreground">
                             {topic.project_id || '临时'}
@@ -512,7 +520,7 @@ const TopicHistory = memo(function TopicHistory({
                       )}
                     </div>
                     <h2 className="topic-title mt-2 min-w-0 text-14 font-semibold leading-snug text-foreground">
-                      {singleLine(selectedTopic.title, 240)}
+                      {titleOf(selectedTopic.title, selectedTopic.tools[0], 240)}
                     </h2>
                   </div>
                   <div className="flex flex-wrap gap-1">
@@ -582,7 +590,7 @@ const TopicHistory = memo(function TopicHistory({
                         </div>
 
                         <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                          <span className="truncate text-12 text-foreground">{singleLine(slice.title, 80)}</span>
+                          <span className="truncate text-12 text-foreground">{titleOf(slice.title, slice.source_app, 80)}</span>
                           <TopicLedger item={slice} />
                         </div>
 

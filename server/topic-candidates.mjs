@@ -8,7 +8,7 @@
 export const TOPIC_CANDIDATE_WINDOW_MS = 72 * 3600_000
 export const TOPIC_STRONG_CANDIDATE_SCORE = 3.5
 const TITLE_MIN_SIMILARITY = 0.2
-const PLACEHOLDER_PREVIEW_RE = /^(?:Codex session|agy)(?: \S*)?$/
+export const PLACEHOLDER_PREVIEW_RE = /^(?:Codex session|agy)(?: \S*)?$/
 const TEMP_CWD_RE = /^(?:\/private)?\/(?:tmp|var\/folders)\//
 const WORKTREE_RE = /^(.*?)\/(?:\.claude\/worktrees|\.worktrees)\/[^/]+/
 

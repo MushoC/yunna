@@ -198,6 +198,7 @@ export interface FleetDevice {
 export interface DeviceJob { // Reported by an agent, or a heavy program that runs now
   workload: string
   project_id: string | null
+  pid?: number | null
   start_ms: number
   end_ms: number
   state: 'running' | 'done' | 'failed'

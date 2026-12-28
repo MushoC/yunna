@@ -2,8 +2,9 @@
 
 const SUB_AGENT = /[\\/](?:subagents|workflows)[\\/]/
 const LARGE_CONTEXT = 100_000
+const LEFT = 0.7 // a compaction leaves less than this. Claude's own notes about 138 of them agree
 
-// `calls` are oldest first. No tool logs a compaction, so a large context that falls by more than half counts as one.
+// `calls` are oldest first. Most tools do not log a compaction, so a large context that falls that much counts as one.
 export function projectSessionFlow(calls, { context = false } = {}) {
   const flow = {}
   const seen = new Map()
@@ -20,7 +21,7 @@ export function projectSessionFlow(calls, { context = false } = {}) {
       session.agents.push(started)
       continue
     }
-    if (last > LARGE_CONTEXT && tokens < last / 2) session.compactions += 1
+    if (last > LARGE_CONTEXT && tokens < last * LEFT) session.compactions += 1
     seen.set(key, tokens)
     session.peak_tokens = Math.max(session.peak_tokens, tokens)
     session.context?.push([ts_ms, tokens])

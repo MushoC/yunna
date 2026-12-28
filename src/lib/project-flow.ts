@@ -23,7 +23,6 @@ export interface Task {
   compactions: number
   peak_tokens: number
   subs: Span[][] // for each sub-task, when it worked
-  tokens: number
   api_usd: number
   sub_usd: number
   context: [number, number][]
@@ -34,9 +33,12 @@ export interface CloudNode { id: string; label: string; online: boolean; busy: b
 
 export const CLOUD = '云端'
 const MINUTE = 60_000
+export const PAUSE_MS = 10 * MINUTE // a longer pause does not count as work
 const HOUR = 60 * MINUTE
 const ACTIVE_MS = 5 * MINUTE
 const LARGE_CONTEXT = 100_000
+const LEFT = .7 // as in server/projections/session-flow.mjs
+export const MAX_ROWS = 6 // per device, until someone asks for all
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 const sum = <T>(items: T[], value: (item: T) => number) => items.reduce((total, item) => total + value(item), 0)
 
@@ -65,9 +67,16 @@ interface TaskOptions { sinceMs: number; now: number; gapMs: number; shows: (pro
 // A child session of the same tool on the same machine is a sub-task of its parent. Any other child is a hand-over.
 export function buildTasks(topics: BoardTopic[], devices: FleetDevice[], clouds: CloudNode[], timeline: SessionTimeline | null, options: TaskOptions): Task[] {
   const { sinceMs, now, gapMs, shows } = options
+  // A run takes a minute at least and nothing goes on after now, also where the clock of a machine is ahead
+  const bounded = (r: Span): Span => {
+    const start_ms = Math.min(r.start_ms, now - MINUTE)
+    return { start_ms, end_ms: Math.max(Math.min(r.end_ms, now), start_ms + MINUTE) }
+  }
   const tasks: Task[] = []
   for (const topic of topics) {
-    const slices = new Map(topic.slices.filter(s => s.last_event_ms > sinceMs && shows(s.project_id, s.origin_host)).map(s => [s.session_id, s]))
+    if (topic.last_event_ms <= sinceMs) continue
+    // Also those that ended before: calls and money count for the whole task, so its sub-tasks do as well
+    const slices = new Map(topic.slices.filter(s => shows(s.project_id, s.origin_host)).map(s => [s.session_id, s]))
     const ownerOf = (slice: TopicSlice) => {
       let owner = slice
       for (const seen = new Set<TopicSlice>(); !seen.has(owner);) {
@@ -84,8 +93,10 @@ export function buildTasks(topics: BoardTopic[], devices: FleetDevice[], clouds:
       return known?.length ? known : [{ start_ms: s.first_event_ms, end_ms: s.last_event_ms }]
     }
     for (const [main, members] of groups) {
-      const all = mergeSpans(members.flatMap(spansOf), gapMs).map(r => ({ ...r, end_ms: Math.max(r.end_ms, r.start_ms + MINUTE) }))
-      const runs = after(all, sinceMs)
+      // The view decides which pauses it draws, the working time is the same in every view
+      const spans = mergeSpans(members.flatMap(spansOf), PAUSE_MS)
+      const work = spans.map(bounded)
+      const runs = after(mergeSpans(work, gapMs), sinceMs)
       const last = runs.at(-1)
       if (!last) continue
       const live = now - last.end_ms < ACTIVE_MS && main.state !== 'archived'
@@ -95,12 +106,10 @@ export function buildTasks(topics: BoardTopic[], devices: FleetDevice[], clouds:
       tasks.push({
         id: main.session_id, topic: topic.topic_id, parent: up ? ownerOf(up).session_id : null,
         host: main.origin_host, checkout: main.project_id, tool: formatToolLabel(main.source_app).split(' ')[0],
-        color: routeColorVar(main.source_app), title: main.title, began_ms: all[0].start_ms, active_ms: sum(all, r => r.end_ms - r.start_ms),
+        color: routeColorVar(main.source_app), title: main.title, began_ms: spans[0].start_ms, active_ms: sum(work, r => r.end_ms - r.start_ms),
         runs, live, error: main.state === 'error', eta_s: null,
         calls: sum(flows, f => f.calls), compactions: sum(flows, f => f.compactions), peak_tokens: Math.max(0, ...flows.map(f => f.peak_tokens)),
-        subs: [...flows.flatMap(f => f.agents.map(a => [a])), ...members.filter(s => s !== main).map(s => mergeSpans(spansOf(s), gapMs))]
-          .map(s => after(s, sinceMs)).filter(s => s.length),
-        tokens: sum(members, s => (s.tokens_in ?? 0) + (s.tokens_out ?? 0) + (s.tokens_cache_rd ?? 0) + (s.tokens_cache_wr ?? 0)),
+        subs: [...flows.flatMap(f => f.agents.map(a => [a])), ...members.filter(s => s !== main).map(s => mergeSpans(spansOf(s), PAUSE_MS))],
         api_usd: sum(members, s => s.api_cost_usd), sub_usd: sum(members, s => s.sub_cost_usd),
         context: timeline?.flow[main.session_id]?.context ?? [],
       })
@@ -112,13 +121,14 @@ export function buildTasks(topics: BoardTopic[], devices: FleetDevice[], clouds:
       // A job that runs has gone on since the snapshot was taken
       const live = job.state === 'running'
       const end_ms = live ? now : job.end_ms
-      const runs = after([{ start_ms: job.start_ms, end_ms: Math.max(end_ms, job.start_ms + MINUTE) }], sinceMs)
+      const runs = after([bounded({ start_ms: job.start_ms, end_ms })], sinceMs)
       if (!runs.length || !shows(job.project_id, host)) continue
       tasks.push({
-        id: `${id}:${job.workload}:${job.start_ms}`, topic: null, parent: null, host, checkout: row ?? job.project_id,
-        tool: formatWorkload(job.workload), color: 'hsl(var(--primary))', title: row ? job.project_id ?? '' : '',
+        // The start of a running program is worked out anew in every snapshot, so it cannot name the task
+        id: [id, job.workload, live ? job.pid ?? job.project_id : job.start_ms].join(':'), topic: null, parent: null, host, checkout: row ?? job.project_id,
+        tool: formatWorkload(job.workload), color: 'var(--gold)', title: row ? job.project_id ?? '' : '',
         began_ms: job.start_ms, active_ms: end_ms - job.start_ms, runs, live, error: job.state === 'failed',
-        eta_s: job.eta_s === null ? null : Math.max(0, job.eta_s - (end_ms - job.end_ms) / 1000), calls: 0, compactions: 0, peak_tokens: 0, subs: [], tokens: 0, api_usd: 0, sub_usd: 0, context: [],
+        eta_s: job.eta_s === null ? null : Math.max(0, job.eta_s - (end_ms - job.end_ms) / 1000), calls: 0, compactions: 0, peak_tokens: 0, subs: [], api_usd: 0, sub_usd: 0, context: [],
       })
     }
   }
@@ -207,10 +217,16 @@ export function ruler(runs: Need[], { width, now, perMinute, seam }: { width: nu
 // The run that carries the words: the one that is going on, else the longest
 const lead = (t: Task) => t.live ? t.runs.length - 1
   : t.runs.reduce((best, r, i) => r.end_ms - r.start_ms > t.runs[best].end_ms - t.runs[best].start_ms ? i : best, 0)
-const axis = (tasks: Task[], width: number, now: number, geek: boolean) => ruler(
-  tasks.flatMap(t => t.runs.map((r, i) => ({ ...r, need: geek ? 8 : i === lead(t) ? Math.min(230, wordWidth(taskWords(t))) : 16 }))),
-  { width, now, perMinute: geek ? .8 : 1.4, seam: geek ? 16 : 22 },
-)
+// `most`: a job of many hours is drawn on a smaller scale where it would make the picture wider than this
+function axis(tasks: Task[], width: number, now: number, geek: boolean, most = Infinity): Ruler {
+  const runs = tasks.flatMap(t => t.runs.map((r, i) => ({
+    ...r, need: i === lead(t) && (!geek || t.live || !t.topic) ? wordWidth(taskWords(t), geek) : geek ? 8 : 16,
+  })))
+  for (let perMinute = geek ? .8 : 1.4; ; perMinute /= 2) {
+    const time = ruler(runs, { width, now, perMinute, seam: geek ? 16 : 22 })
+    if (time.width <= most || perMinute < .01) return time
+  }
+}
 
 // The newest tasks that fit into `width` with all their words. Older ones wait until someone asks for them.
 export function newestTasks(tasks: Task[], width: number, now: number): { tasks: Task[]; older: number } {
@@ -227,7 +243,7 @@ export function newestTasks(tasks: Task[], width: number, now: number): { tasks:
     else high = mid - 1
   }
   const shown = starts.length ? since(starts[low]) : []
-  return { tasks: shown, older: tasks.length - shown.length }
+  return { tasks: shown, older: tasks.length - shown.length || tasks.filter(t => t.runs[0].start_ms < starts[low]).length }
 }
 
 export const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 5)
@@ -235,14 +251,14 @@ export function dayClock(ms: number, now: number, previous?: number): string {
   const day = (t: number) => new Date(t).toDateString()
   if (previous !== undefined && day(previous) === day(ms)) return clock(ms)
   const date = new Date(ms)
-  return `${day(ms) === day(now) ? '今天' : day(ms) === day(now - 24 * HOUR) ? '昨天' : `${date.getMonth() + 1}/${date.getDate()}`} ${clock(ms)}`
+  return `${day(ms) === day(now) ? '今天' : day(ms) === day(new Date(now).setHours(0, 0, 0, 0) - 1) ? '昨天' : `${date.getMonth() + 1}/${date.getDate()}`} ${clock(ms)}`
 }
 const pause = (ms: number) => ms >= 48 * HOUR ? `${Math.round(ms / 24 / HOUR)}d` : ms >= HOUR ? `${Math.round(ms / HOUR)}h` : `${Math.round(ms / MINUTE)}m`
 
 export interface Capsule { task: Task; y: number; words: string; label: string; titled: boolean; lead: number; runs: { x: number; w: number; cut: boolean; ridge: string; cliffs: string }[] }
 export interface Band { lane: Lane; y: number; height: number; hidden: number; rows: { row: Row; y: number }[] }
 export interface FlowLayout {
-  width: number; height: number; capsule: number; bands: Band[]; capsules: Capsule[]
+  width: number; height: number; capsule: number; now: string; bands: Band[]; capsules: Capsule[]
   marks: { x: number; at: number; text: string }[]; seams: { x: number; text: string; d: string }[]
   relays: string; pauses: string; loops: { id: string; color: string; threads: string; bars: string }[]
 }
@@ -272,7 +288,7 @@ function ridgeOf(task: Task, run: Span, time: Ruler, height: number, top: number
   for (const [ts, tokens] of task.context) {
     if (ts >= run.start_ms && ts <= run.end_ms) {
       const x = n(time.x(ts) - left)
-      if (last > LARGE_CONTEXT && tokens < last / 2) cliffs += `M${x} ${level(last)}V${level(tokens)}`
+      if (last > LARGE_CONTEXT && tokens < last * LEFT) cliffs += `M${x} ${level(last)}V${level(tokens)}`
       ridge += ridge ? `H${x}V${level(tokens)}` : `M0 ${height}V${level(tokens)}`
     }
     last = tokens
@@ -280,13 +296,13 @@ function ridgeOf(task: Task, run: Span, time: Ruler, height: number, top: number
   return { ridge: ridge && `${ridge}H${n(time.x(run.end_ms) - left)}V${height}Z`, cliffs }
 }
 
-interface LayoutOptions { width: number; now: number; geek: boolean; stacked: boolean; maxRows: number; inset?: number }
+interface LayoutOptions { width: number; most?: number; now: number; geek: boolean; stacked: boolean; maxRows: number; inset?: number }
 
 // `inset` keeps the times clear of what covers the left end of the axis
-export function layoutFlow(lanes: Lane[], { width, now, geek, stacked, maxRows, inset = 0 }: LayoutOptions): FlowLayout {
+export function layoutFlow(lanes: Lane[], { width, most, now, geek, stacked, maxRows, inset = 0 }: LayoutOptions): FlowLayout {
   const shown = lanes.map(lane => ({ lane, rows: lane.rows.slice(0, maxRows), hidden: Math.max(0, lane.rows.length - maxRows) }))
   const tasks = shown.flatMap(l => l.rows.flatMap(r => r.tasks))
-  const time = axis(tasks, width, now, geek)
+  const time = axis(tasks, width, now, geek, most)
   const capsule = geek ? 34 : 24
   const bands: Band[] = []
   const capsules: Capsule[] = []
@@ -300,7 +316,7 @@ export function layoutFlow(lanes: Lane[], { width, now, geek, stacked, maxRows, 
     let at = y + 8 + (stacked ? head : 0)
     for (const row of rows) {
       band.rows.push({ row, y: at })
-      const lines = pack(row.tasks, extent, 6)
+      const lines = pack([...row.tasks].sort((a, b) => a.began_ms - b.began_ms), extent, 6)
       for (let i = 0; i < lines.count; i += 1) {
         let deepest = 0
         for (const task of row.tasks.filter(t => lines.line.get(t) === i)) {
@@ -312,7 +328,7 @@ export function layoutFlow(lanes: Lane[], { width, now, geek, stacked, maxRows, 
           capsules.push({ task, y: at, words, label, titled, lead: lead(task), runs })
           if (!geek || !task.subs.length) continue
           const edges = (s: Span): [number, number] => [time.x(s.start_ms), Math.max(time.x(s.start_ms) + 8, time.x(s.end_ms))]
-          const spells = task.subs.flat()
+          const spells = after(task.subs.flat(), task.runs[0].start_ms)
           const depth = pack(spells, edges, 7, 10)
           deepest = Math.max(deepest, depth.count)
           const from = at + capsule
@@ -329,7 +345,7 @@ export function layoutFlow(lanes: Lane[], { width, now, geek, stacked, maxRows, 
         at += capsule + 6 + (deepest ? deepest * 5 + 6 : 0)
       }
     }
-    band.height = Math.max(at + 2 + (hidden ? 22 : 0), y + head + 10) - y
+    band.height = Math.max(at + 2 + (lane.rows.length > MAX_ROWS ? 22 : 0), y + head + 10) - y
     bands.push(band)
     y += band.height + 6
   }
@@ -354,15 +370,18 @@ export function layoutFlow(lanes: Lane[], { width, now, geek, stacked, maxRows, 
     else if (to > right) pauses += `M${n(right + 4)} ${middle}H${n(to - 4)}`
   }
 
+  // The seams tell how long ago the work stopped. Without them the end of the axis has to say it
+  const stopped = !geek && tasks.length > 0 && now - newest(tasks) > 3 * PAUSE_MS
   // Times stand where work started, first after a pause, then wherever there is room
   const spots: { ms: number; x: number; at: number }[] = []
   for (const ms of [...time.starts, ...tasks.flatMap(t => t.runs.map(r => r.start_ms)).sort((a, b) => a - b)]) {
     const x = time.x(ms)
     const at = Math.max(x, inset)
-    if (at < time.width - 90 && spots.every(s => Math.abs(s.at - at) > 104)) spots.push({ ms, x, at })
+    if (at < time.width - (stopped ? 180 : 90) && spots.every(s => Math.abs(s.at - at) > 104)) spots.push({ ms, x, at })
   }
   spots.sort((a, b) => a.x - b.x)
   const marks = spots.map(({ ms, x, at }, i) => ({ x, at, text: dayClock(ms, now, spots[i - 1]?.ms) }))
+  const end = !tasks.length ? '这段时间没有任务' : stopped ? `${dayClock(newest(tasks), now, spots.at(-1)?.ms)} 停 · 现在` : '现在'
   let labelled = -99
   const seams = geek ? time.folds.map(({ x, ms }) => {
     let d = `M${n(x)} 40`
@@ -371,5 +390,5 @@ export function layoutFlow(lanes: Lane[], { width, now, geek, stacked, maxRows, 
     if (text) labelled = x
     return { x, text, d: `${d}L${n(x)} ${y - 6}` }
   }) : []
-  return { width: time.width, height: y - 6, capsule, bands, capsules, marks, seams, relays, pauses, loops }
+  return { width: time.width, height: Math.max(26, y - 6), capsule, now: end, bands, capsules, marks, seams, relays, pauses, loops }
 }

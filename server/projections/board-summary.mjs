@@ -2,6 +2,7 @@
 // Extracted from server/server.mjs so HTTP transport and domain aggregation stay decoupled.
 
 import { queryCacheAnalytics, queryUncostedUsage } from '../cache-analytics.mjs'
+import { PLACEHOLDER_PREVIEW_RE } from '../topic-candidates.mjs'
 
 const ACTIVE_WINDOW_MS = 5 * 60_000
 
@@ -71,7 +72,7 @@ function checkoutName(project, raw, cwd) {
   const lower = project.toLowerCase()
   const dirs = String(cwd || '').replaceAll('\\', '/').split('/')
   const inside = dirs.findIndex(d => d === '.worktrees' || d === 'worktrees')
-  if (inside > 0 && dirs[inside + 1] && (dirs[inside] === '.worktrees' || dirs[inside - 1] === '.claude')) {
+  if (inside > 0 && dirs[inside + 1] && (dirs[inside] === '.worktrees' || ['.claude', '.codex'].includes(dirs[inside - 1]))) {
     return project + '-wt-' + dirs[inside + 1]
   }
   for (const part of [raw, ...dirs]) {
@@ -176,7 +177,7 @@ export function projectSessions(
       project_id: board ? checkoutName(resolvedProject, r.project_id, r.cwd) : resolvedProject,
       cwd: r.cwd ?? null,
       git_branch: gitBranch,
-      title: r.title ?? r.first_preview ?? r.session_id,
+      title: r.title || (PLACEHOLDER_PREVIEW_RE.test(r.first_preview ?? '') ? '' : r.first_preview) || '',
       first_preview: r.first_preview ?? null,
       state: derivedState,
       first_event_ms: r.started_ms,

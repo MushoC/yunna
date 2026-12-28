@@ -53,15 +53,17 @@ test('Board returns every indexed project with its selectable slices beyond both
   db.appendEventsBatch(Array.from({length: 1005}, (_,i) => ({
     ts_ms: now-i*1000, session_id: 's'+i, source_app: 'codex_cli', source_kind: 'cli',
     origin_host: i===1004?'gpu':'book', kind: 'turn.user',
-    project_id: i===1004?'Studio-wt-shadows': i===1003?'Studio':'App'+(i%14),
-    attrs: { title:'Title '+i, cwd:i===1003?'~/Projects/Studio/.worktrees/lines':null },
+    project_id: i===1004?'Studio-wt-shadows': i>=1002?'Studio':'App'+(i%14),
+    summary_text: { 500:'Soften the shadows', 501:'Codex session s501' }[i],
+    attrs: { title: i===500 || i===501 ? undefined : 'Title '+i, cwd:{ 1002:'~/.codex/worktrees/7f3a/Studio', 1003:'~/Projects/Studio/.worktrees/lines' }[i] ?? null },
   })))
   const result = buildBoardSummary(db, null, p => p.startsWith('Studio') ? 'Studio' : p, { nowMs:now })
   const index = projectIndex(result.projects, result.known_hosts)
   assert.equal(result.totals.topics, result.topics.length)
   assert.equal(result.topics.length, 1005)
+  assert.deepEqual(['s0', 's500', 's501'].map(id => result.topics.find(t => t.topic_id === id).title), ['Title 0', 'Soften the shadows', ''], 'the first words name a session without a title')
   assert.equal(index.count, 15)
-  assert.equal(index.options.get('studio').children.length, 2)
+  assert.deepEqual(index.options.get('studio').children.map(c => c.name).sort(), ['Studio-wt-7f3a', 'Studio-wt-lines', 'Studio-wt-shadows'])
   assert.equal(filterTopics(result.topics, index, scope('studio-wt-shadows', 'gpu'), '')[0].topic_id, 's1004')
   for (const key of index.options.keys()) assert.ok(filterTopics(result.topics, index, scope(key), '').length > 0)
 })
