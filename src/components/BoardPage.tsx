@@ -434,7 +434,7 @@ const TopicHistory = memo(function TopicHistory({
                               </span>
                               <span>{topic.session_count} 段</span>
                               {topic.cross_device && <span className="text-info">· 跨设备</span>}
-                              {topic.cross_tool && <span className="text-primary">· 换乘</span>}
+                              {topic.cross_tool && <span className="text-primary">· 多工具</span>}
                               <span className="ml-auto font-mono">{formatPercent(topic.cache_hit_rate)}</span>
                             </div>
 
