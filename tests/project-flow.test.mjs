@@ -65,6 +65,9 @@ test('jobs: a report wins over the process that it is about, old progress is dro
   const builds = [report('completed', 'cpu_build', 5, { duration_s: 240 }), report('progress', 'cpu_build', 2, { progress: .5, project_id: 'Tide' }), report('progress', 'cpu_build', 3, { progress: .9 })]
   assert.deepEqual(cloudJobs('render', { tasks: builds }, NOW).map(j => [j.project_id, j.state]), [['Tide', 'running'], ['Orbit-wt-a', 'done']])
   assert.equal(cloudJobs('render', { tasks: builds.slice(1) }, NOW).length, 2)
+  // In one checkout only the pid tells them apart
+  const twins = [report('progress', 'cpu_build', 2, { progress: .5, pid: 2 }), report('progress', 'cpu_build', 4, { progress: 0, pid: 2 }), report('completed', 'cpu_build', 5, { duration_s: 240, pid: 1 })]
+  assert.deepEqual(cloudJobs('render', { tasks: twins }, NOW).map(j => [j.pid, j.state, (NOW - j.start_ms) / 60_000]), [[2, 'running', 4], [1, 'done', 5]])
   // The build of this morning was never reported as over. The one that runs now did not start then
   const again = [report('progress', 'cpu_build', 1, { progress: .5 }), report('progress', 'cpu_build', 6, { progress: 0 }), report('progress', 'cpu_build', 300, { progress: .4 })]
   assert.deepEqual(cloudJobs('render', { tasks: again }, NOW).map(j => [(NOW - j.start_ms) / 60_000, j.eta_s]), [[6, 240]])

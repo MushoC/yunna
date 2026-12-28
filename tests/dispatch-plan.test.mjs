@@ -160,11 +160,11 @@ test('the report lines of a plan run as printed and make the machine’s release
   const first = await callRecallTool('yunna_recommend_compute', { ...render3d, project_id: 'Orbit' }, { probeFleet, env: { YUNNA_PORT: String(new URL(stack.endpoint.url).port) } })
   const { report } = first.structuredContent.dispatch_plan
   const sh = line => promisify(execFile)('sh', ['-c', line])
-  // The pid is unknown here, so its placeholder stays and the job is matched by its kind
+  // The first line does not know the pid, so its placeholder stays and the job is matched by its kind
   assert.equal(JSON.parse((await sh(report.progress.replace('<0..1>', '0.5'))).stdout).ingested_events, 1)
-  assert.equal(JSON.parse((await sh(report.completed.replace('<SECONDS>', '240'))).stdout).ingested_events, 1)
+  assert.equal(JSON.parse((await sh(report.completed.replace('<SECONDS>', '240').replace('<PID>', '7'))).stdout).ingested_events, 1)
   const activity = readFleetActivity(stack.hostDb.db, Date.now())
-  assert.deepEqual(activity.tasks.map(task => [task.host, task.kind, task.workload]).sort(), [['render', 'fleet.completed', 'blender_3d'], ['render', 'fleet.progress', 'blender_3d']])
+  assert.deepEqual(activity.tasks.map(task => [task.host, task.kind, task.workload, task.pid]).sort(), [['render', 'fleet.completed', 'blender_3d', 7], ['render', 'fleet.progress', 'blender_3d', null]])
   const shifted = activity.tasks.filter(task => task.kind === 'fleet.progress').map(task => ({ ...task, ts_ms: NOW }))
   assert.deepEqual(busy(shifted).releases.map(r => [r.eta_s, r.source]), [[100, 'progress']])
   assert.equal(Math.round(tower({}, activity.tasks).history.blender_3d.mean_s), 240)

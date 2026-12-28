@@ -117,10 +117,11 @@ function releaseFor(proc, tasks, now, only) {
 // Jobs for the project flow: those that agents reported, and heavy programs that run now without a report.
 function jobsOf(processes, releases, tasks, now) {
   const ended = tasks.filter(t => t.kind !== 'fleet.progress' && t.duration_s > 0).map(t => ({
-    workload: t.workload, project_id: t.project_id ?? null, start_ms: t.ts_ms, end_ms: Math.round(t.ts_ms + t.duration_s * 1000),
+    workload: t.workload, project_id: t.project_id ?? null, pid: t.pid ?? null, start_ms: t.ts_ms, end_ms: Math.round(t.ts_ms + t.duration_s * 1000),
     state: t.kind === 'fleet.failed' ? 'failed' : 'done', eta_s: null,
   }))
-  const over = t => ended.some(e => e.workload === t.workload && e.end_ms >= t.ts_ms && (!e.project_id || !t.project_id || e.project_id === t.project_id))
+  const over = t => ended.some(e => e.workload === t.workload && e.end_ms >= t.ts_ms
+    && (valid(e.pid) && valid(t.pid) ? e.pid === t.pid : !e.project_id || !t.project_id || e.project_id === t.project_id))
   const reports = tasks.filter(t => t.kind === 'fleet.progress' && !over(t))
   const running = []
   // Two agents may do the same kind of job on one machine

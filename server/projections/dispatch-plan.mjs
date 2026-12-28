@@ -29,7 +29,7 @@ function report(kind, id, { port, workload, checkout }, pid) {
     name: kind, traceId: '$(openssl rand -hex 16)', spanId: '$(openssl rand -hex 8)',
     startTimeUnixNano: done ? '$(($(date +%s)-<SECONDS>))000000000' : '$(date +%s)000000000', ...(done ? { endTimeUnixNano: '$(date +%s)000000000' } : {}),
     attributes: [text('host', id), text('workload', workload), ...(checkout ? [text('yunna.project_id', checkout)] : []),
-      ...(pid && !done ? [{ key: 'pid', value: { intValue: '<PID>' } }] : []), ...(done ? [] : [{ key: 'progress', value: { doubleValue: '<0..1>' } }])],
+      ...(pid ? [{ key: 'pid', value: { intValue: '<PID>' } }] : []), ...(done ? [] : [{ key: 'progress', value: { doubleValue: '<0..1>' } }])],
   }
   const body = JSON.stringify({ resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] }).replace('"<0..1>"', '<0..1>') // a number
   return `curl -sS http://127.0.0.1:${port}${API_PATHS.otlpTraces} -H 'Content-Type: application/json' -d @- <<EOF\n${body}\nEOF`
@@ -145,7 +145,7 @@ export function dispatchPlan(snapshot, advice, args, { port = 18900 } = {}) {
       // The next agent sees when this place is free, and finished runs teach the model how long such a job takes
       report: backup ? 'the same lines with host set to ' + choice.id : {
         when: `progress at the start and every few minutes, completed at the end. Use fleet.failed as the name if the job failed${node ? '. Drop the pid attribute if it is unknown' : ''}`,
-        progress: report('fleet.progress', choice.id, job, Boolean(node)), completed: report('fleet.completed', choice.id, job),
+        progress: report('fleet.progress', choice.id, job, Boolean(node)), completed: report('fleet.completed', choice.id, job, Boolean(node)),
       },
     }
   }
