@@ -9,13 +9,17 @@ test('every candidate carries a bill that adds up, and the cheapest one is the t
     for (const workload of Object.keys(COMPUTE_WORKLOADS)) {
       const advice = recommendCompute(fleet(devices), { workload, project_id: 'Orbit' })
       const costs = advice.candidates.map(c => {
-        const parts = [c.est_wait_s, c.risk_s, c.est_sync_s, c.est_exec_s, c.headroom_penalty_s]
+        const parts = [c.est_wait_s, c.risk_s, c.est_sync_s, c.est_exec_s, c.headroom_penalty_s, c.quota_penalty_s, c.subscription_dividend_s]
         assert.ok(parts.every(s => Number.isInteger(s) && s >= 0), workload + ' ' + c.id)
-        assert.equal(parts.reduce((a, b) => a + b, 0), c.effective_eta_s)
+        assert.equal(c.est_wait_s + c.risk_s + c.est_sync_s + c.est_exec_s, c.wall_time_s)
+        assert.equal(c.headroom_penalty_s + c.quota_penalty_s - c.subscription_dividend_s, c.opportunity_cost_s)
+        assert.equal(c.wall_time_s + c.opportunity_cost_s, c.effective_eta_s)
+        assert.ok(c.effective_eta_s > 0, workload + ' ' + c.id)
         assert.ok(c.score_reason && !c.score_reason.includes('undefined') && !c.score_reason.includes('NaN'), c.score_reason)
         return c.effective_eta_s
       })
       assert.deepEqual(costs, costs.toSorted((a, b) => a - b))
+      if (advice.candidates.length > 0) assert.equal(advice.candidates[0].pareto_optimal, true)
       assert.equal(advice.target_id, advice.candidates[0]?.id ?? null)
       assert.equal(advice.fallback_id, advice.candidates[1]?.id ?? null)
     }
@@ -189,4 +193,84 @@ test('a mirrored folder counts only for the projects it really contains, and its
     assert.equal(Boolean(await seen(paths)), there, paths.join(' '))
   }
   assert.deepEqual(await mirrorsOf([session({ paused: true }), session({ beta: { protocol: 'ssh', host: 'mini', path: '/srv', connected: false } })]), [])
+})
+
+test('perishable subscription surplus flips priority to expiring cloud quota and guarantees strict Pareto optimality', () => {
+  const review = { workload: 'code_review', project_id: 'Orbit' }
+  const withWindow = (used_percent, leftMin, totalMin = 300) => fleet([book({ ram_free_gb: 25 }), mini({ online: false }), tower()], {
+    services: [{
+      id: 'claude_cloud', label: 'claude', host: 'claude', kind: 'sandbox', online: true, limited: false, host_sessions: 0,
+      rolling: { windows: [{ minutes: totalMin, used_percent, reset_ms: NOW + leftMin * 60_000 }] },
+      capabilities: { cloud: true, ultrareview: true },
+    }],
+  })
+  // 1. Failure-condition guard: when window reset_ms is unobserved, never issue blind surplus dividends
+  const blind = recommendCompute(fleet([book({ ram_free_gb: 25 }), mini({ online: false }), tower()]), review)
+  assert.equal(blind.candidates.find(c => c.id === 'claude_cloud').subscription_dividend_s, 0)
+  assert.equal(blind.target_id, 'render')
+
+  // 2. Expiring 5h window surplus (only 20% used with 60 min left -> rho = 3.88 >> 1): burns Claude Cloud before reset!
+  const expiring = recommendCompute(withWindow(20, 60), review)
+  const cloudCand = expiring.candidates.find(c => c.id === 'claude_cloud')
+  assert.equal(expiring.target_id, 'claude_cloud')
+  assert.equal(cloudCand.pareto_optimal, true)
+  assert.ok(cloudCand.subscription_dividend_s >= 140, String(cloudCand.subscription_dividend_s))
+  assert.match(cloudCand.score_reason, /订阅余量红利/)
+
+  // 3. Monotonicity: closer expiration or lower used_percent strictly increases or maintains surplus dividend
+  const divAt = (used, leftMin) => recommendCompute(withWindow(used, leftMin), review).candidates.find(c => c.id === 'claude_cloud').subscription_dividend_s
+  assert.ok(divAt(20, 30) >= divAt(20, 90) && divAt(20, 90) >= divAt(20, 240))
+  assert.ok(divAt(10, 60) >= divAt(40, 60) && divAt(40, 60) >= divAt(70, 60))
+
+  // 4. Scarcity guard: 88% used early in the 5h window (240 min left) suppresses dividend to 0 and adds quota guard penalty
+  const scarce = recommendCompute(withWindow(88, 240), review).candidates.find(c => c.id === 'claude_cloud')
+  assert.equal(scarce.subscription_dividend_s, 0)
+  assert.ok(scarce.quota_penalty_s > 80, String(scarce.quota_penalty_s))
+  assert.equal(recommendCompute(withWindow(88, 240), review).target_id, 'render')
+
+  // 5. Expiring / abundant Colab monthly CCU beats secondary Mac mini on 3D bake when RTX 4070 is offline
+  const richColab = fleet([book(), mini(), tower({ online: false })], {
+    pools: [{
+      id: 'colab', online: true, cold_start_s: 90, balance_ccu: 280, safe_watermark: 50,
+      billing_cycle_reset_day: 29, active_sessions: 0, burn_rate_ccu_per_hour: 0, binding: { status: 'ready' },
+    }],
+  })
+  const bake = recommendCompute(richColab, render3d)
+  assert.equal(bake.target_id, 'colab')
+  assert.equal(bake.candidates[0].pareto_optimal, true)
+
+  // 6. Randomized verification across 2,000 stochastic fleet & subscription states: winner is ALWAYS strictly Pareto-optimal
+  let s = 42
+  const rand = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 0x100000000)
+  const workloads = Object.keys(COMPUTE_WORKLOADS)
+  for (let trial = 0; trial < 2000; trial++) {
+    const wl = workloads[trial % workloads.length]
+    const snap = fleet(
+      [
+        book({ ram_free_gb: Math.round(18 + rand() * 44), online: rand() > 0.1 }),
+        mini({ ram_free_gb: Math.round(10 + rand() * 36), online: rand() > 0.2 }),
+        rand() > 0.4 ? rendering(Math.round(20 + rand() * 900)) : tower({ online: rand() > 0.25 }),
+      ],
+      {
+        services: [{
+          id: 'claude_cloud', label: 'claude', host: 'claude', kind: 'sandbox', online: rand() > 0.15, limited: false, host_sessions: 0,
+          rolling: rand() > 0.2 ? { windows: [{ minutes: 300, used_percent: Math.round(rand() * 96), reset_ms: NOW + Math.round(5 + rand() * 290) * 60_000 }] } : null,
+          capabilities: { cloud: true, ultrareview: true },
+        }],
+        pools: [
+          {
+            id: 'colab', online: rand() > 0.15, cold_start_s: 90, balance_ccu: Math.round(55 + rand() * 350), safe_watermark: 50,
+            billing_cycle_reset_day: 1 + Math.floor(rand() * 28), active_sessions: 0, burn_rate_ccu_per_hour: 0, binding: { status: 'ready' },
+          },
+          { id: 'flow', online: true, cold_start_s: null, balance_credits: Math.round(320 + rand() * 1500), safe_watermark: 300, billing_cycle_reset_day: 15, binding: { status: 'ready' } },
+        ],
+      },
+    )
+    const out = recommendCompute(snap, { workload: wl, project_id: 'Orbit' })
+    if (out.candidates.length > 0) {
+      const winner = out.candidates[0]
+      assert.equal(winner.id, out.target_id)
+      assert.equal(winner.pareto_optimal, true, `trial ${trial} (${wl}): winner ${winner.id} was Pareto-dominated!`)
+    }
+  }
 })

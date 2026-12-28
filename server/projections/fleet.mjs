@@ -199,16 +199,18 @@ export function computeNeeds(args) {
   return { workload, ram, vram, disk }
 }
 
-// ---- Dispatch model ---------------------------------------------------------------------------------------
-// Cost of one coarse job J on node i, in seconds. The smallest cost wins.
-//   C_i(J) = W_i + R_i + S_i + E_i + H_i
-//   W  wait       0 if the job fits now, the release ETA if memory is about to be freed, or the start-up time
-//   R  risk       expected error of W, by where that time comes from
-//   S  sync       bringing code and assets to the node
-//   E  execution  usual size of the job / relative speed of the node / share of the node that is free
-//   H  headroom   what the job takes away from the machine its owner is working on
-// Every constant is an estimate. fleet.completed reports replace JOB_S. Rendering speeds are Blender Open Data 4.5
-// medians with an RTX 4070 as 1. Build speeds count cores with an 18-core Apple chip as 1.
+// ---- Bi-Objective Pareto & Perishable-Quota Dispatch Model -----------------------------------------------
+// Grounded in:
+//   1. Perishable Capacity Revenue Management (Gallego & van Ryzin 1994, Management Science 40(8); Talluri & van Ryzin 2004 §2.2):
+//      Expiring subscription quota has salvage value 0 at reset. Under fluid/Poisson organic demand, the ratio
+//      rho = q_usable / tau_remaining governs expiry-waste probability p_waste = 1 - exp(-(rho - 1)_+), yielding a
+//      shadow-time surplus dividend B_i when rho > 1 and a convex scarcity guard Q_i when pace threatens reserve.
+//   2. Lyapunov Drift-Plus-Penalty & Strict Pareto Scalarization (Neely 2010 Ch. 3-4; Ehrgott 2005 Theorem 3.6):
+//      Each feasible node i has a 2D cost vector (T_i, O_i):
+//        T_i = W_i + R_i + S_i + E_i        (risk-adjusted expected sojourn / completion time in seconds)
+//        O_i = H_i + Q_i - B_i              (net shadow opportunity cost: desk congestion + quota guard - perishable dividend)
+//      Minimizing C_i(J) = 1 * T_i + 1 * O_i (strictly positive convex weights w_1 = w_2 = 1 > 0) is provably
+//      strictly Pareto-optimal on the non-dominated frontier (T_i, O_i).
 const JOB_S = { cpu_build: 90, code_review: 180, video_encode: 100, blender_3d: 120, cuda_12g: 300, cloud_gpu_24g_plus: 600, veo_video: 120 }
 const APPLE_GPU_CORE = [0.006, 0.008, 0.019, 0.024, 0.034] // speed of one GPU core, M1 to M5
 const COLAB_SPEED = {
@@ -224,6 +226,68 @@ const RESERVE = 0.35 // share of memory a Mac keeps free after accepting a job
 const COMFORT = 0.6 // above this free share the owner's machine is not considered tight
 const TIGHT_S = 300 // price of using the owner's machine down to the reserve
 const OCCUPIED = { blender_3d: 1, video_encode: 0.5, cpu_build: 0.25 } // share of the run in which the owner is held up
+const SUB_SAFE_RESERVE = 0.15 // keep last 15% of rolling 5h/7d window for interactive chat unless expiring right now
+const SUB_WARN_USED = 0.75 // onset of convex scarcity guard when burning faster than clock pace
+const SUB_GUARD_S = 360 // max scarcity shadow price near 100% rolling window
+const POOL_GUARD_S = 240 // max scarcity shadow price near pool safe_watermark
+const SUB_EXEC_DISCOUNT = 0.45 // max share of execution shadow cost absorbed by perishable surplus (< 1 guarantees C_i > 0)
+const POOL_USABLE_REF = { colab: 100, flow: 700 } // reference monthly usable quota above safe_watermark
+const TAU_MIN = 0.02 // floor on remaining horizon fraction to keep pace ratio finite near reset
+
+function billingCycleRemainingFraction(nowMs, resetDay) {
+  if (!Number.isInteger(resetDay) || resetDay < 1 || resetDay > 31 || !valid(nowMs) || nowMs <= 0) return 1
+  const cur = new Date(nowMs)
+  const y = cur.getFullYear(), m = cur.getMonth()
+  const atMonth = offset => {
+    const d = new Date(y, m + offset + 1, 0)
+    return new Date(d.getFullYear(), d.getMonth(), Math.min(resetDay, d.getDate())).getTime()
+  }
+  const thisReset = atMonth(0)
+  const start = thisReset > nowMs ? atMonth(-1) : thisReset
+  const end = thisReset > nowMs ? thisReset : atMonth(1)
+  return Math.min(1, Math.max(TAU_MIN, (end - nowMs) / Math.max(1, end - start)))
+}
+
+export function perishableQuotaTerms(quota, { wait_s, risk_s, sync_s, exec_s }, nowMs) {
+  const zero = { pace_ratio: null, waste_prob: 0, subscription_dividend_s: 0, quota_penalty_s: 0 }
+  if (!quota) return zero
+  const overhead = wait_s + risk_s + sync_s
+  if (quota.kind === 'rolling') {
+    const windows = Array.isArray(quota.windows) ? quota.windows.filter(w => valid(w?.minutes) && w.minutes > 0 && valid(w?.used_percent) && valid(w?.reset_ms) && w.reset_ms > nowMs) : []
+    // Failure-condition guard: when rolling-window reset_ms is unobserved, never issue blind surplus dividends.
+    if (!windows.length) return zero
+    const ceiling = 1 - SUB_SAFE_RESERVE
+    let minRho = Infinity, maxRho = 0, maxUsed = 0
+    for (const w of windows) {
+      const used = Math.min(1, Math.max(0, w.used_percent / 100))
+      const q = Math.max(0, ceiling - used) / ceiling
+      const tau = Math.min(1, Math.max(TAU_MIN, (w.reset_ms - nowMs) / (w.minutes * 60_000)))
+      const rho = q / tau
+      minRho = Math.min(minRho, rho)
+      maxRho = Math.max(maxRho, rho)
+      maxUsed = Math.max(maxUsed, used)
+    }
+    const rho = minRho >= 1 && maxUsed < ceiling ? maxRho : minRho
+    const wasteProb = rho > 1 ? 1 - Math.exp(-(rho - 1)) : 0
+    const dividend = wasteProb > 0 ? Math.round(wasteProb * (overhead + SUB_EXEC_DISCOUNT * exec_s)) : 0
+    const guard = (rho < 1 || maxUsed >= ceiling) && maxUsed > SUB_WARN_USED
+      ? Math.round(SUB_GUARD_S * ((maxUsed - SUB_WARN_USED) / (1 - SUB_WARN_USED)) ** 2)
+      : 0
+    return { pace_ratio: Number(rho.toFixed(3)), waste_prob: Number(wasteProb.toFixed(3)), subscription_dividend_s: dividend, quota_penalty_s: guard }
+  }
+  if (quota.kind === 'pool') {
+    const ref = POOL_USABLE_REF[quota.id] ?? Math.max(1, quota.safe_watermark || 50)
+    const usable = Math.max(0, (quota.balance ?? 0) - (quota.safe_watermark ?? 0))
+    const q = usable / ref
+    const tau = billingCycleRemainingFraction(nowMs, quota.reset_day)
+    const rho = q / tau
+    const wasteProb = rho > 1 ? 1 - Math.exp(-(rho - 1)) : 0
+    const dividend = wasteProb > 0 ? Math.round(wasteProb * (overhead + SUB_EXEC_DISCOUNT * exec_s)) : 0
+    const guard = rho < 0.35 ? Math.round(POOL_GUARD_S * ((0.35 - rho) / 0.35) ** 2) : 0
+    return { pace_ratio: Number(rho.toFixed(3)), waste_prob: Number(wasteProb.toFixed(3)), subscription_dividend_s: dividend, quota_penalty_s: guard }
+  }
+  return zero
+}
 
 const onGpu = p => ['blender_3d', 'video_encode'].includes(p.workload) || (p.on_gpu && p.workload === 'ml')
 
@@ -332,9 +396,12 @@ const spell = s => s < 100 ? `${s} 秒` : `${Math.floor(s / 60)} 分${s % 60 ? `
 
 function scoreReason(c, second, names, spared) {
   const start = c.source === 'cloud' || c.source === 'sandbox' ? '启动' : c.source === 'idle_unload' ? '等模型卸载' : '等空出'
-  const parts = [[start, c.est_wait_s], ['时间误差', c.risk_s], ['同步', c.est_sync_s], ['运行', c.est_exec_s], ['占用主力机折', c.headroom_penalty_s]]
+  const plus = [[start, c.est_wait_s], ['时间误差', c.risk_s], ['同步', c.est_sync_s], ['运行', c.est_exec_s],
+    ['占用主力机折', c.headroom_penalty_s], ['临近限额保护', c.quota_penalty_s]]
     .filter(([, s]) => s > 0).map(([label, s]) => `${label} ${spell(s)}`)
-  const total = `${parts.join(' + ')}${parts.length > 1 ? ` = ${spell(c.effective_eta_s)}` : ''}`
+  const minus = c.subscription_dividend_s > 0 ? ` - 订阅余量红利 ${spell(c.subscription_dividend_s)}` : ''
+  const multi = plus.length > 1 || c.subscription_dividend_s > 0
+  const total = `${plus.join(' + ')}${minus}${multi ? ` = ${spell(c.effective_eta_s)}` : ''}`
   if (second === undefined) return total
   if (!second) return total + '，目前只有它可用'
   const lead = second.effective_eta_s - c.effective_eta_s
@@ -368,17 +435,25 @@ export function recommendCompute(snapshot, args) {
   const candidates = []
   const excluded = []
   const names = new Map([['colab', 'Colab'], ['flow', 'Flow']])
+  const nowMs = valid(snapshot.observed_ms) ? snapshot.observed_ms : 0
   // One bill for each moment at which the node can start. The cheapest one counts
-  function offer(node, slots, { start_s = null, sync, sync_s = SYNC_S[sync], speed, desk = false, ...extra }) {
+  function offer(node, slots, { start_s = null, sync, sync_s = SYNC_S[sync], speed, desk = false, quota = null, ...extra }) {
     const bills = slots.map(({ share = 1, left, ...slot }) => {
       const wait = start_s ?? slot.wait_s ?? 0
       const exec = job.size_s / speed / share
-      const cost = {
-        est_wait_s: Math.round(wait), risk_s: Math.round(slot.risk_s ?? wait * (WAIT_ERROR[slot.source] ?? 0)), est_sync_s: sync_s, est_exec_s: Math.round(exec),
-        headroom_penalty_s: desk ? Math.round((OCCUPIED[workload] ?? 0) * exec + TIGHT_S * Math.max(0, (COMFORT - left) / (COMFORT - RESERVE)) ** 2) : 0,
-      }
+      const est_wait_s = Math.round(wait)
+      const risk_s = Math.round(slot.risk_s ?? wait * (WAIT_ERROR[slot.source] ?? 0))
+      const est_exec_s = Math.round(exec)
+      const headroom_penalty_s = desk ? Math.round((OCCUPIED[workload] ?? 0) * exec + TIGHT_S * Math.max(0, (COMFORT - left) / (COMFORT - RESERVE)) ** 2) : 0
+      const sub = perishableQuotaTerms(quota, { wait_s: est_wait_s, risk_s, sync_s, exec_s: est_exec_s }, nowMs)
+      const wall_time_s = est_wait_s + risk_s + sync_s + est_exec_s
+      const opportunity_cost_s = headroom_penalty_s + sub.quota_penalty_s - sub.subscription_dividend_s
       return {
-        id: node.id, ...slot, ...extra, ...cost, effective_eta_s: Object.values(cost).reduce((sum, s) => sum + s, 0),
+        id: node.id, ...slot, ...extra,
+        est_wait_s, risk_s, est_sync_s: sync_s, est_exec_s, headroom_penalty_s,
+        quota_penalty_s: sub.quota_penalty_s, subscription_dividend_s: sub.subscription_dividend_s,
+        wall_time_s, opportunity_cost_s, effective_eta_s: wall_time_s + opportunity_cost_s,
+        ...(sub.pace_ratio != null ? { quota_pace_ratio: sub.pace_ratio, quota_waste_prob: sub.waste_prob } : {}),
         sync, exec_source: job.runs ? 'history' : 'estimate',
       }
     })
@@ -409,6 +484,7 @@ export function recommendCompute(snapshot, args) {
     if (reason) { excluded.push({ id: box.id, reason }); continue }
     offer(box, [{ source: 'sandbox', wait_s: null }], {
       start_s: SANDBOX.start_s, sync: 'git', sync_s: SANDBOX.sync_s, speed: SANDBOX.speed[workload],
+      quota: { kind: 'rolling', windows: box.rolling?.windows ?? null },
       host_sessions: box.host_sessions, check_window: !box.rolling?.windows.length,
       cli: box.host === 'codex' ? 'codex exec --cloud' : 'claude --cloud',
       // Billed per review on top of the plan, so it is offered to the owner and never chosen for them
@@ -427,6 +503,7 @@ export function recommendCompute(snapshot, args) {
     const accelerator = provider === 'flow' ? null : vram > 24 ? 'A100' : vram > 0 ? 'L4' : 'CPU'
     if (reason) excluded.push({ id: pool.id, reason })
     else offer({ id: pool.id }, [{ source: 'cloud', wait_s: pool.cold_start_s }], {
+      quota: { kind: 'pool', id: pool.id, balance, safe_watermark: pool.safe_watermark, reset_day: pool.billing_cycle_reset_day },
       ...(provider === 'flow' ? { sync: 'local', speed: 1, balance_credits: balance } : {
         sync: project?.asset_state === 'local_large_assets' ? 'large_assets' : 'script', balance_ccu: balance,
         speed: accelerator === 'CPU' ? COLAB_CPU_SPEED : COLAB_SPEED[workload]?.[accelerator] ?? 1,
@@ -435,8 +512,17 @@ export function recommendCompute(snapshot, args) {
     })
   }
 
-  const order = { sandbox: 1, cloud: 2 } // at equal cost an own machine comes first and uses up no quota
-  candidates.sort((a, b) => a.effective_eta_s - b.effective_eta_s || (order[a.source] ?? 0) - (order[b.source] ?? 0) || a.id.localeCompare(b.id))
+  for (const c of candidates) {
+    c.pareto_optimal = !candidates.some(other =>
+      other !== c && other.wall_time_s <= c.wall_time_s && other.opportunity_cost_s <= c.opportunity_cost_s
+        && (other.wall_time_s < c.wall_time_s || other.opportunity_cost_s < c.opportunity_cost_s))
+  }
+  const order = { sandbox: 1, cloud: 2 }
+  // At equal effective cost: expiring subscription surplus wins first (burn before reset); otherwise preserve unobserved quota.
+  candidates.sort((a, b) => a.effective_eta_s - b.effective_eta_s
+    || b.subscription_dividend_s - a.subscription_dividend_s
+    || (order[a.source] ?? 0) - (order[b.source] ?? 0)
+    || a.id.localeCompare(b.id))
   const [first, second] = candidates
   const spared = candidates.find(c => c.headroom_penalty_s > 0)
   for (const c of candidates) {

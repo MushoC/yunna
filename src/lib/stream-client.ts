@@ -305,7 +305,9 @@ export interface FleetSnapshot {
     wait_s: number | null
     candidates: {
       id: string; wait_s: number | null; source: string; accelerator?: string | null; check_window?: boolean; exec_source: 'history' | 'estimate'
-      est_wait_s: number; risk_s: number; est_sync_s: number; est_exec_s: number; headroom_penalty_s: number; effective_eta_s: number; score_reason: string
+      est_wait_s: number; risk_s: number; est_sync_s: number; est_exec_s: number; headroom_penalty_s: number
+      quota_penalty_s: number; subscription_dividend_s: number; wall_time_s: number; opportunity_cost_s: number; pareto_optimal: boolean
+      quota_pace_ratio?: number; quota_waste_prob?: number; effective_eta_s: number; score_reason: string
     }[]
     excluded: { id: string; reason: string }[]
   }

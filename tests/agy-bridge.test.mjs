@@ -50,9 +50,11 @@ async function setup(t, initial = { binding: profiles }) {
 
 test('fixed bindings produce provider-specific argv and protect addresses, account names, CSRF and CLI output', () => {
   const adc = cloudBinding('colab', { colab: { binding: { auth: 'adc' } } })
+  const oauth2 = cloudBinding('colab', { colab: { binding: { auth: 'oauth2' } } })
   const lab = cloudBinding('colab', { binding: profiles })
   const account = cloudBinding('flow', { flow: { binding: { profile: mail } } })
   assert.deepEqual(boundCommand('colab', adc, 'usage'), ['colab', ['--auth=adc', 'usage']])
+  assert.deepEqual(boundCommand('colab', oauth2, 'usage'), ['colab', ['--auth=oauth2', 'usage']])
   assert.deepEqual(boundCommand('colab', lab, 'sessions'), ['colab', ['-a', 'lab', 'sessions']])
   assert.deepEqual(boundCommand('flow', account, 'credits'), ['gflow', ['credits', 'user', '--profile', mail]])
   assert.equal(publicBinding(account).profile, '[REDACTED_EMAIL]')

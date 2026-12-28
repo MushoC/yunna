@@ -8,13 +8,13 @@ export function cloudBinding(id, ledger) {
   const config = local ?? shared
   if (local != null && shared != null) return { mode: 'invalid', profile: null, key: null }
   if (config == null) return { mode: 'unbound', profile: null, key: 'unbound' }
-  const adc = id === 'colab' && config.auth === 'adc' && config.profile == null
+  const authMode = id === 'colab' && (config.auth === 'adc' || config.auth === 'oauth2') && config.profile == null ? config.auth : null
   const name = config.profile
   const profile = !config.auth && typeof name === 'string' && /^[\p{L}\p{N}][\p{L}\p{N}._+@ -]{0,127}$/u.test(name)
     && name.trim() === name && !redactEgressText(name).counts.secret
-  if (!adc && !profile) return { mode: 'invalid', profile: null, key: null }
-  const key = createHash('sha256').update(JSON.stringify([id, adc ? 'adc' : 'profile', name])).digest('hex')
-  return { mode: adc ? 'adc' : 'profile', profile: adc ? null : name, key }
+  if (!authMode && !profile) return { mode: 'invalid', profile: null, key: null }
+  const key = createHash('sha256').update(JSON.stringify([id, authMode ?? 'profile', name])).digest('hex')
+  return { mode: authMode ?? 'profile', profile: authMode ? null : name, key }
 }
 
 export function publicBinding(binding) {
@@ -28,7 +28,9 @@ export function publicBinding(binding) {
 export function boundCommand(id, binding, verb, args = []) {
   if (binding.mode === 'invalid') throw new Error('invalid_binding')
   if (id === 'colab') {
-    const prefix = binding.mode === 'adc' ? ['--auth=adc'] : binding.profile ? ['-a', binding.profile] : []
+    const prefix = binding.mode === 'adc' || binding.mode === 'oauth2'
+      ? [`--auth=${binding.mode}`]
+      : binding.profile ? ['-a', binding.profile] : []
     return ['colab', [...prefix, verb, ...args]]
   }
   const profile = binding.profile ? ['--profile', binding.profile] : []

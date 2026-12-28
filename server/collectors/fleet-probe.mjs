@@ -113,14 +113,14 @@ printf '::processes\n'
 ps -axo pid=,pcpu=,rss=,etime=,comm= | awk '$2 > 20 || $3 > 1048576 || tolower($0) ~ /blender|ffmpeg|handbrake|python|rustc|clang/'
 printf '::gpu\n'
 if pgrep -xiq blender; then
-  { ioreg -rc AGXDeviceUserClient -d 1 -w 0; sleep 1; echo '+-o later'; ioreg -rc AGXDeviceUserClient -d 1 -w 0; } | awk '
+  { ioreg -rc AGXDeviceUserClient -d 1 -w 0; sleep 0.2; echo '+-o later'; ioreg -rc AGXDeviceUserClient -d 1 -w 0; } | awk '
     BEGIN { RS = "[+]-o "; sign = -1 }
     /^later/ { sign = 1 }
     match($0, /"pid [0-9]+/) {
       pid = substr($0, RSTART + 5, RLENGTH - 5)
       while (match($0, /"accumulatedGPUTime"=[0-9]+/)) { ns[pid] += sign * substr($0, RSTART + 21, RLENGTH - 21); $0 = substr($0, RSTART + RLENGTH) }
     }
-    END { for (pid in ns) print pid, ns[pid] / 1e7 }'
+    END { for (pid in ns) print pid, ns[pid] / 2e6 }'
 fi
 printf '::ollama\n'
 if command -v ollama >/dev/null; then ollama ps; fi
