@@ -99,6 +99,10 @@ async function* regularFiles(root, safe, signal, budget = { left: 50000, skipped
       const info = await lstat(target)
       if (info.size >= bytesLimit || (info.isDirectory() && !target.startsWith(root + path.sep))) throw new Error('unverified_link')
     } else if (item.isDirectory()) {
+      if (item.name === 'target' && await entry(path.join(root, prefix, 'Cargo.toml'))) {
+        budget.skipped++
+        continue
+      }
       if (await entry(path.join(root, rel, '.git'))) {
         if (!safe) throw new Error('nested_repository')
         budget.skipped++

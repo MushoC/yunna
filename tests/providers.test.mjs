@@ -181,6 +181,17 @@ test('archive candidates keep true totals but only carry the largest files, and 
   assert.match(archivePrompt(res.archives,archivePolicy({archive_allowlist:['Orbit'],archive_blocklist:[]},[home]),'studio'),/另有 3 个较小文件未列/)
 })
 
+test('archive candidates skip Rust Cargo target build caches while keeping source files',async t=>{
+  const home = await isolated(t)
+  await enable(home,['drive'])
+  await json(home,'providers.json',{archive_allowlist:['Orbit']})
+  await put(home,'Projects/Orbit/src-tauri/Cargo.toml','[package]\nname = "orbit"\n')
+  await put(home,'Projects/Orbit/src-tauri/target/debug/liborbit.rlib','x'.repeat(5000))
+  const res = await projectFiles({homeDir:home,setup:await providerSetup(settings(home)),signal:new AbortController().signal})
+  assert.equal(res.archives[0].file_count,1)
+  assert.equal(res.archives[0].files[0].path,'src-tauri/Cargo.toml')
+})
+
 test('incomplete archive scans are explicit and never issue partial manifests',async t=>{
   const home=await isolated(t)
   await enable(home,['drive'])
