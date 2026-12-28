@@ -122,7 +122,7 @@ If you run Yunna with `--home <dir>`, give the MCP server the same location via 
 
 ### Compute recommendations and space review
 
-The Board and `yunna_get_fleet_status({})` sample the local machine, macOS and Windows peers discovered through Tailscale, and enabled cloud services and studios on demand. Each process caches a snapshot for 30 seconds without polling. A host has three seconds to accept the connection and six to answer. SSH uses existing identities and trusted host keys. Windows uses native OpenSSH on port 22.
+The Board and `yunna_get_fleet_status({})` sample the local machine, macOS and Windows peers discovered through Tailscale, and enabled cloud services and studios on demand. Each process caches a snapshot for 30 seconds without polling. A host has three seconds to accept the connection and six to answer. An open Blender window counts as a render only while it uses the GPU or the CPU. SSH uses existing identities and trusted host keys. Windows uses native OpenSSH on port 22.
 
 Use `~/.yunna/fleet.json` (or `$YUNNA_HOME/fleet.json`) to map a Tailscale `host_name` to an SSH alias, name a device, or narrow the scan. Set `id` to the Yunna host ID used by its events. For example, two host overrides can share this file.
 

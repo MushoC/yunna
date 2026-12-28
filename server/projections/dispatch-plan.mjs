@@ -22,13 +22,13 @@ const isName = s => typeof s === 'string' && /^[\p{L}\p{N}._-][\p{L}\p{N} ._-]*$
 const isPath = s => typeof s === 'string' && /^(?:~|[a-z]:)?[\\/][\p{L}\p{N} ._\\/-]*$/iu.test(s)
 
 // OTLP needs a new pair of ids and a time in nanoseconds for each report. The shell fills them in when the line runs.
-function report(kind, id, { port, workload, project }, pid) {
+function report(kind, id, { port, workload, checkout }, pid) {
   const text = (key, value) => ({ key, value: { stringValue: value.replace(/[$`\\]/g, '') } })
   const done = kind === 'fleet.completed'
   const span = {
     name: kind, traceId: '$(openssl rand -hex 16)', spanId: '$(openssl rand -hex 8)',
     startTimeUnixNano: done ? '$(($(date +%s)-<SECONDS>))000000000' : '$(date +%s)000000000', ...(done ? { endTimeUnixNano: '$(date +%s)000000000' } : {}),
-    attributes: [text('host', id), text('workload', workload), ...(project ? [text('yunna.project_id', project)] : []),
+    attributes: [text('host', id), text('workload', workload), ...(checkout ? [text('yunna.project_id', checkout)] : []),
       ...(pid && !done ? [{ key: 'pid', value: { intValue: '<PID>' } }] : []), ...(done ? [] : [{ key: 'progress', value: { doubleValue: '<0..1>' } }])],
   }
   const body = JSON.stringify({ resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] }).replace('"<0..1>"', '<0..1>') // a number

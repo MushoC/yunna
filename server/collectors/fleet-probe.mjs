@@ -69,6 +69,11 @@ function processInfo(pid, command, ram, cpu, elapsed, vram = null) {
   return { pid: Number(pid), name, workload: classify(name), ram_gb: ram, cpu_pct: cpu, elapsed_s: elapsed, vram_gb: vram }
 }
 
+// A Blender window that is only open is no job. A render keeps the GPU busy, but hardly the CPU (3 % on an M5 Pro)
+const settle = (proc, gpuPct) => {
+  if (proc.workload === 'blender_3d' && gpuPct != null && gpuPct < 10 && !(proc.cpu_pct > 20)) proc.workload = 'other'
+}
+
 function sizeGb(value, unit) {
   return Number(value) * ({ K: 1 / 1024 ** 2, M: 1 / 1024, G: 1, T: 1024 }[unit] ?? 0)
 }
@@ -106,6 +111,17 @@ printf '::disks\n'
 df -Pk -l | awk 'NR == 1 || $NF == "/" || $0 ~ / \/Volumes\//'
 printf '::processes\n'
 ps -axo pid=,pcpu=,rss=,etime=,comm= | awk '$2 > 20 || $3 > 1048576 || tolower($0) ~ /blender|ffmpeg|handbrake|python|rustc|clang/'
+printf '::gpu\n'
+if pgrep -xiq blender; then
+  { ioreg -rc AGXDeviceUserClient -d 1 -w 0; sleep 1; echo '+-o later'; ioreg -rc AGXDeviceUserClient -d 1 -w 0; } | awk '
+    BEGIN { RS = "[+]-o "; sign = -1 }
+    /^later/ { sign = 1 }
+    match($0, /"pid [0-9]+/) {
+      pid = substr($0, RSTART + 5, RLENGTH - 5)
+      while (match($0, /"accumulatedGPUTime"=[0-9]+/)) { ns[pid] += sign * substr($0, RSTART + 21, RLENGTH - 21); $0 = substr($0, RSTART + RLENGTH) }
+    }
+    END { for (pid in ns) print pid, ns[pid] / 1e7 }'
+fi
 printf '::ollama\n'
 if command -v ollama >/dev/null; then ollama ps; fi
 exit 0`
@@ -132,6 +148,9 @@ export function parseMacMetrics(raw) {
     const m = /^\s*(\d+)\s+([\d.]+)\s+(\d+)\s+(\S+)\s+(.+)$/.exec(line)
     if (m) processes.push(processInfo(m[1], m[5], +m[3] / 1024 ** 2, +m[2], elapsedSeconds(m[4])))
   }
+  // Share of the GPU's time in percent by pid, read only while Blender is open
+  const shares = fields.gpu ? new Map(fields.gpu.split('\n').map(line => line.split(' ')).map(([pid, pct]) => [Number(pid), Number(pct)])) : null
+  for (const p of processes) settle(p, shares && (shares.get(p.pid) ?? 0))
   const [chip, cores, gpuCores] = (fields.chip ?? '').split('\n')
   return {
     chip: chip || null, cpu_cores: number(cores), gpu_cores: number(gpuCores),
@@ -195,6 +214,7 @@ export function parseWindowsMetrics(raw) {
   const gpu = number(totalMb) && number(freeMb) != null && +freeMb <= +totalMb
     ? { name, total_gb: +totalMb / 1024, free_gb: +freeMb / 1024, utilization_pct: number(util) == null ? null : Math.round(+util * pace) }
     : null
+  for (const p of processes) settle(p, gpu?.utilization_pct)
   return {
     chip: null, cpu_cores: number(data.cores), gpu_cores: null,
     role: 'windows', ram_total_gb: total / 1024 ** 2, ram_free_gb: free / 1024 ** 2,

@@ -69,6 +69,21 @@ test('macOS pressure, swap, df, elapsed process and Ollama residency use indepen
   assert.equal(parseMacMetrics(sampleMac.replace('87%', 'unknown')).memory_free_pct, null)
 })
 
+test('a Blender window that is only open is no job, a render is one although it hardly uses the CPU', () => {
+  const mac = (cpu, gpu) => parseMacMetrics(sampleMac.replace('::ollama', ` 77 ${cpu} 3145728 2-02:00:00 /Applications/Blender\n${gpu}::ollama`)).processes.find(p => p.pid === 77).workload
+  assert.deepEqual([mac(.3, '::gpu\n9 12.5\n77 0.1\n'), mac(0, '::gpu\n9 12.5\n')], ['other', 'other'])
+  assert.deepEqual([mac(2.7, '::gpu\n77 34.9\n'), mac(640, '::gpu\n77 0\n'), mac(.3, '')], ['blender_3d', 'blender_3d', 'blender_3d'], 'also on the CPU, and where nothing is known')
+  const pc = (cpu, load) => parseWindowsMetrics(JSON.stringify({ ...winData, gpu: ['RTX, 12288, 4300, ' + load], processes: [{ ...winData.processes[0], cpu }] })).processes[0].workload
+  assert.deepEqual([pc(1, 3), pc(1, 97), pc(300, 3), pc(1, '[N/A]')], ['other', 'blender_3d', 'blender_3d', 'blender_3d'])
+})
+
+test('agents get the jobs that run, the finished ones stay on the board', async () => {
+  const jobs = ['running', 'done'].map(state => ({ workload: 'cpu_build', state }))
+  const { structuredContent } = await callRecallTool('yunna_get_fleet_status', {}, { probeFleet: async () => ({ devices: [{ id: 'book', jobs }], pools: [{ id: 'colab', jobs }], services: [{ id: 'aws' }] }) })
+  assert.deepEqual([structuredContent.devices, structuredContent.pools].map(nodes => nodes[0].jobs.map(job => job.state)), [['running'], ['running']])
+  assert.deepEqual(structuredContent.services, [{ id: 'aws' }])
+})
+
 test('Windows uses native SSH port 22 and encoded PowerShell, merges GPU processes by pid, preserves WDDM unknowns', async () => {
   const calls = []
   const tailSsh = ['operator@render', 'tail00a1b2', 'ts', 'net'].join('.')

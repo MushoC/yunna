@@ -13,11 +13,12 @@ export function readFleetActivity(db, now, selected = new Set()) {
     WHERE last_ms BETWEEN ? AND ? AND state NOT IN ('closed', 'archived', 'deleted', 'failed')
     ORDER BY last_ms DESC LIMIT 100`).all(now - RECENT_MS, now)
   // Only explicit compute spans qualify. Ordinary chat timings say nothing about a GPU job.
+  // The limit leaves room for the finished jobs beside a long one that reports every minute.
   const events = db.prepare(`
     SELECT origin_host, kind, ts_ms, duration_ms, attrs_json FROM trace_events INDEXED BY idx_te_source_ts
     WHERE source_kind IN ('fleet', 'plugin') AND ts_ms BETWEEN ? AND ?
       AND kind IN ('fleet.progress','fleet.completed','fleet.failed')
-    ORDER BY ts_ms DESC, seq DESC LIMIT 1000`).all(now - 30 * 86400_000, now)
+    ORDER BY ts_ms DESC, seq DESC LIMIT 20000`).all(now - 30 * 86400_000, now)
   const tasks = []
   for (const event of events) {
     try {
@@ -119,20 +120,25 @@ function jobsOf(processes, releases, tasks, now) {
     workload: t.workload, project_id: t.project_id ?? null, start_ms: t.ts_ms, end_ms: Math.round(t.ts_ms + t.duration_s * 1000),
     state: t.kind === 'fleet.failed' ? 'failed' : 'done', eta_s: null,
   }))
-  const reports = tasks.filter(t => t.kind === 'fleet.progress' && !ended.some(e => e.workload === t.workload && e.end_ms >= t.ts_ms))
+  const over = t => ended.some(e => e.workload === t.workload && e.end_ms >= t.ts_ms && (!e.project_id || !t.project_id || e.project_id === t.project_id))
+  const reports = tasks.filter(t => t.kind === 'fleet.progress' && !over(t))
   const running = []
-  for (const [workload, [last, ...earlier]] of Map.groupBy(reports, t => t.workload)) {
+  // Two agents may do the same kind of job on one machine
+  for (const chain of Map.groupBy(reports, t => `${t.workload} ${t.pid ?? t.project_id}`).values()) {
+    const [last] = chain
     if (now - last.ts_ms > RECENT_MS) continue
-    const start_ms = valid(last.elapsed_s) ? last.ts_ms - last.elapsed_s * 1000 : (earlier.at(-1) ?? last).ts_ms
+    // Reports from before a long silence belong to an earlier job that nobody reported as over
+    const silence = chain.findIndex((t, i) => i > 0 && chain[i - 1].ts_ms - t.ts_ms > RECENT_MS)
+    const start_ms = valid(last.elapsed_s) ? last.ts_ms - last.elapsed_s * 1000 : chain.at(silence < 0 ? -1 : silence - 1).ts_ms
     const eta = last.progress > 0 && last.progress < 1 ? ((last.ts_ms - start_ms) / last.progress + start_ms - now) / 1000 : null
-    running.push({ workload, project_id: last.project_id ?? null, start_ms, end_ms: now, state: 'running', eta_s: eta > 0 ? Math.ceil(eta) : null })
+    running.push({ workload: last.workload, project_id: last.project_id ?? null, pid: last.pid ?? null, start_ms, end_ms: now, state: 'running', eta_s: eta > 0 ? Math.ceil(eta) : null })
   }
   for (const p of processes) {
     if (!Object.hasOwn(COMPUTE_WORKLOADS, p.workload) || !valid(p.elapsed_s) || running.some(job => job.workload === p.workload)) continue
     const eta_s = releases.find(r => r.pid === p.pid)?.eta_s ?? null
-    running.push({ workload: p.workload, project_id: null, start_ms: now - p.elapsed_s * 1000, end_ms: now, state: 'running', eta_s })
+    running.push({ workload: p.workload, project_id: null, pid: p.pid, start_ms: now - p.elapsed_s * 1000, end_ms: now, state: 'running', eta_s })
   }
-  return [...running, ...ended.filter(job => now - job.end_ms < 7 * 86400_000).slice(0, 60)]
+  return [...running, ...ended.filter(job => now - job.end_ms < 7 * 86400_000)]
 }
 
 export const cloudJobs = (id, activity, now) => jobsOf([], [], activity.tasks.filter(t => sameHost(t.host, id)), now)

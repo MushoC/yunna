@@ -93,6 +93,7 @@ test('the steps of a plan run as printed: the other machine works on the right c
   const [mirror] = await mirrorsOf([session({ beta: { protocol: 'ssh', host: 'mini', path: at('there/Projects'), connected: true } })])
   const copied = planFor(machines({ mirrors: [mirror] }), { ...build, project_id: 'Orbit-wt-fix' })
   assert.deepEqual(stages(copied), ['sync', 'run', 'fetch'])
+  assert.match(copied.report.progress, /"yunna.project_id","value":\{"stringValue":"Orbit-wt-fix"/) // so the board shows it in the row of the worktree
   assert.equal((await run(copied, 'here/Projects/Orbit-wt-fix')).run, `it's mine\nnice ${nice + 5}`)
   assert.match(await readFile(at('here/Projects/Orbit-wt-fix/result'), 'utf8'), /mine/)
 
