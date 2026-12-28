@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { parseColab, parseFlow, readCloudQuota } from '../server/collectors/cloud-quota.mjs'
-import { boundedProbe, parseMacMetrics, parseWindowsMetrics, probeDevice } from '../server/collectors/fleet-probe.mjs'
+import { boundedProbe, commandTimeoutMs, FLOW_PROBE_TIMEOUT_MS, parseMacMetrics, parseWindowsMetrics, probeDevice, PROBE_TIMEOUT_MS } from '../server/collectors/fleet-probe.mjs'
 
 import { API_PATHS, assertRouteResponse } from '../server/contracts/api-contract.mjs'
 import { createFleet, fleetForBoard, fleetTopology } from '../server/fleet.mjs'
@@ -563,4 +563,21 @@ test('HTTP and OTLP integration: real SQLite session and progress, validated GET
   assert.equal((await fetch(url + API_PATHS.fleet + '?workload=invalid')).status, 400)
   assert.notEqual((await fetch(url + API_PATHS.fleet, { method: 'POST' })).status, 200)
   assert.equal(hits, 1)
+})
+
+test('gflow probe timeout allows Playwright credits lookup without overriding explicit short test timeouts', async t => {
+  assert.equal(commandTimeoutMs('gflow'), FLOW_PROBE_TIMEOUT_MS)
+  assert.equal(commandTimeoutMs('ssh'), 2 * PROBE_TIMEOUT_MS)
+  assert.equal(commandTimeoutMs('colab'), PROBE_TIMEOUT_MS)
+  assert.ok(FLOW_PROBE_TIMEOUT_MS >= 15_000)
+
+  const yunnaHome = await tempHome(t)
+  const res = await readCloudQuota({
+    yunnaHome, now: NOW, refresh: true, only: 'flow', timeout: 25,
+    run: async (_file, _args, signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    }),
+  })
+  assert.equal(res.pools[0].online, false)
+  assert.equal(res.pools[0].reason, 'probe_timeout')
 })

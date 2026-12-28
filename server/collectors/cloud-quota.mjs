@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { boundCommand, cloudBinding, publicBinding } from '../lib/cloud-binding.mjs'
 import { writeFileAtomicAsync } from '../lib/fs-atomic.mjs'
-import { boundedProbe, runCommand } from './fleet-probe.mjs'
+import { boundedProbe, FLOW_PROBE_TIMEOUT_MS, PROBE_TIMEOUT_MS, runCommand } from './fleet-probe.mjs'
 
 const DAY_MS = 86_400_000
 const WATERMARKS = { colab: 50, flow: 300 }
@@ -102,7 +102,7 @@ export async function loadQuotaLedger(home) {
 }
 
 export async function readCloudQuota({
-  yunnaHome, now, refresh = false, postflight = null, run = runCommand, timeout = 3000,
+  yunnaHome, now, refresh = false, postflight = null, run = runCommand, timeout = PROBE_TIMEOUT_MS,
   only = null, fixed = null, enabled = ['colab', 'flow'],
 }) {
   let ledger = {}
@@ -132,7 +132,8 @@ export async function readCloudQuota({
   const results = await Promise.allSettled(providers.map((id, i) => {
     if (cache_error && !fixed) return Promise.reject(new Error('ledger_unreadable'))
     if (!refresh && postflight !== id && canSkip(id, rows[i], now)) return null
-    return boundedProbe(signal => query(id, bindings[i], run, signal), timeout)
+    const limit = id === 'flow' && timeout === PROBE_TIMEOUT_MS ? FLOW_PROBE_TIMEOUT_MS : timeout
+    return boundedProbe(signal => query(id, bindings[i], run, signal), limit)
   }))
   const updates = new Map()
   const pools = providers.map((id, i) => {

@@ -8,6 +8,13 @@ import { redactEgressJson, redactEgressText } from '../lib/egress-redact.mjs'
 const exec = promisify(execFile)
 const GiB = 1024 ** 3
 export const PROBE_TIMEOUT_MS = 3000
+export const FLOW_PROBE_TIMEOUT_MS = 15_000
+
+export const commandTimeoutMs = file => (
+  file === 'ssh' ? 2 * PROBE_TIMEOUT_MS
+    : file === 'gflow' ? FLOW_PROBE_TIMEOUT_MS
+      : PROBE_TIMEOUT_MS
+)
 
 // Abort the actual child as well as bounding the wait for injected or unresponsive probes.
 export async function boundedProbe(probe, timeout = PROBE_TIMEOUT_MS) {
@@ -30,8 +37,8 @@ export const commandPath = () => [process.env.PATH, path.join(os.homedir(), '.lo
 
 export async function runCommand(file, args, signal, variables = {}) {
   const result = exec(file, args, {
-    // A machine at full load answers late. One that is off still fails after the ConnectTimeout of ssh
-    signal, timeout: file === 'ssh' ? 2 * PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 2 * 1024 * 1024,
+    // A machine at full load answers late; gflow launches Playwright to query credits.
+    signal, timeout: commandTimeoutMs(file), killSignal: 'SIGKILL', maxBuffer: 2 * 1024 * 1024,
     windowsHide: true, encoding: 'utf8',
     env: { ...process.env, ...variables, PATH: commandPath() },
   })
