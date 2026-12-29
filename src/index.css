@@ -959,6 +959,86 @@ body:has(.setup-dialog[open]) { overflow: hidden; }
 .board-page .handoff-copy { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; min-height: 28px; border-radius: 6px; color: hsl(var(--muted-foreground)); font-size: var(--fs-11); }
 .board-page .handoff-copy span:not(:empty) { margin-inline: 4px; }
 .board-page .handoff-copy:hover { color: var(--gold); background: hsl(var(--secondary)); }
+.audit-open { padding: 0 8px; color: hsl(var(--foreground)); margin-right: 3px; }
+.storage-audit { width: min(770px, calc(100% - 28px)); height: min(720px, calc(100dvh - 32px)); --dim: hsl(var(--muted-foreground)); }
+.storage-audit[data-ready=false] { height: fit-content; max-height: calc(100dvh - 32px); width: min(540px, calc(100% - 28px)); }
+.storage-audit[data-ready=false] .setup-content { height: auto; }
+.storage-audit .setup-content { grid-template-rows: auto auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); }
+.storage-audit :where(h2, .audit-toolbar, .audit-usage, summary, .audit-largest, .audit-tabs, .audit-legend, .audit-legend span) {
+  display: flex; align-items: center; gap: 9px;
+}
+.storage-audit button:disabled { opacity: .5; }
+.audit-toolbar { padding: 14px var(--pad) 0; justify-content: space-between; }
+.audit-toolbar > span { color: var(--dim); font-size: var(--fs-12); margin-right: auto; }
+.audit-toolbar select {
+  height: 34px; border: 1px solid hsl(var(--input) / .45); border-radius: 7px;
+  background: hsl(var(--background)); padding: 0 10px; min-width: 0; max-width: 44%;
+}
+.audit-toolbar .fleet-copy { height: 34px; font-size: var(--fs-12); min-width: 112px; padding: 0 10px; }
+.audit-start { padding: 16px var(--pad) 24px; color: var(--dim); }
+.audit-warning, .audit-note { font-size: var(--fs-12); color: var(--dim); overflow-wrap: anywhere; }
+.audit-warning { color: hsl(var(--destructive)); margin-bottom: 10px; }
+.audit-note { padding: 10px 0 4px; }
+.audit-usage, .audit-largest { justify-content: space-between; }
+.audit-usage { color: var(--dim); font-size: var(--fs-12); }
+.audit-usage strong { color: hsl(var(--foreground)); font-size: var(--fs-20); padding: 0 3px; font-weight: 600; }
+.audit-bar { display: flex; height: 12px; gap: 2px; margin: 8px 0 10px; border-radius: 4px; overflow: hidden; }
+.audit-bar i { background: hsl(var(--secondary)); flex-basis: 0; }
+.audit-capacity [data-kind=apps] { background: var(--route-8); }
+.audit-capacity [data-kind=dev] { background: hsl(var(--primary)); }
+.audit-capacity [data-kind=personal] { background: var(--route-6); }
+.audit-capacity [data-kind=projects] { background: var(--route-7); }
+.audit-capacity [data-kind=other] { background: var(--route-12); }
+.storage-audit .audit-legend { flex-wrap: wrap; gap: 5px 16px; color: var(--dim); font-size: var(--fs-12); }
+.storage-audit .audit-legend span { gap: 5px; }
+.audit-legend i { height: 8px; width: 8px; border-radius: 2px; }
+.audit-capacity summary { margin: 8px 0; min-height: 32px; cursor: pointer; font-size: var(--fs-12); }
+.audit-capacity summary::-webkit-details-marker { display: none; }
+.audit-capacity summary span { margin-left: auto; color: var(--dim); }
+.audit-capacity details[open] svg { transform: rotate(180deg); }
+.audit-largest { padding: 4px 0; overflow-wrap: anywhere; font-size: var(--fs-12); color: var(--dim); }
+.storage-audit .audit-tabs {
+  gap: 26px; border-bottom: 1px solid hsl(var(--border)); position: sticky; top: -18px;
+  background: hsl(var(--background)); z-index: 1;
+}
+.audit-tabs button { min-height: 42px; padding: 10px 0; color: var(--dim); border-bottom: 2px solid transparent; }
+.audit-tabs button[aria-selected=true] { color: hsl(var(--foreground)); border-color: hsl(var(--primary)); font-weight: 600; }
+.audit-tabs span { font: 400 var(--fs-11) "JetBrains Mono", monospace; margin-left: 3px; color: var(--dim); }
+.audit-item {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 11px; align-items: center;
+  padding: 12px 0; cursor: pointer; overflow-wrap: anywhere; scroll-margin-top: 55px;
+}
+.audit-item + .audit-item { border-top: 1px solid hsl(var(--border)); }
+.audit-item input { color-scheme: light; accent-color: hsl(var(--ok)); width: 16px; height: 16px; }
+.dark .audit-item input { color-scheme: dark; }
+.audit-item[data-blocked=true] { color: var(--dim); cursor: default; }
+.audit-item em { color: hsl(var(--destructive)); font-style: normal; }
+.audit-item small, .audit-sum small { display: block; color: var(--dim); font-size: var(--fs-12); margin-top: 3px; }
+.audit-item b, .audit-largest b { font: 500 var(--fs-12) "JetBrains Mono", monospace; white-space: nowrap; }
+.audit-item:has(:checked) b { color: hsl(var(--ok)); }
+.audit-empty { text-align: center; color: var(--dim); padding: 36px 0; }
+.storage-audit .cleanup-text { max-height: none; resize: none; margin: 14px var(--pad); border-radius: 7px; }
+.audit-sum strong { font-size: var(--fs-14); white-space: nowrap; }
+.storage-audit .setup-save { white-space: nowrap; }
+@media (max-width: 660px) {
+  .storage-audit .audit-toolbar { flex-wrap: wrap; gap: 4px 8px; }
+  .audit-toolbar select { max-width: calc(100% - 130px); }
+  .audit-toolbar span:not(:empty) { order: 1; width: 100%; }
+  .storage-audit .audit-tabs { gap: 0; justify-content: space-between; }
+  .audit-tabs button { font-size: var(--fs-12); min-height: 42px; }
+  .audit-tabs span { margin-left: 0; }
+  .storage-audit .setup-content footer { flex-wrap: wrap; padding-block: 12px; }
+  .storage-audit footer > div:last-child { margin-left: auto; }
+  .storage-audit .audit-legend { font-size: var(--fs-11); }
+  .storage-audit .audit-usage { flex-wrap: wrap; gap: 4px; }
+  .audit-usage strong { font-size: 17px; }
+  .audit-item { gap: 8px; }
+}
+@media (max-width: 400px) {
+  .fleet-cleanup .cleanup-row > div:last-child { flex-wrap: wrap; }
+  .cleanup-row .audit-open { padding-inline: 3px; margin: 0; }
+  .audit-tabs span { display: none; }
+}
 .handoff-preview.setup-dialog { width: min(600px, calc(100% - 28px)); height: min(480px, calc(100dvh - 28px)); }
 .handoff-preview textarea { max-height: none; resize: none; }
 .handoff-preview footer { color: hsl(var(--muted-foreground)); }

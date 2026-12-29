@@ -6,7 +6,8 @@ import {
 } from 'lucide-react'
 import { useDismiss } from '../lib/use-dismiss'
 import type { BridgeClient, CloudPool, FleetDevice, FleetService, FleetSnapshot, Workload } from '../lib/stream-client'
-import { formatClock, formatToolLabel } from '../lib/format'
+import { StorageAuditModal } from './StorageAuditModal'
+import { formatClock, formatStorageBytes as volume, formatToolLabel } from '../lib/format'
 import { SelectPopover } from './SelectPopover'
 
 const jobs = [
@@ -25,8 +26,6 @@ const states = {
 }
 const seconds = (s?: number | null) => s == null ? '—' : s < 120 ? `约 ${s} 秒` : `约 ${Math.ceil(s / 60)} 分钟`
 const gb = (n?: number | null) => n == null ? '—' : `${Number(n.toFixed(1))} GB`
-const volume = (bytes: number) => bytes > 0 && bytes < 1024 ** 3 / 10
-  ? `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB` : gb(bytes / 1024 ** 3)
 const time = (s?: string | null) => s && Number.isFinite(Date.parse(s)) ? new Date(s).toLocaleString('zh-CN', { hour12: false }) : '—'
 
 function nameOf(node: Node) {
@@ -159,8 +158,8 @@ function Decision({ fleet, nodes }: { fleet: FleetSnapshot; nodes: Node[] }) {
   )
 }
 
-function PromptRow({ prompt, bytes, complete, global = false, archive = false }: {
-  prompt: string | null; bytes: number; complete: boolean; global?: boolean; archive?: boolean
+function PromptRow({ prompt, bytes, complete, onAudit, archive = false }: {
+  prompt: string | null; bytes: number; complete: boolean; onAudit?: () => void; archive?: boolean
 }) {
   const [expanded, setExpanded] = useState(false)
   const [feedback, setFeedback] = useState<'copied' | 'failed' | null>(null)
@@ -186,13 +185,16 @@ function PromptRow({ prompt, bytes, complete, global = false, archive = false }:
       <div className="cleanup-row">
         <div className="flex min-w-0 items-center gap-2">
           <HardDrive size={16} className="shrink-0 text-muted-foreground" />
-          <span>{global && <span className="cleanup-category">空间巡检</span>}
+          <span>{onAudit && <span className="cleanup-category">空间巡检</span>}
             {archive ? prompt ? <>可归档 <strong>{volume(bytes)}</strong></> : complete ? '暂无归档候选' : '巡检未完成'
               : bytes > 0 ? <>疑似可回收 <strong>{volume(bytes)}</strong></> : complete ? '未发现可回收目录' : '巡检未完成'}
             {!complete && bytes > 0 && ' · 部分'}
           </span>
         </div>
         <div className="flex items-center gap-1">
+          {onAudit && <button className="fleet-preview audit-open" onClick={onAudit} aria-haspopup="dialog">
+            <ScanSearch size={14} />深度体检
+          </button>}
           <button className="fleet-preview" disabled={!prompt} aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>
             {expanded ? '收起' : '预览'} <ChevronDown size={13} className={expanded ? 'rotate-180' : ''} />
           </button>
@@ -471,6 +473,7 @@ export const FleetPanel = memo(function FleetPanel({ fleet, workload, onChange, 
   fleet: FleetSnapshot | null; workload: Workload; onChange: (job: Workload) => void; loading: boolean; failed: boolean
 }) {
   const [expanded, setExpanded] = useState<string | null>(null)
+  const [auditOpen, setAuditOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   useDismiss(root, expanded != null, '.fleet-popover, [data-node]', () => setExpanded(null))
   const toggle = (id: string) => setExpanded(cur => cur === id ? null : id)
@@ -534,7 +537,9 @@ export const FleetPanel = memo(function FleetPanel({ fleet, workload, onChange, 
           </div>
         })}
       </div>
-      {fleet && <PromptRow key={fleet.observed_ms} prompt={fleet.cleanup_prompt} bytes={fleet.reclaim_bytes} complete={fleet.inventory_complete} global />}
+      {fleet && <PromptRow key={fleet.observed_ms} prompt={fleet.cleanup_prompt} bytes={fleet.reclaim_bytes} complete={fleet.inventory_complete} onAudit={() => setAuditOpen(true)} />}
+      {auditOpen && <StorageAuditModal devices={devices.filter(d => d.os === 'macos' && d.online)
+        .map(d => ({ id: d.id, name: nameOf(d), local: d.local }))} onClose={() => setAuditOpen(false)} />}
     </section>
   )
 })

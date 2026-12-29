@@ -83,7 +83,7 @@ async function fileText(file, signal) {
 
 const temporary = new Set(['node_modules','.git','.cache','.venv','.next','__pycache__','.claude','.codex','.private'])
 const bytesLimit = 100 * 1024 ** 2
-const ARCHIVE_TOP_FILES = 200 // 归档清单每个项目只带体积最大的这些：上万行的提示词谁也贴不进去，还让每次看板请求多出 5 MB
+export const ARCHIVE_TOP_FILES = 200 // 归档清单每个项目只带体积最大的这些：上万行的提示词谁也贴不进去，还让每次看板请求多出 5 MB
 async function* regularFiles(root, safe, signal, budget = { left: 50000, skipped: 0 }, prefix = '') {
   const directory = await opendir(path.join(root, prefix))
   for await (const item of directory) {

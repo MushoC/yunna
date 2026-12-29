@@ -158,3 +158,9 @@ export function inferVendorLabel(
   if (p.includes('minimax') || m.includes('minimax')) return 'MiniMax'
   return provider ? singleLine(provider, 24) : formatToolLabel(sourceApp)
 }
+
+export function formatStorageBytes(bytes: number) {
+  if (bytes > 0 && bytes < 1024 ** 2) return `${Math.max(1, Math.round(bytes / 1024))} KB`
+  if (bytes > 0 && bytes < 1024 ** 3 / 10) return `${Math.round(bytes / 1024 ** 2)} MB`
+  return `${Number((bytes / 1024 ** 3).toFixed(1))} GB`
+}

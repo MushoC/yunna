@@ -153,6 +153,32 @@ By default Yunna checks secondary worktrees of repositories directly under `~/Pr
 - The local `cloud-quota-ledger.json` under the Yunna home caches results from authenticated `colab usage`, `colab sessions` and `gflow credits user`. Default `safe_watermark` values are 50 CCU and 300 credits. Colab's `cold_start_s` defaults to a 90-second estimate. A cached Colab balance requires zero sessions and zero burn. Flow expires after 24 hours or at its `billing_cycle_reset_day`.
 - Use `yunna_get_fleet_status({"refresh":true})` to recheck the enabled pools. **After every external cloud job**, call `yunna_get_fleet_status({"postflight":"colab"})` or use `"flow"`. The named check always bypasses the cache. Verify `postflight_confirmed` before relying on the result. No cloud capacity is reserved by a recommendation.
 
+### On-demand storage audit on macOS
+
+Open **空间巡检 → 深度体检**, choose an online Mac and press **开始深度体检**. Opening the dialog reads the last in-memory snapshot for that device. Only a manual scan runs the local or SSH probes, independently of fleet refreshes, with a 30-second deadline. Partial scans keep available measurements. Other operating systems return `unsupported_os`.
+
+The capacity bar uses total space minus available space across the shared APFS container. **系统与其他** includes unattributed space. Snapshot counts are advisory. Personal folders contribute top-level totals only. Development and AI directories appear at 100 MiB or larger. The scan covers `~/Projects`, `~/LocalProjects` when present, extra `project_roots` (parent directories) and `repos` (main checkouts) on the selected `fleet.json` host, plus local `providers.json` projects.
+
+- **可清理** lists secondary worktrees, temporary directories, caches and rebuildable dependencies. Build directories qualify after 14 idle days based on the later of the last session and Git commit. Generated images, app data and APFS snapshots stay out of the cleanup list.
+- **卸到服务器** requires a clean checkout with no local-only commits or active session in the last 30 minutes. A missing Git result or a known Mutagen conflict blocks selection. Git comparisons use existing local refs. Check all peers and remotes again before moving anything.
+- **存到 Drive** uses the existing opt-in policy below. Only the listed files count toward the archive size. Originals stay in place, so this size is separate from estimated space savings.
+
+Configure the warm destination only in the local `~/.yunna/providers.json` file. Replace both placeholders with a known fleet ID and an existing absolute directory on that Mac.
+
+```json
+{
+  "warm_archive": {
+    "host": "<fleet_host_id>",
+    "path": "<absolute_path>",
+    "require_mount": true
+  }
+}
+```
+
+`require_mount` is optional. Set it to `true` for an independent mount. Under `/Volumes/` the external mount must be verified even if the flag is omitted or false. Selections must leave at least 15% of the target volume free after all transfers. **预览** and **复制处置 Prompt** prepare a redacted review plan with JSON data, copy checks, recovery steps and explicit user confirmation. Yunna never runs the plan.
+
+`GET /api/v1/fleet/storage-audit?host=<id>` reads the cached snapshot. Add `&refresh=1` for a new scan. To prepare a prompt, POST a JSON object to the same path with `host`, `observed_ms` and `selected`, an array of item IDs from the latest snapshot. Paths come from the server.
+
 ### Opt-in services, studios and archiving
 
 Select local hosts and their tools in **采集源与节点**. Discovery checks configuration key names, local directories and executable presence. Cloud and studio nodes start off. The Claude and Codex worktree switches include `~/.claude/worktrees` and `~/.codex/worktrees` in the device inventory. The Codex image switch counts files in `~/.codex/generated_images`.

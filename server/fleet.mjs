@@ -13,6 +13,8 @@ import { boundedProbe, folderMirrors, probeDevice, PROBE_TIMEOUT_MS, runCommand 
 import { redactEgressJson } from './lib/egress-redact.mjs'
 import { resolveYunnaHome } from './lib/paths.mjs'
 import { cleanupPrompt, cloudJobs, fleetLayers, projectDevice, projectServices, recommendCompute } from './projections/fleet.mjs'
+import { probeStorage, STORAGE_TIMEOUT_MS } from './collectors/storage-probe.mjs'
+import { emptyAudit, projectStorage, storagePrompt } from './projections/storage-audit.mjs'
 import { probeTailscaleStatus } from './tailscale.mjs'
 
 const TTL_MS = 30_000
@@ -234,4 +236,72 @@ export function fleetForBoard(snapshot, args, mount = undefined) {
       ...device, cleanup_prompt: cleanupPrompt([device], snapshot.observed_ms),
     })),
   }).value
+}
+
+// Deep storage is deliberately independent of the fleet TTL, polling and in-flight health checks.
+// Only IDs from a known snapshot are accepted. Private file manifests never round-trip via the UI.
+export function createStorageAudit({
+  yunnaHome = resolveYunnaHome(), homeDir = os.homedir(), hostId = os.hostname(), platform = process.platform,
+  now = Date.now, probeTailscale = probeTailscaleStatus, probe = probeStorage,
+  activity = () => [], timeout = STORAGE_TIMEOUT_MS,
+} = {}) {
+  const cache = new Map(), pending = new Map()
+  let localId = hostId
+  const inFlight = id => pending.get(id) ?? (id === localId && pending.get(hostId))
+  const signature = (cfg, setup) => JSON.stringify([cfg, setup.policy, setup.local.warm_archive,
+    setup.local.drive?.remote, setup.local.projects, [...setup.selected], setup.error])
+
+  async function scan(id, signal) {
+    const [cfg, aliases, setup, ts] = await Promise.all([
+      readHosts(yunnaHome), sshAliases(homeDir), providerSetup({ homeDir, yunnaHome }),
+      boundedProbe(abort => probeTailscale({ signal: AbortSignal.any([signal, abort]) })).catch(() => ({ peers: [] })),
+    ])
+    const hosts = fleetTopology({ hosts: cfg.hosts, tailscale: ts, aliases, hostId, platform })
+    const host = hosts.find(h => h.id === id) ?? (id === hostId && hosts.find(h => h.local))
+    if (!host) {
+      const peer = [...cfg.hosts, ...(ts.peers ?? [])].find(h => h?.id === id || h?.host_name === id)
+      return { audit: emptyAudit(id, id === hostId || peer?.os ? 'unsupported_os' : 'unreachable', now()) }
+    }
+    if (host.os !== 'macos' || host.offline) {
+      return { audit: emptyAudit(id, host.os !== 'macos' ? 'unsupported_os' : 'unreachable', now()) }
+    }
+    signal.throwIfAborted()
+    if (host.local) {
+      localId = host.id
+      host.aliases = [hostId, ts.self?.host_name]
+    }
+    const data = await probe({ host, hosts, homeDir, setup }, signal)
+    signal.throwIfAborted()
+    if (!('home' in data)) return { audit: emptyAudit(host.id, data.status, now()) }
+    const policy = setup.selected.has('drive') && archivePolicy(setup.policy, [data.home, homeDir].filter(Boolean))
+    const remote = setup.local.drive?.remote
+    const audit = projectStorage({ host, now: now(), data, sessions: activity(), policy, remote })
+    return { audit, policy, remote, archives: data.archives, signature: signature(cfg, setup) }
+  }
+
+  async function audit(id, refresh = false) {
+    const key = id === hostId ? localId : id
+    if (!refresh) return cache.get(key)?.audit ?? emptyAudit(key)
+    if (inFlight(key)) return inFlight(key)
+    const request = boundedProbe(signal => scan(id, signal), timeout).catch(err => {
+      if (err.message !== 'probe_timeout') throw err
+      return { audit: emptyAudit(key, 'timeout', now()) }
+    }).then(result => {
+      cache.set(result.audit.host, result)
+      return result.audit
+    }).finally(() => pending.delete(key))
+    pending.set(key, request)
+    return request
+  }
+
+  async function prompt({ host, observed_ms, selected }) {
+    const saved = cache.get(host)
+    if (!saved || saved.audit.status !== 'ready' || saved.audit.observed_ms !== observed_ms || inFlight(host))
+      return { error: 'stale_snapshot' }
+    const [cfg, setup] = await Promise.all([readHosts(yunnaHome), providerSetup({ homeDir, yunnaHome })])
+    if (signature(cfg, setup) !== saved.signature || cache.get(host) !== saved || inFlight(host))
+      return { error: 'stale_snapshot' }
+    return storagePrompt(saved.audit, selected, saved, activity)
+  }
+  return { audit, prompt }
 }

@@ -226,6 +226,11 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
       check: async () => ({ current: '0.1.0', latest: '0.2.0', available: true, code: 'available' }),
       upgrade: async ({ version }) => ({ ok: version === '0.2.0', code: 'restart' }),
     },
+    probeStorage: async () => ({
+      home: fakeUserHome, volume: { total_bytes: 1e9, used_bytes: 4e8, free_bytes: 6e8 }, snapshots: 1,
+      complete: true, warnings: [], items: [{ kind: 'dev', path: '~/.cache', bytes: 2e8 }],
+      projects: [], mirrors: [], inventory: [], warm: null, archives: [],
+    }),
     probeFleet: async () => ({
       observed_ms: FIXED_NOW_MS, devices: [], reclaim_bytes: 0, inventory_complete: true,
       pools: [
@@ -238,7 +243,7 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
       running: false,
       reason: 'probe_disabled_in_verify',
       self: null,
-      peers: [],
+      peers: [{ host_name: 'verify-storage', os: 'macos', online: true }],
       suggested_hub_urls: [],
     }),
   }
@@ -409,6 +414,15 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
     assert.equal(fleet.cleanup_prompt, null)
     assert.deepEqual(fleet.layers, { personal: [], cloud: ['colab'], studio: ['flow'] })
     assert.deepEqual(fleet.archive_candidates, [])
+    const storageUrl = hub.endpoint.url + API_PATHS.storageAudit
+    const audit = await fetchContractJson(coveredRoutes, 'fleet.storageAudit', storageUrl + '?host=verify-storage&refresh=1')
+    assert.equal(audit.complete, true)
+    const review = await fetchContractJson(coveredRoutes, 'fleet.storagePrompt', storageUrl, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ host: audit.host, observed_ms: audit.observed_ms, selected: [audit.cleanup[0].id] }),
+    })
+    assert.equal(review.reclaim_bytes, 2e8)
+    assert.match(review.prompt, /逐项明确确认/)
     assert.ok(cfgGet.providers.length && cfgGet.providers.every(p => !p.enabled))
     const events = await fetchContractJson(coveredRoutes, 'events.list', `${hub.endpoint.url}${API_PATHS.events}?limit=10`)
     const search = await fetchContractJson(coveredRoutes, 'events.search', `${hub.endpoint.url}${API_PATHS.eventsSearch}?q=verify&limit=1`)

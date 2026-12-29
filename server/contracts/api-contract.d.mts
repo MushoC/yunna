@@ -11,6 +11,7 @@ export declare const API_PATHS: Readonly<{
   tailscalePair: '/api/v1/tailscale/pair'
   boardSummary: '/api/v1/board/summary'
   fleet: '/api/v1/fleet'
+  storageAudit: '/api/v1/fleet/storage-audit'
   sessions: '/api/v1/sessions'
   sessionsTimeline: '/api/v1/sessions/timeline'
   eventsSearch: '/api/v1/events/search'
@@ -53,4 +54,38 @@ export declare function isTraceEventEnvelope(value: unknown): value is Record<st
   event_id: string
   kind: string
   ts_ms: number
+}
+
+export type StorageKind = 'apps' | 'dev' | 'personal' | 'projects' | 'other'
+type StorageItem = { id: string; path: string; bytes: number }
+export type StorageProject = StorageItem & {
+  project_id: string; zone: 'hot' | 'local'; other_volume: boolean; last_commit_ms: number | null; last_session_ms: number | null
+  idle_days: number | null; git_dirty: boolean | null; git_unpushed: boolean | null; active_session: boolean
+  in_mutagen: boolean | null; build_bytes: number; build_ratio: number | null; transfer_bytes: number
+  blocked: boolean; reasons: string[]
+}
+export type CleanupItem = StorageItem & { kind: string; risk: 'safe_cache' | 'rebuildable_deps'; impact: string }
+export type ColdItem = StorageItem & { project_id: string; file_count: number }
+export interface StorageAudit {
+  host: string
+  observed_ms: number | null
+  status: 'not_scanned' | 'unsupported_os' | 'unreachable' | 'timeout' | 'ready'
+  warnings: string[]
+  complete: boolean
+  volume: { total_bytes: number; used_bytes: number; free_bytes: number } | null
+  snapshots: number | null
+  largest: { kind: StorageKind; path: string; bytes: number }[]
+  categories: { kind: StorageKind; bytes: number }[]
+  projects: StorageProject[]
+  cleanup: CleanupItem[]
+  cold: ColdItem[]
+  warm_archive: null | { status: 'invalid_config' } | {
+    status: 'missing' | 'unavailable' | 'not_mounted' | 'ready'
+    path: string; host: string; require_mount: boolean; mounted: boolean; free_bytes: number | null; total_bytes: number | null
+  }
+}
+export type StorageTotals = { reclaim_bytes: number; transfer_bytes: number; archive_bytes: number }
+export declare function hasWarmCapacity(target: StorageAudit['warm_archive'], transferBytes: number): boolean
+export declare function storageSelection(audit: StorageAudit, ids: string[]): StorageTotals & {
+  issue: 'invalid_selection' | 'project_blocked' | 'insufficient_space' | 'overlap' | null
 }

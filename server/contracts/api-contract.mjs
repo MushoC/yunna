@@ -35,6 +35,7 @@ export const API_PATHS = Object.freeze({
   tailscalePair: '/api/v1/tailscale/pair',
   boardSummary: '/api/v1/board/summary',
   fleet: '/api/v1/fleet',
+  storageAudit: '/api/v1/fleet/storage-audit',
   sessions: '/api/v1/sessions',
   sessionsTimeline: '/api/v1/sessions/timeline',
   eventsSearch: '/api/v1/events/search',
@@ -49,6 +50,30 @@ export const API_PATHS = Object.freeze({
   syncPull: '/api/v1/sync/pull',
   syncPush: '/api/v1/sync/push',
 })
+
+export function hasWarmCapacity(target, transferBytes) {
+  return target?.status === 'ready' && (!target.require_mount || target.mounted) &&
+    Number.isSafeInteger(target.free_bytes) && Number.isSafeInteger(target.total_bytes) && target.total_bytes > 0 &&
+    target.free_bytes <= target.total_bytes && target.free_bytes - transferBytes >= Math.ceil(target.total_bytes * 0.15)
+}
+
+// The drawer and the Prompt endpoint use the same snapshot IDs, overlap check and 15% reserve.
+export function storageSelection(audit, ids) {
+  const selected = new Set(Array.isArray(ids) ? ids : [])
+  const chosen = list => list.filter(item => selected.has(item.id))
+  const cleanup = chosen(audit.cleanup), warm = chosen(audit.projects), cold = chosen(audit.cold)
+  const sum = (list, key) => list.reduce((n, item) => n + item[key], 0)
+  const transfer_bytes = sum(warm, 'transfer_bytes')
+  const target = audit.warm_archive
+  const paths = [...cleanup, ...warm, ...cold].map(i => i.path.toLowerCase())
+  const inside = (a, b) => a === b || a.startsWith(b + '/')
+  const issue = !selected.size || selected.size !== ids.length || selected.size !== paths.length ? 'invalid_selection'
+    : warm.some(p => p.blocked) ? 'project_blocked'
+    : warm.length && !hasWarmCapacity(target, transfer_bytes) ? 'insufficient_space'
+    : new Set(warm.map(p => p.project_id.toLowerCase())).size !== warm.length ||
+      paths.some((p, i) => paths.some((q, j) => i !== j && inside(p, q))) ? 'overlap' : null
+  return { issue, transfer_bytes, reclaim_bytes: sum(cleanup, 'bytes') + sum(warm, 'bytes'), archive_bytes: sum(cold, 'bytes') }
+}
 
 export const HANDOFF_LIMITS = Object.freeze({ min: 256, max: 4000, recent: 6, maxRecent: 12 })
 
@@ -197,6 +222,62 @@ export const API_ROUTES = Object.freeze([
         isRecord(d.recommendation) && Array.isArray(d.recommendation.candidates) && Array.isArray(d.recommendation.excluded) &&
         Number.isFinite(d.reclaim_bytes) && (d.cleanup_prompt === null || typeof d.cleanup_prompt === 'string'),
       'fleet.status', 'expected opted-in layers, projects, route and manifests')
+    },
+  },
+  {
+    id: 'fleet.storageAudit',
+    methods: ['GET'],
+    path: API_PATHS.storageAudit,
+    auth: 'local_or_hub',
+    validateResponse(d) {
+      const id = 'fleet.storageAudit'
+      const size = n => Number.isSafeInteger(n) && n >= 0
+      const maybeSize = n => n === null || size(n)
+      const kind = x => ['apps', 'dev', 'personal', 'projects', 'other'].includes(x?.kind)
+      const entry = x => isRecord(x) && typeof x.path === 'string' && x.path && size(x.bytes)
+      const selectable = x => entry(x) && typeof x.id === 'string' && x.id.length > 0
+      expect(isRecord(d) && typeof d.host === 'string' && typeof d.complete === 'boolean' &&
+        ['not_scanned', 'unsupported_os', 'unreachable', 'timeout', 'ready'].includes(d.status) &&
+        (d.status === 'not_scanned' ? d.observed_ms === null : size(d.observed_ms)) &&
+        (d.status === 'ready' || !d.complete) && maybeSize(d.snapshots) && Array.isArray(d.warnings) &&
+        d.warnings.every(s => typeof s === 'string'), id, 'expected a device snapshot with completion status')
+      const disk = d.volume, target = d.warm_archive
+      expect(disk === null || (isRecord(disk) && size(disk.total_bytes) && disk.total_bytes > 0 &&
+        size(disk.free_bytes) && size(disk.used_bytes) && disk.used_bytes + disk.free_bytes === disk.total_bytes),
+      id, 'invalid volume totals')
+      if (target !== null && target?.status !== 'invalid_config') {
+        expect(isRecord(target) && ['missing', 'unavailable', 'not_mounted', 'ready'].includes(target.status) &&
+          typeof target.host === 'string' && typeof target.path === 'string' && typeof target.mounted === 'boolean' &&
+          typeof target.require_mount === 'boolean' && maybeSize(target.total_bytes) && maybeSize(target.free_bytes) &&
+          (target.status !== 'ready' || (target.total_bytes > 0 && size(target.free_bytes) &&
+            target.free_bytes <= target.total_bytes && (!target.require_mount || target.mounted))), id, 'invalid warm target')
+      }
+      expect(Array.isArray(d.categories) && d.categories.every(x => kind(x) && size(x.bytes)) &&
+        Array.isArray(d.largest) && d.largest.length <= 15 && d.largest.every(x => entry(x) && kind(x)), id, 'invalid directory sizes')
+      expect(Array.isArray(d.projects) && d.projects.every(x => selectable(x) && typeof x.project_id === 'string' &&
+        ['hot', 'local'].includes(x.zone) && typeof x.other_volume === 'boolean' &&
+        [x.idle_days, x.last_commit_ms, x.last_session_ms].every(maybeSize) &&
+        size(x.build_bytes) && size(x.transfer_bytes) && x.transfer_bytes + x.build_bytes === x.bytes &&
+        x.build_ratio === (x.bytes ? x.build_bytes / x.bytes : null) &&
+        [x.git_dirty, x.git_unpushed, x.in_mutagen].every(v => v === null || typeof v === 'boolean') &&
+        typeof x.active_session === 'boolean' && Array.isArray(x.reasons) && x.reasons.every(r => typeof r === 'string') &&
+        x.blocked === Boolean(x.reasons.length) && (x.blocked || (!x.active_session && x.git_dirty === false &&
+          x.git_unpushed === false && hasWarmCapacity(target, x.transfer_bytes)))), id, 'invalid project eligibility')
+      expect(Array.isArray(d.cleanup) && d.cleanup.every(x => selectable(x) && typeof x.kind === 'string' &&
+        typeof x.impact === 'string' && ['safe_cache', 'rebuildable_deps'].includes(x.risk)) &&
+        Array.isArray(d.cold) && d.cold.every(x => selectable(x) && typeof x.project_id === 'string' && size(x.file_count)),
+      id, 'invalid review items')
+    },
+  },
+  {
+    id: 'fleet.storagePrompt',
+    methods: ['POST'],
+    path: API_PATHS.storageAudit,
+    auth: 'local_or_hub',
+    validateResponse(d) {
+      expect(isRecord(d) && typeof d.prompt === 'string' && d.prompt.length > 0 &&
+        [d.reclaim_bytes, d.transfer_bytes, d.archive_bytes].every(n => Number.isSafeInteger(n) && n >= 0),
+      'fleet.storagePrompt', 'expected a review prompt and byte totals')
     },
   },
   {

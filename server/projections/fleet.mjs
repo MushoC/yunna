@@ -372,8 +372,8 @@ function jobSize(devices, workload) {
 
 // Where a mirrored folder of ~/Projects lives on that machine, which of its files differ there and which are never copied.
 // The last ignore rule that matches a name decides, as in Mutagen: "/*" with "!/Orbit/" after it mirrors only Orbit.
-export function mirrorOf(node, folder) {
-  const local = `~/Projects/${folder}/`
+export function mirrorOf(node, folder, root = `~/Projects/${folder}`) {
+  const local = root + '/'
   for (const { from, to, rules, conflicts } of node.mirrors ?? []) {
     if (!folder || !local.startsWith(from + '/')) continue
     const inner = local.slice(from.length + 1) // "Orbit/", or nothing if the session holds just this folder
@@ -551,7 +551,7 @@ export function recommendCompute(snapshot, args) {
 
 export function cleanupPrompt(devices, observedMs) {
   const items = devices.flatMap(device => device.inventory.map(item => JSON.stringify({
-    host: device.id, kind: item.kind, path: item.path, repo: item.repo,
+    host: device.id, kind: item.kind, path: item.path, repo: item.repo, risk: item.risk, impact: item.impact,
     bytes: item.bytes, GiB: Number((item.bytes / 1024 ** 3).toFixed(3)),
   })))
   if (!items.length) return null

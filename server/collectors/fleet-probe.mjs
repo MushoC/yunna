@@ -35,10 +35,10 @@ export async function boundedProbe(probe, timeout = PROBE_TIMEOUT_MS) {
 
 export const commandPath = () => [process.env.PATH, path.join(os.homedir(), '.local', 'bin')].filter(Boolean).join(path.delimiter)
 
-export async function runCommand(file, args, signal, variables = {}) {
+export async function runCommand(file, args, signal, variables = {}, timeout = commandTimeoutMs(file)) {
   const result = exec(file, args, {
     // A machine at full load answers late; gflow launches Playwright to query credits.
-    signal, timeout: commandTimeoutMs(file), killSignal: 'SIGKILL', maxBuffer: 2 * 1024 * 1024,
+    signal, timeout, killSignal: 'SIGKILL', maxBuffer: 2 * 1024 * 1024,
     windowsHide: true, encoding: 'utf8',
     env: { ...process.env, ...variables, PATH: commandPath() },
   })
@@ -383,7 +383,7 @@ function inventoryRoots(host) {
 
 const shellQuote = s => "'" + s.replaceAll("'", "'\\''") + "'"
 
-async function hostCommand(host, script, args, signal, run) {
+export async function hostCommand(host, script, args, signal, run) {
   const win = host.os === 'windows'
   const argv = win
     ? ['powershell', '-NoProfile', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')]
@@ -398,18 +398,22 @@ async function hostCommand(host, script, args, signal, run) {
   ], signal)
 }
 
+export async function probeInventory(host, signal, run = runCommand, projectRoots = []) {
+  const win = host.os === 'windows'
+  const roots = [...inventoryRoots(host), ...projectRoots.map(path => ({ kind: 'projects', path }))]
+  const out = await hostCommand(host, win ? windowsInventory(roots) : MAC_INVENTORY,
+    roots.flatMap(r => [r.kind, r.path]), signal, run)
+  return parseInventory(out, win, host.agentRoots ?? [])
+}
+
 // `host.role` skips the model lookup once it is known.
 // `host.sizes` holds what an earlier probe measured. Then only the load is read
 export async function probeDevice(host, signal, run = runCommand) {
   const win = host.os === 'windows'
-  const roots = inventoryRoots(host)
   const [metrics, disk] = await Promise.allSettled([
     hostCommand(host, win ? WINDOWS_METRICS : MAC_METRICS, host.role ? [] : ['model'], signal, run)
       .then(win ? parseWindowsMetrics : parseMacMetrics),
-    host.sizes ?? boundedProbe(inner => {
-      return hostCommand(host, win ? windowsInventory(roots) : MAC_INVENTORY,
-        roots.flatMap(r => [r.kind, r.path]), AbortSignal.any([inner, signal]), run).then(out => parseInventory(out, win, host.agentRoots ?? []))
-    }, host.local ? 2650 : 5300),
+    host.sizes ?? boundedProbe(inner => probeInventory(host, AbortSignal.any([inner, signal]), run), host.local ? 2650 : 5300),
   ])
   if (metrics.status === 'rejected') throw metrics.reason
   return redactEgressJson({
@@ -420,12 +424,12 @@ export async function probeDevice(host, signal, run = runCommand) {
 
 // Folders that Mutagen keeps the same on two machines. Reads its running daemon and never starts one.
 // A session can ignore "/*" and list its projects one by one, so the folder alone does not prove that a project is there.
-export async function folderMirrors(signal, run = runCommand, homeDir = os.homedir()) {
+export async function folderMirrors(signal, run = runCommand, homeDir = os.homedir(), includeInactive = false) {
   const text = await run('mutagen', ['sync', 'list', '--template', '{{ json . }}'], signal, { MUTAGEN_DISABLE_AUTOSTART: '1' })
   const mirrors = []
   for (const { alpha, beta, paused, ignore, conflicts = [], excludedConflicts } of JSON.parse(text)) {
     const [near, far] = alpha.protocol === 'local' ? [alpha, beta] : [beta, alpha]
-    if (paused || near.protocol !== 'local' || far.protocol !== 'ssh' || !near.connected || !far.connected) continue
+    if (near.protocol !== 'local' || far.protocol !== 'ssh' || (!includeInactive && (paused || !near.connected || !far.connected))) continue
     mirrors.push({
       ssh: [far.user, far.host].filter(Boolean).join('@'), to: far.path,
       from: near.path.startsWith(homeDir + '/') ? '~' + near.path.slice(homeDir.length) : near.path,

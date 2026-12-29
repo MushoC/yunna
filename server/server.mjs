@@ -17,13 +17,14 @@ import { ingestNormalized } from './collectors/normalizers-common.mjs'
 import { normalizeOtlpTracesPayload } from './collectors/otlp-normalizer.mjs'
 import { COMPUTE_WORKLOADS } from './contracts/recall-tools.mjs'
 import { createUpgrade } from './upgrade.mjs'
-import { createFleet, fleetForBoard } from './fleet.mjs'
+import { createFleet, createStorageAudit, fleetForBoard } from './fleet.mjs'
 import { readFleetActivity } from './projections/fleet.mjs'
 import { createProjectResolver } from './lib/canonical-project.mjs'
 import { redactEgressJson } from './lib/egress-redact.mjs'
 import { randomSpanId, randomTraceId } from './lib/trace-ids.mjs'
 import { ulid } from './lib/ulid.mjs'
 import { buildBoardSummary, projectSessions } from './projections/board-summary.mjs'
+import { readStorageActivity } from './projections/storage-audit.mjs'
 import { buildSessionHandoff } from './projections/session-handoff.mjs'
 import { projectSessionFlow } from './projections/session-flow.mjs'
 import { createSseHub, SSE_REPLAY_LIMIT } from './sse-hub.mjs'
@@ -165,12 +166,17 @@ export function createYunnaServer({
   now = () => Date.now(),
   probeTailscale = opts => probeTailscaleStatus(opts),
   probeFleet = undefined,
+  probeStorage = undefined,
   upgradeService = createUpgrade(),
 } = {}) {
   const startedAtMs = now()
   const getFleet = probeFleet ?? createFleet({
     yunnaHome, homeDir, hostId: hostDb.hostId, now, probeTailscale,
     activity: (ts,selected) => readFleetActivity(hostDb.db, ts,selected),
+  })
+  const storage = createStorageAudit({
+    yunnaHome, homeDir, hostId: hostDb.hostId, now, probeTailscale, probe: probeStorage,
+    activity: () => readStorageActivity(hostDb.db),
   })
   const resolveProject = createProjectResolver()
 
@@ -554,6 +560,16 @@ export function createYunnaServer({
         const windowHours = parseIntParam(url, 'window_hours', 168, { min: 1, max: 24 * 90 })
         return sendJson(res, 200, reuseSummary(`board:${windowHours}`,
           () => buildBoardSummary(hostDb, pricingService, resolveProject, { windowHours, nowMs: now() })), cors)
+      }
+
+      if (routeId === 'fleet.storageAudit' || routeId === 'fleet.storagePrompt') {
+        const body = routeId === 'fleet.storagePrompt' ? await readJsonBody(req, 64 * 1024) : null
+        const host = routeId === 'fleet.storagePrompt' ? body?.host : url.searchParams.get('host') ?? hostDb.hostId
+        if (typeof host !== 'string' || !host.trim() || host.length > 255) {
+          return sendJson(res, 400, { error: 'invalid_host' }, cors)
+        }
+        const result = body ? await storage.prompt(body) : await storage.audit(host, url.searchParams.get('refresh') === '1')
+        return sendJson(res, result.error ? (result.error === 'stale_snapshot' ? 409 : 400) : 200, result, cors)
       }
 
       if (routeId === 'fleet.status') {

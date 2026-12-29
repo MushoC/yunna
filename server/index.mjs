@@ -33,6 +33,7 @@ import { createYunnaServer } from './server.mjs'
  *     allowSystemHostProbe?: boolean,
  *     upgradeService?: { check: () => Promise<object>, upgrade: (opts: object) => Promise<object> },
  *     probeFleet?: (opts?: object) => Promise<object>,
+ *     probeStorage?: (opts: object, signal: AbortSignal) => Promise<object>,
  *   },
  * }} [opts]
  */
@@ -121,6 +122,7 @@ export async function startYunnaStack({
     now: effectiveNow,
     probeTailscale: effectiveProbeTailscale,
     probeFleet: probes.probeFleet,
+    probeStorage: probes.probeStorage,
     upgradeService: probes.upgradeService,
   })
 

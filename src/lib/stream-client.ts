@@ -4,6 +4,7 @@
 import {
   API_PATHS,
   SSE_TRACE_EVENT_NAME,
+  type StorageAudit, type StorageTotals,
   assertRouteResponse,
   isRecord,
   isTraceEventEnvelope,
@@ -489,6 +490,12 @@ export const yunnaApi = {
     if (project && project.length <= 160) params.set('project_id', project)
     return apiJson<FleetSnapshot>('fleet.status', API_PATHS.fleet + '?' + params)
   },
+  getStorageAudit: (host: string, refresh = false) =>
+    apiJson<StorageAudit>('fleet.storageAudit', API_PATHS.storageAudit + '?' + new URLSearchParams({ host, refresh: refresh ? '1' : '0' })),
+  getStoragePrompt: (host: string, observed_ms: number, selected: string[]) =>
+    apiJson<StorageTotals & { prompt: string }>('fleet.storagePrompt', API_PATHS.storageAudit, {
+      method: 'POST', body: JSON.stringify({ host, observed_ms, selected }),
+    }),
   getBoardSummary: (windowHours = 168) =>
     apiJson<BoardSummary>('board.summary', `${API_PATHS.boardSummary}?window_hours=${windowHours}`),
   // The route takes 50 sessions at a time
