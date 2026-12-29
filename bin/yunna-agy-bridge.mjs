@@ -124,7 +124,7 @@ async function delegate(id, binding, args, env, request, pollMs) {
   const skill = flow ? 'antigravity-flow' : 'google-colab'
   const guard = flow
     ? `仅编排一次 ${args.operation}。网页只做编排，任何扣点生成必须用 gflow video generate --profile <固定档案> --max-credits ${args.max_credits}，总计上限 ${args.max_credits} Credits，不得分拆绕过上限。`
-    : `只用 colab ${binding.mode === 'adc' ? '--auth=adc' : '-a <固定档案>'} run 执行一次指定脚本。禁止 --keep，必须自动释放。`
+    : `只用 colab ${binding.mode === 'adc' || binding.mode === 'oauth2' ? `--auth=${binding.mode}` : '-a <固定档案>'} run 执行一次指定脚本。禁止 --keep，必须自动释放。`
   const prompt = [
     `使用 ${skill} 处理一项任务。${guard}`,
     '必须核对 Yunna 本机 cloud-quota-ledger.json 的固定绑定。不得切换账号、输出密钥或邮箱、绕过额度、重试提交、修改配置或另行派单。',
