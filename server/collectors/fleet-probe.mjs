@@ -422,17 +422,30 @@ export async function probeDevice(host, signal, run = runCommand) {
   }).value
 }
 
+// SSH is only used by an explicit deep audit. Refuse to run the CLI without a live daemon socket.
+const REMOTE_MIRRORS = `
+[[ -S "$HOME/.mutagen/daemon/daemon.sock" ]] || exit 1
+export MUTAGEN_DISABLE_AUTOSTART=1 PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/bin:$PATH"
+exec mutagen sync list --template '{{ json . }}'`
+
 // Folders that Mutagen keeps the same on two machines. Reads its running daemon and never starts one.
 // A session can ignore "/*" and list its projects one by one, so the folder alone does not prove that a project is there.
-export async function folderMirrors(signal, run = runCommand, homeDir = os.homedir(), includeInactive = false) {
-  const text = await run('mutagen', ['sync', 'list', '--template', '{{ json . }}'], signal, { MUTAGEN_DISABLE_AUTOSTART: '1' })
+export async function folderMirrors(signal, run = runCommand, homeDir = os.homedir(), includeInactive = false, coordinator = undefined) {
+  const text = coordinator
+    ? await hostCommand(coordinator, REMOTE_MIRRORS, [], signal, run)
+    : await run('mutagen', ['sync', 'list', '--template', '{{ json . }}'], signal, { MUTAGEN_DISABLE_AUTOSTART: '1' })
   const mirrors = []
   for (const { alpha, beta, paused, ignore, conflicts = [], excludedConflicts } of JSON.parse(text)) {
     const [near, far] = alpha.protocol === 'local' ? [alpha, beta] : [beta, alpha]
-    if (near.protocol !== 'local' || far.protocol !== 'ssh' || (!includeInactive && (paused || !near.connected || !far.connected))) continue
+    const inactive = paused || !near.connected || !far.connected
+    if (near.protocol !== 'local' || far.protocol !== 'ssh' || (!includeInactive && inactive)) continue
     mirrors.push({
       ssh: [far.user, far.host].filter(Boolean).join('@'), to: far.path,
-      from: near.path.startsWith(homeDir + '/') ? '~' + near.path.slice(homeDir.length) : near.path,
+      from: !coordinator && near.path.startsWith(homeDir + '/') ? '~' + near.path.slice(homeDir.length) : near.path,
+      ...(includeInactive && {
+        coordinator: coordinator?.id,
+        partial: inactive || [near, far].some(end => end.scanProblems?.length || end.excludedScanProblems),
+      }),
       rules: [...(ignore?.paths ?? []), ...(ignore?.vcs ? ['.git/'] : [])],
       conflicts: [...conflicts.map(c => c.root), ...(excludedConflicts ? ['*'] : [])], // Mutagen names ten at most
     })

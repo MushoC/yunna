@@ -334,6 +334,68 @@ test('hung audit aborts at its own deadline without blocking other devices or st
   assert.equal((await storage.audit('vault')).status, 'not_scanned')
 })
 
+test('deep scans detect peer-hosted Mutagen conflicts from both ends without starting a daemon', async t => {
+  const dir = await sandbox(t)
+  const peer = { id: 'vault', ssh: 'sample', os: 'macos' }
+  await writeFile(path.join(dir, 'fleet.json'), JSON.stringify({ hosts: [host, peer, { id: 'tower', os: 'windows', ssh: 'tower' }] }))
+  let reads = 0
+  const pair = {
+    alpha: { protocol: 'local', path: '/peer/Projects', connected: true, scanProblems: [{ path: 'private-file' }] },
+    beta: { protocol: 'ssh', user: 'operator', host: 'book', path: '/sample/Projects', connected: true },
+    ignore: { paths: ['/*', '!/Orbit/'] },
+    conflicts: [{ root: 'Orbit/private-file' }],
+  }
+  async function run(file, args, signal, env) {
+    if (file === 'mutagen') {
+      assert.equal(env.MUTAGEN_DISABLE_AUTOSTART, '1')
+      throw Object.assign(new Error('CLI unavailable'), { code: 'ENOENT' })
+    }
+    const remote = file === 'ssh'
+    const command = remote ? args.at(-1) : args[1]
+    if (remote) assert.equal(args.at(-2), peer.ssh)
+    if (command.includes('mutagen sync list')) {
+      reads++
+      assert.equal(remote, true)
+      assert.match(command, /-S .*daemon\.sock.*\|\| exit/)
+      assert.match(command, /MUTAGEN_DISABLE_AUTOSTART=1/)
+      assert.doesNotMatch(command, /daemon start|sync (?:pause|resume|flush|reset|terminate)/)
+      // An overlapping, healthy mirror must not conceal a conflict in the other orientation.
+      return JSON.stringify([{ ...pair, conflicts: [] }, { ...pair, alpha: pair.beta, beta: pair.alpha }])
+    }
+    const home = remote ? '/peer' : '/sample'
+    if (command.includes('tmutil')) return `home\t${home}\nsnapshots\t0\nvolume\t/dev/diskA 1000000 1000 2000 90% /\ndone`
+    if (command.includes('git_read')) return ['Orbit', 'Delta'].map(name =>
+      `project\t1000\t${home}/Projects/${name}\ngit\t${home}/Projects/${name}\t123\t0\t0`).join('\n') + '\ndone'
+    if (command.includes('worktrees()')) return `home\t${home}\n`
+    return 'done'
+  }
+  const storage = createStorageAudit({
+    yunnaHome: dir, homeDir: '/sample', platform: 'darwin', hostId: host.id,
+    probeTailscale: async () => ({ peers: [{ host_name: 'unconfigured', os: 'macos', online: true }] }),
+    probe: (options, signal) => probeStorage(options, signal, run),
+  })
+  assert.equal((await storage.audit(host.id)).status, 'not_scanned')
+  assert.equal(reads, 0)
+  for (const id of [host.id, peer.id]) {
+    const data = await storage.audit(id, true)
+    const orbit = data.projects.find(p => p.project_id === 'Orbit')
+    assert.equal(orbit.in_mutagen, true)
+    assert.equal(orbit.blocked, true)
+    assert.ok(orbit.reasons.includes('mutagen_conflict'))
+    assert.equal(data.projects.find(p => p.project_id === 'Delta').in_mutagen, false)
+    assert.ok(data.warnings.includes('mutagen_partial'))
+    assert.ok(!data.warnings.includes('mutagen_unknown'))
+    assert.doesNotMatch(JSON.stringify(data), /private-file|operator/)
+    assert.deepEqual(await storage.audit(id), data)
+  }
+  assert.equal(reads, 2)
+  await writeFile(path.join(dir, 'fleet.json'), JSON.stringify({ hosts: [host] }))
+  const unknown = await storage.audit(host.id, true)
+  assert.ok(unknown.warnings.includes('mutagen_unknown'))
+  assert.equal(unknown.projects[0].in_mutagen, null)
+  assert.equal(reads, 2)
+})
+
 test('fixed SSH probes quote paths, collect partial results, and never run a cleanup command or start Mutagen', async () => {
   const remote = { id: 'vault', ssh: 'sample', os: 'macos', project_roots: ["~/Example's Projects"] }
   const calls = []

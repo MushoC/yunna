@@ -10,7 +10,7 @@ const labels: Record<StorageKind, string> = {
 }
 const messages: Record<string, string> = {
   shared_space: '目录占用可能重叠，分段按比例估算', partial: '部分目录不可读', inventory_partial: '临时目录或工作树未扫完', mutagen_unknown: 'Mutagen 未核实',
-  warm_unavailable: '温区未就绪', invalid_config: '配置异常', archive_incomplete: '归档清单不完整',
+  mutagen_partial: 'Mutagen 扫描不完整或已暂停', warm_unavailable: '温区未就绪', invalid_config: '配置异常', archive_incomplete: '归档清单不完整',
   git_dirty: '有未提交改动', git_unpushed: '有未推送提交', git_unknown: 'Git 状态未知', size_unknown: '体积待核实',
   active_session: '会话活跃', mutagen_conflict: 'Mutagen 冲突', insufficient_space: '温区余量将低于 15%',
   overlap: '已选路径重叠', same_path: '目标与来源重叠', missing: '温区目录不存在或路径异常',

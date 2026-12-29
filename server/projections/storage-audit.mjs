@@ -21,11 +21,14 @@ export function emptyAudit(host, status = 'not_scanned', observed_ms = null) {
 }
 
 function projectMirrors(host, data) {
-  if (data.mirrors == null || host.local) return data.mirrors
-  const aliases = [host.ssh, host.host_name, host.id].map(s => lower(s).split('@').at(-1))
-  return data.mirrors.filter(m => aliases.includes(lower(m.ssh).split('@').at(-1))).map(m => ({
-    ...m, from: m.to.startsWith(data.home + '/') ? '~' + m.to.slice(data.home.length) : m.to, to: m.from,
-  }))
+  if (data.mirrors == null) return null
+  const aliases = [host.ssh, host.host_name, host.id, ...(host.aliases ?? [])].filter(Boolean).map(s => lower(s).split('@').at(-1))
+  const localPath = path => path.startsWith(data.home + '/') ? '~' + path.slice(data.home.length) : path
+  return data.mirrors.flatMap(m => {
+    if (m.coordinator ? m.coordinator === host.id : host.local) return [{ ...m, from: localPath(m.from) }]
+    if (!aliases.includes(lower(m.ssh).split('@').at(-1))) return []
+    return [{ ...m, from: localPath(m.to), to: m.from }]
+  })
 }
 
 function activityIndex(sessions) {
@@ -39,8 +42,8 @@ function activityIndex(sessions) {
 }
 
 function measureProject(row, sessions, now, mirrors, warm, host, home) {
-  const mirror = mirrorOf({ mirrors }, row.project_id, row.path)
-  const in_mutagen = mirrors == null ? null : Boolean(mirror)
+  const matches = mirrors?.map(m => mirrorOf({ mirrors: [m] }, row.project_id, row.path)).filter(Boolean)
+  const in_mutagen = mirrors == null ? null : Boolean(matches.length)
   const aliases = [host.id, host.host_name, ...(host.aliases ?? [])].filter(Boolean).map(lower)
   // Synced projects can be active on a different machine. A local-only root has its own history.
   const relevant = (sessions.get(lower(familyName(row.project_id))) ?? []).filter(s =>
@@ -56,7 +59,7 @@ function measureProject(row, sessions, now, mirrors, warm, host, home) {
   if (row.git_unpushed === true) reasons.push('git_unpushed')
   if (row.git_dirty == null || row.git_unpushed == null || !row.last_commit_ms) reasons.push('git_unknown')
   if (active_session) reasons.push('active_session')
-  if (mirror?.conflicts.length) reasons.push('mutagen_conflict')
+  if (matches?.some(m => m.conflicts.length)) reasons.push('mutagen_conflict')
   if (build_bytes > row.bytes || !row.bytes) reasons.push('size_unknown')
   if (warm?.status !== 'ready') reasons.push('warm_unavailable')
   else if (!hasWarmCapacity(warm, transfer_bytes)) reasons.push('insufficient_space')
@@ -112,6 +115,7 @@ export function projectStorage({ host, now, data, sessions, policy, remote }) {
   const { volume, snapshots, warm } = data
   const warnings = [...data.warnings]
   const mirrors = projectMirrors(host, data)
+  if (mirrors?.some(m => m.partial)) warnings.push('mutagen_partial')
   const byProject = activityIndex(sessions)
   const projects = data.projects.map(row => ({
     ...measureProject(row, byProject, now, mirrors, warm, host, data.home), builds: row.builds,

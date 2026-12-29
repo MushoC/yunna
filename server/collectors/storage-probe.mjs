@@ -238,6 +238,15 @@ async function warmVolume(config, hosts, signal, run) {
   return parseWarmVolume(dest, raw)
 }
 
+async function storageMirrors({ homeDir, coordinators = [] }, signal, run) {
+  const reads = await Promise.allSettled([
+    folderMirrors(signal, run, homeDir, true),
+    ...coordinators.map(peer => folderMirrors(signal, run, homeDir, true, peer)),
+  ])
+  const available = reads.filter(r => r.status === 'fulfilled')
+  return available.length ? available.flatMap(r => r.value) : null
+}
+
 export async function probeStorage(options, signal, run = runCommand) {
   const { host, hosts, homeDir, setup } = options
   const warnings = new Set()
@@ -263,16 +272,14 @@ export async function probeStorage(options, signal, run = runCommand) {
     section(SUMMARY, []), section(SIZES, caches), section(SIZES, ['/Applications', ...personal]), section(PROJECTS, inputs),
     probeInventory({ ...host, agentRoots, repos }, signal, scan, roots)
       .catch(() => ({ inventory: [], inventory_complete: false })),
-    folderMirrors(signal, run, homeDir, true).catch(() => {
-      warnings.add('mutagen_unknown')
-      return null
-    }),
+    storageMirrors(options, signal, run),
     warmVolume(setup.local.warm_archive, hosts, signal, run),
   ])
   if (/^unsupported_os$/m.test(summary)) return { status: 'unsupported_os' }
   const data = parseMacStorage([summary, sizes, personalSizes, projects].join('\n'))
   if (!data.home && !data.volume) return { status: warnings.has('timeout') ? 'timeout' : 'unreachable' }
   if (!data.complete) warnings.add('partial')
+  if (!mirrors) warnings.add('mutagen_unknown')
   if (!disk.inventory_complete) warnings.add('inventory_partial')
   if (warm && warm.status !== 'ready') warnings.add('warm_unavailable')
   if (setup.error) warnings.add('invalid_config')

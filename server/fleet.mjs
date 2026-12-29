@@ -270,7 +270,11 @@ export function createStorageAudit({
       localId = host.id
       host.aliases = [hostId, ts.self?.host_name]
     }
-    const data = await probe({ host, hosts, homeDir, setup }, signal)
+    // A Mac without a local daemon may be the SSH endpoint of a peer's sync session.
+    // Never fan out local audits to unrelated machines discovered by Tailscale.
+    const coordinators = host.local ? hosts.filter(h => !h.local && h.os === 'macos' && !h.offline &&
+      cfg.hosts.some(entry => entry?.id === h.id && entry.ssh)) : [host]
+    const data = await probe({ host, hosts, homeDir, setup, coordinators }, signal)
     signal.throwIfAborted()
     if (!('home' in data)) return { audit: emptyAudit(host.id, data.status, now()) }
     const policy = setup.selected.has('drive') && archivePolicy(setup.policy, [data.home, homeDir].filter(Boolean))
