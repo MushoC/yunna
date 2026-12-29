@@ -410,7 +410,7 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
   }, [displayedEvents, viewMode, focus])
 
   const toolOptions = useMemo(() => {
-    const set = new Set<string>(['claude_code', 'codex_cli', 'kimi_cli', 'antigravity'])
+    const set = new Set<string>(['claude_code', 'codex_cli', 'kimi_cli', 'pi_cli', 'antigravity'])
     for (const ev of historyEvents) {
       if (ev.source_app) set.add(ev.source_app)
     }

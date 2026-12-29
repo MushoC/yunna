@@ -212,6 +212,7 @@ export interface SessionTimeline {
     compactions: number
     peak_tokens: number
     agents: { start_ms: number; end_ms: number; calls: number }[]
+    compaction_ms?: number[]
     context?: [ts_ms: number, tokens: number][]
   }>
 }

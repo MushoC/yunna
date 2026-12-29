@@ -8,9 +8,18 @@ const LEFT = 0.7 // a compaction leaves less than this. Claude's own notes about
 export function projectSessionFlow(calls, { context = false } = {}) {
   const flow = {}
   const seen = new Map()
-  for (const { session_id, ts_ms, tokens, agent, path } of calls) {
+  for (const { session_id, ts_ms, tokens, agent, path, kind, source_app, usage_kind, tokens_before } of calls) {
     const session = flow[session_id] ??= { calls: 0, compactions: 0, peak_tokens: 0, agents: [], ...(context ? { context: [] } : {}) }
+    if (source_app === 'pi_cli' && context) session.compaction_ms ??= []
+    if (kind === 'chat.compact') {
+      session.compactions += 1
+      if (context) (session.compaction_ms ??= []).push(ts_ms)
+      if (Number.isSafeInteger(tokens_before)) session.peak_tokens = Math.max(session.peak_tokens, tokens_before)
+      seen.delete(`${session_id} `)
+      continue
+    }
     session.calls += 1
+    if (source_app === 'pi_cli' && usage_kind) continue
     const lane = SUB_AGENT.test(path ?? '') ? path : agent && agent !== 'main' ? agent : null
     const key = `${session_id} ${lane ?? ''}`
     const last = seen.get(key)
@@ -21,7 +30,7 @@ export function projectSessionFlow(calls, { context = false } = {}) {
       session.agents.push(started)
       continue
     }
-    if (last > LARGE_CONTEXT && tokens < last * LEFT) session.compactions += 1
+    if (source_app !== 'pi_cli' && last > LARGE_CONTEXT && tokens < last * LEFT) session.compactions += 1
     seen.set(key, tokens)
     session.peak_tokens = Math.max(session.peak_tokens, tokens)
     session.context?.push([ts_ms, tokens])

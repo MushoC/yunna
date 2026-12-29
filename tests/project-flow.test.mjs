@@ -191,6 +191,17 @@ test('a machine whose clock is ahead does not break the picture', () => {
   }
 })
 
+test('geek view: Pi draws its reported compaction, even for small contexts, and never doubles it', () => {
+  const session = { source_app: 'pi_cli', session_id: 'pi:small' }
+  const calls = [310, 300, 290].map((minute, i) => ({ ...session, kind: 'llm.call', ts_ms: ago(minute), tokens: [1300, 180000, 25000][i] }))
+  calls.splice(1, 0, { ...session, kind: 'chat.compact', ts_ms: ago(305), tokens_before: 1300 })
+  const timeline = { segments: {}, flow: projectSessionFlow(calls, { context: true }) }
+  const tasks = tasksOf([slice('pi:small', 310, 260, session)], { timeline })
+  assert.deepEqual(tasks[0].compaction_ms, [ago(305)])
+  assert.equal(tasks[0].compactions, 1)
+  assert.match(draw(tasks, { geek: true }).capsules[0].runs[0].cliffs, /^M[\d.]+ 1V20$/)
+})
+
 test('geek view: folded pauses, the climb of the context, its cliffs and the loops of sub-agents', () => {
   const timeline = { segments: {}, flow: { a: { calls: 4, compactions: 1, peak_tokens: 180_000,
     agents: [[300, 290], [298, 280], [285, 281]].map(([from, to]) => ({ start_ms: ago(from), end_ms: ago(to), calls: 3 })),

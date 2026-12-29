@@ -30,13 +30,14 @@ Yunna aggregates AI workflows running across multiple desktop clients, CLI agent
 Built-in out of the box (verified against real local session logs):
 - **Claude Code / Desktop** (`~/.claude/projects`)
 - **Codex CLI / Desktop** (`~/.codex/sessions`, `~/.codex/archived_sessions`, including `.jsonl.zst`)
+- **Pi CLI** (`~/.pi/agent/sessions` and `$PI_CODING_AGENT_DIR/sessions`). Reads model changes, compactions, nested tool usage and cache warming. Pi reports net input directly. Calls count toward API Paid.
 - **Kimi CLI** (`~/.kimi-code/sessions`)
 - **Antigravity CLI / Desktop** (`~/.gemini/antigravity-cli`, `~/.gemini/antigravity`)
 - **OTLP HTTP/JSON** (`POST /v1/traces` — zero-proxy ingestion for any OpenTelemetry GenAI SDK/framework)
 - **5-format offline archive import** (`yunna --import <archive>`)
 
-> **Why aren't Pi / Cursor / OpenCode built in yet?**
-> Straight up: I (the author) don't use Pi or Cursor in my own daily workflow, so I haven't built or verified collectors for them yet. Yunna is MIT-licensed and ships a clean pluggable `CollectorPlugin` interface ([docs/writing-a-collector.md](docs/writing-a-collector.md))—feel free to open a PR, customize it, or fork it into whatever fits your own stack.
+> **How can I add Cursor or OpenCode?**
+> Yunna is MIT-licensed and ships a clean pluggable `CollectorPlugin` interface ([docs/writing-a-collector.md](docs/writing-a-collector.md))—feel free to open a PR, customize it, or fork it into whatever fits your own stack.
 
 ---
 

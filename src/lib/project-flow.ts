@@ -25,6 +25,7 @@ export interface Task {
   subs: Span[][] // for each sub-task, when it worked
   api_usd: number
   sub_usd: number
+  compaction_ms?: number[]
   context: [number, number][]
 }
 export interface Row { key: string; project: string; branch: string; tasks: Task[] }
@@ -111,6 +112,7 @@ export function buildTasks(topics: BoardTopic[], devices: FleetDevice[], clouds:
         calls: sum(flows, f => f.calls), compactions: sum(flows, f => f.compactions), peak_tokens: Math.max(0, ...flows.map(f => f.peak_tokens)),
         subs: [...flows.flatMap(f => f.agents.map(a => [a])), ...members.filter(s => s !== main).map(s => mergeSpans(spansOf(s), PAUSE_MS))],
         api_usd: sum(members, s => s.api_cost_usd), sub_usd: sum(members, s => s.sub_cost_usd),
+        compaction_ms: timeline?.flow[main.session_id]?.compaction_ms,
         context: timeline?.flow[main.session_id]?.context ?? [],
       })
     }
@@ -283,12 +285,13 @@ function ridgeOf(task: Task, run: Span, time: Ruler, height: number, top: number
   const left = time.x(run.start_ms)
   const level = (tokens: number) => n(height * (1 - Math.min(1, tokens / top)))
   let ridge = ''
-  let cliffs = ''
+  let cliffs = (task.compaction_ms ?? []).filter(ts => ts >= run.start_ms && ts <= run.end_ms)
+    .map(ts => `M${n(time.x(ts) - left)} 1V${height - 1}`).join('')
   let last = 0
   for (const [ts, tokens] of task.context) {
     if (ts >= run.start_ms && ts <= run.end_ms) {
       const x = n(time.x(ts) - left)
-      if (last > LARGE_CONTEXT && tokens < last * LEFT) cliffs += `M${x} ${level(last)}V${level(tokens)}`
+      if (!task.compaction_ms && last > LARGE_CONTEXT && tokens < last * LEFT) cliffs += `M${x} ${level(last)}V${level(tokens)}`
       ridge += ridge ? `H${x}V${level(tokens)}` : `M0 ${height}V${level(tokens)}`
     }
     last = tokens

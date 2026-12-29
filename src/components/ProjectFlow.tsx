@@ -242,7 +242,7 @@ function CapsuleView({ capsule, height, picked, tabbable, geek, onPick }: {
       <button key={i} type="button" className="flow-task" data-task={i === lead ? task.id : undefined} data-live={task.live && i === runs.length - 1} data-error={task.error} data-cut={r.cut}
         style={{ ...paint(task.color), left: r.x, width: r.w, top: y, height }} title={hint} aria-label={hint} aria-expanded={picked}
         aria-hidden={i === lead ? undefined : true} tabIndex={i === lead && tabbable ? 0 : -1} onClick={() => onPick(i)}>
-        {geek && r.ridge && <svg width={r.w} height={21} aria-hidden="true"><path className="flow-ridge" d={r.ridge} /><path className="flow-cliff" d={r.cliffs} /></svg>}
+        {geek && (r.ridge || r.cliffs) && <svg width={r.w} height={21} aria-hidden="true"><path className="flow-ridge" d={r.ridge} /><path className="flow-cliff" d={r.cliffs} /></svg>}
         {i === lead && label && <span>{label}{titled && <small className="truncate">{singleLine(task.title, 90)}</small>}</span>}
       </button>
     ))}

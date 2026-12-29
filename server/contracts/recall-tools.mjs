@@ -49,14 +49,14 @@ export const BRIDGE_TOOLS = Object.freeze([
   },
 ])
 
-const SOURCE_APP_HINT = 'Source tool filter, exact match: claude_code / codex_cli / antigravity / kimi_cli, or imported archives (chatgpt_archive / claude_archive / deepseek_archive / gemini_archive / markdown_archive)'
+const SOURCE_APP_HINT = 'Source tool filter, exact match: claude_code / codex_cli / antigravity / kimi_cli / pi_cli, or imported archives (chatgpt_archive / claude_archive / deepseek_archive / gemini_archive / markdown_archive)'
 const ARCHIVED_HINT = 'Include archived or imported sessions (default: true)'
 
 export function buildRecallToolSpecs(handlers) {
   return Object.freeze([
     {
       name: 'yunna_list_recent_topics',
-      description: 'List recent cross-tool AI topics (Claude Code, Codex, Antigravity, Kimi, and imported archives), grouped by root topic from newest to oldest.',
+      description: 'List recent cross-tool AI topics (Claude Code, Codex, Antigravity, Kimi, Pi, and imported archives), grouped by root topic from newest to oldest.',
       annotations: { readOnlyHint: true },
       inputSchema: {
         type: 'object',

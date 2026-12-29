@@ -5,7 +5,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { createBuiltinCollectors, createCollectorRegistry, validateCollectorPlugin } from '../server/collectors/registry.mjs'
 
-test('CollectorRegistry registers built-in 4 collectors and detects local roots safely', () => {
+test('CollectorRegistry registers five built-in collectors and detects local roots safely', () => {
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'yunna-detect-'))
   try {
     // Only create Claude and Codex dirs in the fake home
@@ -17,7 +17,7 @@ test('CollectorRegistry registers built-in 4 collectors and detects local roots 
 
     const registry = createCollectorRegistry(createBuiltinCollectors())
     const detected = registry.detectAll({ homeDir: tmpHome })
-    assert.equal(detected.length, 4)
+    assert.equal(detected.length, 5)
 
     const byId = Object.fromEntries(detected.map(d => [d.id, d]))
     assert.equal(byId.claude.found, true)
@@ -26,6 +26,7 @@ test('CollectorRegistry registers built-in 4 collectors and detects local roots 
 
     assert.equal(byId.codex.found, true)
     assert.equal(byId.kimi.found, false)
+    assert.equal(byId.pi.source_app, 'pi_cli')
     assert.equal(byId.antigravity.found, false)
 
     // User can explicitly disable claude via enabledMap

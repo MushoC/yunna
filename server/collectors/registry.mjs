@@ -11,6 +11,7 @@ import { createDebouncedTailWatcher, IncrementalFileTailer } from './incremental
 import { buildLineSkippedEvent, ingestNormalized, preloadNativeTitles } from './normalizers-common.mjs'
 import { claudeCollector } from './claude.mjs'
 import { codexCollector } from './codex.mjs'
+import { piCollector } from './pi.mjs'
 import { kimiCollector } from './kimi.mjs'
 import { antigravityCollector } from './antigravity.mjs'
 import { collectRecentFiles } from './walk-files.mjs'
@@ -44,6 +45,7 @@ export function createBuiltinCollectors() {
     claudeCollector,
     codexCollector,
     kimiCollector,
+    piCollector,
     antigravityCollector,
   ]
 }

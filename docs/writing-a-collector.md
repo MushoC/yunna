@@ -2,7 +2,7 @@
 
 Yunna separates core storage/UI from tool-specific log readers via a small `CollectorPlugin` contract (`server/collectors/registry.mjs`).
 
-If you use a coding agent or AI IDE that is not built in yet (such as **Pi**, **Cursor**, **OpenCode**, **Aider**, or **Windsurf**), you can add a collector in a single `.mjs` file without touching the database or UI.
+If you use a coding agent or AI IDE that is not built in yet (such as **Cursor**, **OpenCode**, **Aider**, or **Windsurf**), you can add a collector in a single `.mjs` file without touching the database or UI.
 
 ## Collector Contract
 
