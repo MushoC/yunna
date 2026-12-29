@@ -12,6 +12,7 @@ import {
   singleLine,
 } from '../lib/format'
 import { yunnaApi, type BoardSummary, type BoardTopic, type FleetProject, type FleetSnapshot, type TopicCandidate, type TopicSlice, type TraceEventRow, type Workload } from '../lib/stream-client'
+import { HandoffButton } from './HandoffButton'
 import { FleetPanel } from './FleetPanel'
 import { filterTopics, projectIndex, resolveScope, type Scope } from '../lib/topic-filters'
 import { TopicFilters } from './TopicFilters'
@@ -569,6 +570,7 @@ const TopicHistory = memo(function TopicHistory({
                             <span className="font-mono text-11 text-muted-foreground">
                               命中 {formatPercent(slice.cache_hit_rate)}
                             </span>
+                            <HandoffButton sessionId={slice.session_id} />
                             {slice.manually_linked ? (
                               <button
                                 onClick={() => linkTopic(slice.session_id, null)}

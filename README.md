@@ -121,6 +121,12 @@ Expose your local `~/.yunna/host.db` history to MCP-compatible AI clients (stric
 
 If you run Yunna with `--home <dir>`, give the MCP server the same location via `"env": { "YUNNA_HOME": "<dir>" }` (or point `YUNNA_HOST_DB` at the database file).
 
+### Continue a session on another device
+
+Choose a task in Project Flow or a session in the selected Board topic, then use **复制接力包**. Paste the redacted Markdown into the next tool. If clipboard access is unavailable, select the text in the preview. The handoff uses only indexed session data, so a usage-only session may have no progress summary.
+
+The same packet is available through `yunna_build_handoff({"session_id":"pi:demo"})` or `GET /api/v1/sessions/:sessionId/handoff`. Both accept `limit` (1–12 recent entries, default 6) and `max_chars` (256–4000 characters for the prompt, default 4000). Recorded faults are historical clues to check, not proof that a problem is still open.
+
 ### Compute recommendations and space review
 
 The Board and `yunna_get_fleet_status({})` sample the local machine, macOS and Windows peers discovered through Tailscale, and enabled cloud services and studios on demand. Each process caches a snapshot for 30 seconds without polling. A host has three seconds to accept the connection and six to answer. An open Blender window counts as a render only while it uses the GPU or the CPU. SSH uses existing identities and trusted host keys. Windows uses native OpenSSH on port 22.

@@ -1,5 +1,7 @@
 // Read-only Recall MCP tool schemas (contract definitions separated from SQLite query implementation).
 
+import { HANDOFF_LIMITS } from './api-contract.mjs'
+
 export const TRANSCRIPT_MAX_CHARS = 100_000
 export const TRANSCRIPT_MIN_CHARS = 50
 
@@ -115,6 +117,20 @@ export function buildRecallToolSpecs(handlers) {
         required: ['session_id'],
       },
       run: handlers.getSessionTranscript,
+    },
+    {
+      name: 'yunna_build_handoff',
+      description: 'Build a redacted Markdown prompt to continue one session on another tool or device, with recent progress, failures and workspace hints.',
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: 'object', additionalProperties: false, required: ['session_id'],
+        properties: {
+          session_id: { type: 'string', minLength: 1 },
+          limit: { type: 'integer', minimum: 1, maximum: HANDOFF_LIMITS.maxRecent, default: HANDOFF_LIMITS.recent },
+          max_chars: { type: 'integer', minimum: HANDOFF_LIMITS.min, maximum: HANDOFF_LIMITS.max, default: HANDOFF_LIMITS.max },
+        },
+      },
+      run: handlers.getHandoff,
     },
     {
       name: 'yunna_get_fleet_status',

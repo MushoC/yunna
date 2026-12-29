@@ -6,6 +6,7 @@ import {
 } from '../lib/project-flow'
 import { yunnaApi, type BoardSummary, type BoardTopic, type FleetSnapshot, type SessionTimeline } from '../lib/stream-client'
 import { UNASSIGNED, type ProjectIndex, type Scope } from '../lib/topic-filters'
+import { HandoffButton } from './HandoffButton'
 import { LedgerPair } from './VendorMark'
 
 export interface EventFocus { session_id: string; title: string; until_ms: number | null } // null: up to now
@@ -261,7 +262,10 @@ function TaskLine({ task, now, geek, onShowEvents }: { task: Task; now: number; 
       {task.subs.length > 0 && <span>子任务 {task.subs.length} · 同时 {peakOverlap(task.subs.flat())}</span>}
       {task.calls > 0 && <span>整理上下文 {task.compactions} 次{geek && ` · 峰值 ${formatTokens(task.peak_tokens)}`}</span>}
       {task.topic && <LedgerPair apiUsd={task.api_usd} subUsd={task.sub_usd} />}
-      {task.topic && <button type="button" onClick={onShowEvents}>查看事件流步骤 <ArrowRight size={14} /></button>}
+      {task.topic && <span className="ml-auto inline-flex items-center gap-3">
+        <HandoffButton sessionId={task.id} />
+        <button type="button" onClick={onShowEvents}>查看事件流步骤 <ArrowRight size={14} /></button>
+      </span>}
     </div>
   )
 }

@@ -955,7 +955,14 @@ body:has(.setup-dialog[open]) { overflow: hidden; }
 .flow-line strong { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; color: hsl(var(--foreground)); }
 .flow-line strong i { width: 8px; height: 8px; border-radius: 50%; background: var(--tool); }
 .flow-title { flex: 1 1 120px; max-width: max-content; color: hsl(var(--foreground)); }
-.flow-line button { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; font-weight: 500; color: var(--gold); }
+.flow-line button { display: inline-flex; align-items: center; gap: 5px; font-weight: 500; color: var(--gold); }
+.board-page .handoff-copy { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; min-height: 28px; border-radius: 6px; color: hsl(var(--muted-foreground)); font-size: var(--fs-11); }
+.board-page .handoff-copy span:not(:empty) { margin-inline: 4px; }
+.board-page .handoff-copy:hover { color: var(--gold); background: hsl(var(--secondary)); }
+.handoff-preview.setup-dialog { width: min(600px, calc(100% - 28px)); height: min(480px, calc(100dvh - 28px)); }
+.handoff-preview textarea { max-height: none; resize: none; }
+.handoff-preview footer { color: hsl(var(--muted-foreground)); }
+@media (pointer: coarse) { .board-page .handoff-copy { min-height: 44px; min-width: 44px; } }
 .flow-line button:hover { text-decoration: underline; text-underline-offset: 3px; }
 [data-stacked=true] { --row: 16px; }
 [data-stacked=true] .flow-device { right: 16px; width: auto; display: flex; align-items: center; gap: 12px; }

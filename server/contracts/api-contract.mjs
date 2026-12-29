@@ -50,6 +50,13 @@ export const API_PATHS = Object.freeze({
   syncPush: '/api/v1/sync/push',
 })
 
+export const HANDOFF_LIMITS = Object.freeze({ min: 256, max: 4000, recent: 6, maxRecent: 12 })
+
+/** @param {string} sessionId */
+export function sessionHandoffPath(sessionId) {
+  return `${API_PATHS.sessions}/${encodeURIComponent(sessionId)}/handoff`
+}
+
 /** @param {string} sessionId */
 export function sessionTopicCandidatesPath(sessionId) {
   return `/api/v1/sessions/${encodeURIComponent(sessionId)}/topic-candidates`
@@ -208,6 +215,24 @@ export const API_ROUTES = Object.freeze([
     auth: 'local_or_hub',
     validateResponse(d) {
       expect(isRecord(d) && Array.isArray(d.session_ids) && isRecord(d.segments) && isRecord(d.flow), 'sessions.timeline', 'expected { session_ids[], segments, flow }')
+    },
+  },
+  {
+    id: 'sessions.handoff',
+    methods: ['GET'],
+    pattern: /^\/api\/v1\/sessions\/([^/]+)\/handoff$/,
+    paramNames: ['sessionId'],
+    auth: 'local_or_hub',
+    validateResponse(d) {
+      const optional = v => v === null || typeof v === 'string'
+      const item = v => isRecord(v) && Number.isFinite(v.ts_ms) && typeof v.text === 'string' && typeof v.kind === 'string'
+      expect(isRecord(d) && ['session_id', 'origin_host', 'source_app', 'goal', 'prompt'].every(k => typeof d[k] === 'string' && d[k])
+        && d.prompt.length <= HANDOFF_LIMITS.max && typeof d.truncated === 'boolean'
+        && ['project_id', 'git_branch', 'worktree', 'last_tool', 'last_path'].every(k => optional(d[k]))
+        && Number.isFinite(d.started_ms) && Number.isFinite(d.last_ms) && d.last_ms >= d.started_ms
+        && Array.isArray(d.progress) && d.progress.length <= HANDOFF_LIMITS.maxRecent && d.progress.every(item)
+        && Array.isArray(d.errors) && d.errors.length <= 3 && d.errors.every(item),
+      'sessions.handoff', 'expected session metadata, bounded progress, errors and prompt')
     },
   },
   {

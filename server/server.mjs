@@ -24,6 +24,7 @@ import { redactEgressJson } from './lib/egress-redact.mjs'
 import { randomSpanId, randomTraceId } from './lib/trace-ids.mjs'
 import { ulid } from './lib/ulid.mjs'
 import { buildBoardSummary, projectSessions } from './projections/board-summary.mjs'
+import { buildSessionHandoff } from './projections/session-handoff.mjs'
 import { projectSessionFlow } from './projections/session-flow.mjs'
 import { createSseHub, SSE_REPLAY_LIMIT } from './sse-hub.mjs'
 import { createSyncDeltaEngine, decodeSyncBody, gzipJson } from './sync-delta.mjs'
@@ -69,8 +70,11 @@ function isLoopbackAddress(addr) {
   return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
 }
 
-function sendJson(res, status, data, extraHeaders = {}) {
-  const body = JSON.stringify(isLoopbackAddress(res.socket?.remoteAddress) ? data : redactEgressJson(data).value)
+function sendJson(res, status, data, extraHeaders = {}, issuedPairingToken = undefined) {
+  const payload = redactEgressJson(data).value
+  // Only the local pairing action issues a credential to the Sync Devices screen.
+  if (issuedPairingToken && isLoopbackAddress(res.socket?.remoteAddress)) payload.sync_token = issuedPairingToken
+  const body = JSON.stringify(payload)
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
@@ -540,10 +544,9 @@ export function createYunnaServer({
           ok: true,
           role,
           hub_url: hubUrl,
-          sync_token: role === 'hub' ? token : undefined,
           config: sanitizeConfigForClient(saved),
           sync_result: syncResult,
-        }, cors)
+        }, cors, role === 'hub' ? token : undefined)
       }
 
       // 6. Board summary
@@ -602,6 +605,14 @@ export function createYunnaServer({
         }
         const flow = projectSessionFlow(hostDb.querySessionCalls(rawIds), { context: url.searchParams.get('context') === '1' })
         return sendJson(res, 200, { session_ids: rawIds, segments, flow }, cors)
+      }
+
+      if (routeId === 'sessions.handoff') {
+        const handoff = buildSessionHandoff(hostDb.db, routeParams.sessionId, {
+          limit: url.searchParams.get('limit'), max_chars: url.searchParams.get('max_chars'),
+        })
+        if (!handoff) return sendJson(res, 404, { error: 'Session not found' }, cors)
+        return sendJson(res, 200, handoff, cors)
       }
 
       if (routeId === 'sessions.topicCandidates') {

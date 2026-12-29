@@ -37,10 +37,14 @@ const SECRET_KEY_NAMES = new Set([
   'synctoken',
 ])
 
+// Text also carries environment assignments and serialized JSON. Match quoted values as a whole.
+const FIELD = String.raw`\b(?:[a-z][\w-]{0,62}[-_])?(?:(?:csrf|access|refresh|auth|sync|id|api)[_-]?token|api[_-]?key|token|authorization|password|passwd|(?:client[_-]?)?secret(?:[_-]?key)?)["']?\s*[:=]\s*`
 const RULES = [
+  { type: 'secret', field: true, re: new RegExp(String.raw`(${FIELD}")(?!(?:\[REDACTED_SECRET\])")(?:(?:\\.|[^"\\\r\n])+)(?="|$)`, 'gim') },
+  { type: 'secret', field: true, re: new RegExp(String.raw`(${FIELD}')(?!(?:\[REDACTED_SECRET\])')(?:\\.|[^'\\\r\n])+(?='|$)`, 'gim') },
+  { type: 'secret', field: true, re: new RegExp(String.raw`(${FIELD})(?!\[REDACTED_SECRET\])(?:Bearer\s+|Basic\s+)?[^\s"',}\]]+`, 'gi') },
   { type: 'email', re: /(?<![\w.+%-])[\w.+%-]{1,64}@[\w-]+(?:\.[\w-]+)+\b/gi },
   { type: 'secret', re: /\bya29\.[\w.-]+/g },
-  { type: 'secret', field: true, re: /(\b(?:x[-_]antigravity[-_]csrf[-_]token|antigravity[-_]csrf[-_]token|(?:csrf|access|refresh|id|api)[_-]?token|api[_-]?key|token)["']?\s*[:=]\s*["']?)(?!\[REDACTED_SECRET\])((?:Bearer\s+)?[^\s"',}\]]+)/gi },
   { type: 'secret', re: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/g },
   { type: 'secret', re: /\bsk-(?:proj-|ant-[a-z0-9_-]*-)?[A-Za-z0-9_-]{20,}\b/g },
   { type: 'secret', re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g },

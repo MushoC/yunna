@@ -15,6 +15,7 @@ import {
   SSE_TRACE_EVENT_NAME,
   assertRouteResponse,
   isTraceEventEnvelope,
+  sessionHandoffPath,
   sessionTopicCandidatesPath,
   sessionTopicLinkPath,
 } from '../server/contracts/api-contract.mjs'
@@ -391,6 +392,9 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
     // 6. Board, Sessions, Timeline, Topic Link, Events, Search, Usage/Cache Analytics
     const sessions = await fetchContractJson(coveredRoutes, 'sessions.list', `${hub.endpoint.url}${API_PATHS.sessions}?limit=20`)
     const timeline = await fetchContractJson(coveredRoutes, 'sessions.timeline', `${hub.endpoint.url}${API_PATHS.sessionsTimeline}?session_ids=sess-alpha,sess-beta`)
+    const handoff = await fetchContractJson(coveredRoutes, 'sessions.handoff', `${hub.endpoint.url}${sessionHandoffPath('sess-beta')}`)
+    assert.equal(handoff.project_id, 'verify-proj')
+    assert.match(handoff.prompt, /请先只读核对当前分支与工作区现状，再继续推进/)
     const candidates = await fetchContractJson(coveredRoutes, 'sessions.topicCandidates', `${hub.endpoint.url}${sessionTopicCandidatesPath('sess-beta')}`)
     await fetchContractJson(coveredRoutes, 'sessions.topicLink', `${hub.endpoint.url}${sessionTopicLinkPath('sess-beta')}`, {
       method: 'POST',
@@ -449,6 +453,10 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
     assert.equal(fs.existsSync(`${coldDbPath}-wal`), false)
 
     const recallSearch = callRecallTool('yunna_search_history', { query: 'synthetic' }, { dbPath: coldDbPath, now: fixedNow })
+    const packet = callRecallTool('yunna_build_handoff', { session_id: recallSearch.structuredContent.hits[0].session_id }, { dbPath: coldDbPath })
+    assert.match(packet.structuredContent.prompt, /Confirmed redaction check/)
+    assert.doesNotMatch(JSON.stringify(packet), /user@example\.org/)
+    assert.ok(!JSON.stringify(packet).includes(fakeSecret))
     const recallText = typeof recallSearch === 'string' ? recallSearch : JSON.stringify(recallSearch)
     assert.equal(fs.existsSync(`${coldDbPath}-wal`), false, 'Cold Recall MCP must not create -wal')
     assert.equal(fs.existsSync(`${coldDbPath}-shm`), false, 'Cold Recall MCP must not create -shm')
@@ -530,6 +538,8 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (isMain) {
+  // The verifier owns an empty home. Never ingest the caller's external Pi tree.
+  delete process.env.PI_CODING_AGENT_DIR
   const args = process.argv.slice(2)
   const writeIdx = args.indexOf('--write')
   const writePath = writeIdx >= 0 ? args[writeIdx + 1] : null

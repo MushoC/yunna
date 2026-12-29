@@ -13,6 +13,7 @@ import { buildRecallToolSpecs, TRANSCRIPT_MAX_CHARS, TRANSCRIPT_MIN_CHARS } from
 import { redactEgressJson, redactEgressText } from './lib/egress-redact.mjs'
 import { resolveHostDbPath, resolveYunnaHome } from './lib/paths.mjs'
 import { createFleet } from './fleet.mjs'
+import { buildSessionHandoff } from './projections/session-handoff.mjs'
 import { dispatchPlan } from './projections/dispatch-plan.mjs'
 import { computeNeeds, readFleetActivity, recommendCompute } from './projections/fleet.mjs'
 
@@ -698,6 +699,12 @@ function getSessionTranscript(reader, args) {
   return { content: [{ type: 'text', text }], structuredContent: result }
 }
 
+function getHandoff({ db }, args) {
+  const result = buildSessionHandoff(db, args.session_id, args)
+  if (!result) return errorResult('未找到该会话，请核对 session_id。')
+  return { content: [{ type: 'text', text: result.prompt }], structuredContent: result }
+}
+
 function errorResult(text, extra = undefined) {
   return redactEgressJson({ isError: true, content: [{ type: 'text', text }], ...(extra ? { structuredContent: extra } : {}) }).value
 }
@@ -754,6 +761,7 @@ export const RECALL_TOOLS = buildRecallToolSpecs({
   searchHistory,
   getTopicTimeline,
   getSessionTranscript,
+  getHandoff,
   getFleetStatus,
   recommendCompute: getRecommendation,
 })
@@ -787,7 +795,8 @@ export function callRecallTool(name, args = {}, { dbPath = null, env = process.e
     inTx = true
     const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name))
     if (!tables.has('trace_events') || !tables.has('sessions_view')) return unavailable('host.db 是空库，还没有事件表')
-    const out = tool.run(createReader(db, tables), args && typeof args === 'object' ? args : {}, { now })
+    const reader = tool.run === getHandoff ? { db } : createReader(db, tables)
+    const out = tool.run(reader, args && typeof args === 'object' ? args : {}, { now })
     return redactEgressJson(out).value
   } catch (error) {
     return errorResult(`${name} 执行失败：${error.message}`)

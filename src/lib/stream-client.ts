@@ -7,6 +7,7 @@ import {
   assertRouteResponse,
   isRecord,
   isTraceEventEnvelope,
+  sessionHandoffPath,
   sessionTopicCandidatesPath,
   sessionTopicLinkPath,
 } from '../../server/contracts/api-contract.mjs'
@@ -503,6 +504,8 @@ export const yunnaApi = {
       flow: Object.assign({}, ...parts.map(p => p.flow)),
     }
   },
+  getHandoff: (sessionId: string) =>
+    apiJson<{ prompt: string; truncated: boolean }>('sessions.handoff', sessionHandoffPath(sessionId)),
   getTopicCandidates: (sessionId: string) =>
     apiJson<{ session_id: string; git_branch: string | null; candidates: TopicCandidate[] }>(
       'sessions.topicCandidates',

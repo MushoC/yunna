@@ -44,6 +44,8 @@ export declare function matchApiRoute(
   pathname: string,
 ): { route: ApiRouteContract; params: Record<string, string> } | null
 export declare function isRecord(v: unknown): v is Record<string, unknown>
+export declare const HANDOFF_LIMITS: Readonly<{ min: number; max: number; recent: number; maxRecent: number }>
+export declare function sessionHandoffPath(sessionId: string): string
 export declare function sessionTopicCandidatesPath(sessionId: string): string
 export declare function sessionTopicLinkPath(sessionId: string): string
 export declare function assertRouteResponse<T = Record<string, unknown>>(routeId: string, payload: unknown): T
