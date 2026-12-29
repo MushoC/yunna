@@ -1,7 +1,7 @@
 // Read-only session projection and Board summary aggregation for Yunna.
 // Extracted from server/server.mjs so HTTP transport and domain aggregation stay decoupled.
 
-import { queryCacheAnalytics, queryUncostedUsage } from '../cache-analytics.mjs'
+import { AGY_DUPLICATE_STEP_SQL, queryCacheAnalytics, queryUncostedUsage } from '../cache-analytics.mjs'
 import { PLACEHOLDER_PREVIEW_RE } from '../topic-candidates.mjs'
 
 const ACTIVE_WINDOW_MS = 5 * 60_000
@@ -57,6 +57,12 @@ function querySessionModelUsageMap(hostDb, sessionIds) {
     FROM json_each(?) AS j
     JOIN session_model_usage AS u ON u.session_id = j.value
     WHERE u.calls > 0
+    -- The stored per-session rollup includes fork copies. Reverse only those contributions at read time.
+    UNION ALL
+    SELECT te.session_id, te.model, te.billing_source, -1, -te.tokens_in, -te.tokens_out,
+           -te.tokens_cache_rd, -te.tokens_cache_wr, -te.cost_usd
+    FROM trace_events te WHERE ${AGY_DUPLICATE_STEP_SQL}
+      AND te.source_kind <> 'gov' AND te.session_id IS NOT NULL
   `).all(JSON.stringify(sessionIds))
   for (const row of rows) {
     let list = bySession.get(row.session_id)

@@ -36,6 +36,26 @@ const CLAUDE_DUPLICATE_CHUNK_SQL = `${CLAUDE_USAGE_PREDICATE}
       AND (ts_ms < te.ts_ms OR (ts_ms = te.ts_ms AND event_id < te.event_id))
   )`
 
+// Antigravity forks copy the same agy_db "<conversation>#<step hash>". Rank once across
+// all sessions, before applying a report window. "step:<index>" is local to a conversation.
+export const AGY_DUPLICATE_STEP_SQL = `te.seq IN (
+  WITH refs AS (
+    SELECT seq, ts_ms, event_id, CASE WHEN json_valid(raw_ref_json) THEN raw_ref_json ->> '$.agy_db' END AS ref
+    FROM trace_events
+    WHERE source_app = 'antigravity' AND kind = 'llm.call' AND billing_source IS NOT 'proxied_dedup'
+      AND COALESCE(tokens_in, tokens_out, tokens_cache_rd, tokens_cache_wr, cost_usd) IS NOT NULL
+  ), steps AS (
+    SELECT seq, ts_ms, event_id, substr(ref, instr(ref, '#') + 1) AS hash FROM refs WHERE instr(ref, '#') > 0
+  )
+  SELECT seq FROM (
+    SELECT seq, row_number() OVER (PARTITION BY hash ORDER BY ts_ms, event_id) AS n
+    FROM steps WHERE trim(hash) <> '' AND hash NOT GLOB 'step:*' AND instr(hash, '#') = 0
+  ) WHERE n > 1
+)`
+const DISTINCT_USAGE_SQL = `billing_source IS NOT 'proxied_dedup'
+  AND NOT (${CLAUDE_DUPLICATE_CHUNK_SQL})
+  AND NOT (te.source_app = 'antigravity' AND ${AGY_DUPLICATE_STEP_SQL})`
+
 /**
  * Group model variants (thinking tiers, date snapshots, channel prefixes) into clean model families
  * so the Usage & Cache view summarizes cleanly instead of sprawling across 20+ variant rows.
@@ -158,7 +178,7 @@ export function queryUncostedUsage(hostDb) {
            SUM(tokens_cache_rd) AS tokens_cache_rd, SUM(tokens_cache_wr) AS tokens_cache_wr
     FROM trace_events te
     WHERE session_id IS NOT NULL AND ${UNCOSTED_CALL}
-      AND billing_source IS NOT 'proxied_dedup' AND NOT (${CLAUDE_DUPLICATE_CHUNK_SQL})
+      AND ${DISTINCT_USAGE_SQL}
     GROUP BY session_id, model, billing_source
   `).all()) {
     bySession.set(row.session_id, [...(bySession.get(row.session_id) ?? []), row])
@@ -187,8 +207,7 @@ export function queryCacheAnalytics(
   }
 
   const where = [
-    "(billing_source IS NULL OR billing_source != 'proxied_dedup')",
-    `NOT (${CLAUDE_DUPLICATE_CHUNK_SQL})`,
+    DISTINCT_USAGE_SQL,
     '(tokens_in IS NOT NULL OR tokens_out IS NOT NULL OR tokens_cache_rd IS NOT NULL OR tokens_cache_wr IS NOT NULL OR cost_usd IS NOT NULL)',
   ]
   const params = []
