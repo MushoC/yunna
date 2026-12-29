@@ -279,7 +279,7 @@ async function rpc(req) {
   const reply = { jsonrpc: '2.0', id: req.id }
   if (req.method === 'initialize') return { ...reply, result: {
     protocolVersion: req.params?.protocolVersion ?? '2024-11-05',
-    capabilities: { tools: {} }, serverInfo: { name: 'yunna-agy-bridge', version: '0.1.0' },
+    capabilities: { tools: {} }, serverInfo: { name: 'yunna-agy-bridge', version: '0.2.0' },
   } }
   if (req.method === 'ping') return { ...reply, result: {} }
   if (req.method === 'tools/list') return { ...reply, result: { tools: BRIDGE_TOOLS } }
