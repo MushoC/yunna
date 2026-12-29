@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ChevronDown, ChevronRight, FolderGit2, Info, RefreshCw, Sparkles } from 'lucide-react'
 import { formatPercent, formatTokens, formatUsd } from '../lib/format'
 import { yunnaApi, type CacheBucketMetrics, type UsageCacheResponse } from '../lib/stream-client'
@@ -20,9 +20,23 @@ type LineMetricId = (typeof LINE_METRICS)[number]['id']
 type DayRow = CacheBucketMetrics & { day: string }
 
 const TOP_FAMILIES_LIMIT = 6
+const MIN_CHART_WIDTH = 440
 
 function DailyLineChart({ rows, metric }: { rows: DayRow[]; metric: LineMetricId }) {
   const [activeIdx, setActiveIdx] = useState<number | null>(null)
+
+  const container = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(MIN_CHART_WIDTH)
+
+  // Only the plot spans the available width. Text, markers and strokes stay in CSS pixels.
+  useEffect(() => {
+    if (!container.current) return
+    const observer = new ResizeObserver(([entry]) => {
+      setWidth(Math.max(MIN_CHART_WIDTH, Math.floor(entry.contentRect.width)))
+    })
+    observer.observe(container.current)
+    return () => observer.disconnect()
+  }, [])
 
   const valueOf = (r: DayRow): number => {
     if (metric === 'hit') return r.cache_hit_rate !== null ? r.cache_hit_rate * 100 : 0
@@ -37,13 +51,11 @@ function DailyLineChart({ rows, metric }: { rows: DayRow[]; metric: LineMetricId
   }
 
   const chart = useMemo(() => {
-    const W = 760
+    const W = width
     const H = 196
-    const padL = 58
     const padR = 20
     const padT = 16
     const padB = 30
-    const plotW = W - padL - padR
     const plotH = H - padT - padB
 
     const rawValues = rows.map(valueOf)
@@ -54,6 +66,8 @@ function DailyLineChart({ rows, metric }: { rows: DayRow[]; metric: LineMetricId
       ? Math.min(100, Math.max(minV + 5, Math.ceil((rawMax + 1) / 5) * 5))
       : Math.max(1, rawMax * 1.1)
     const spanV = Math.max(0.0001, maxV - minV)
+    const padL = Math.max(58, formatTick(maxV).length * 7 + 10)
+    const plotW = W - padL - padR
 
     const pts = rows.map((row, i) => {
       const ratioX = rows.length <= 1 ? 0.5 : i / (rows.length - 1)
@@ -82,7 +96,7 @@ function DailyLineChart({ rows, metric }: { rows: DayRow[]; metric: LineMetricId
     }))
 
     return { W, H, padL, padR, padT, padB, plotH, pts, lineD, areaD, ticks }
-  }, [rows, metric])
+  }, [rows, metric, width])
 
   const current = chart.pts[activeIdx ?? chart.pts.length - 1] ?? null
   const strokeColor = metric === 'tokens' ? 'hsl(var(--primary))' : 'hsl(var(--ok))'
@@ -106,10 +120,11 @@ function DailyLineChart({ rows, metric }: { rows: DayRow[]; metric: LineMetricId
         </div>
       )}
 
-      <div className="overflow-x-auto">
+      <div ref={container} className="min-w-0 overflow-x-auto">
         <svg
-          viewBox={`0 0 ${chart.W} ${chart.H}`}
-          className="block w-full min-w-[440px] select-none"
+          width={chart.W}
+          height={chart.H}
+          className="block select-none"
           role="img"
           aria-label="近 14 日趋势折线图"
           onMouseLeave={() => setActiveIdx(null)}
@@ -170,7 +185,9 @@ function DailyLineChart({ rows, metric }: { rows: DayRow[]; metric: LineMetricId
           )}
 
           {chart.pts.map((p, i) => {
-            const showLabel = chart.pts.length <= 8 || i === 0 || i === chart.pts.length - 1 || i % 2 === 0
+            // Reserve space for the final MM-DD label at the 440px minimum.
+            const last = chart.pts.length - 1
+            const showLabel = i === last || ((last < 8 || i % 2 === 0) && chart.pts[last].x - p.x >= 38)
             const isSelected = (activeIdx ?? chart.pts.length - 1) === i
             return (
               <g

@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { batchTraceEvents, subscribeLiveStream } from '../src/lib/stream-client.ts'
-import { singleLine } from '../src/lib/format.ts'
+import { formatTokens, singleLine } from '../src/lib/format.ts'
 import { openHostDb } from '../server/core-db/host-db.mjs'
 import { buildBoardSummary } from '../server/projections/board-summary.mjs'
 import { filterTopics, projectIndex, resolveScope, UNASSIGNED } from '../src/lib/topic-filters.ts'
+
+test('formatTokens uses two decimals for billions and preserves smaller units and missing values', () => {
+  assert.equal(formatTokens(null), '—')
+  assert.equal(formatTokens(Number.NaN), '—')
+  assert.equal(formatTokens(0), '0')
+  assert.equal(formatTokens(1_200), '1.2K')
+  assert.equal(formatTokens(999_990_000), '999.99M')
+  assert.equal(formatTokens(1_000_000_000), '1.00B')
+  assert.equal(formatTokens(1_203_260_000), '1.20B')
+  assert.equal(formatTokens(12_349_000_000), '12.35B')
+})
 
 const row = (project_id, host, active_count = 0) => ({ project_id, hosts: [host], active_count })
 const scope = (project = null, host = null) => ({ project, host })

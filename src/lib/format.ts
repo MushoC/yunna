@@ -69,6 +69,7 @@ export function formatPercent(ratio: number | null | undefined): string {
 export function formatTokens(count: number | null | undefined): string {
   if (count === null || count === undefined || !Number.isFinite(count)) return '—'
   if (count === 0) return '0'
+  if (count >= 1_000_000_000) return `${(count / 1_000_000_000).toFixed(2)}B`
   if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(2)}M`
   if (count >= 1_000) return `${(count / 1_000).toFixed(1)}K`
   return String(Math.round(count))
