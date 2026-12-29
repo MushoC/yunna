@@ -581,3 +581,81 @@ test('gflow probe timeout allows Playwright credits lookup without overriding ex
   assert.equal(res.pools[0].online, false)
   assert.equal(res.pools[0].reason, 'probe_timeout')
 })
+
+test('invalid bindings never overwrite ledger balances and in-flight safe_watermark edits are preserved', async t => {
+  const yunnaHome = await tempHome(t)
+  const file = path.join(yunnaHome, 'cloud-quota-ledger.json')
+  const seeded = {
+    colab: {
+      binding: { auth: 'invalid_mode' },
+      safe_watermark: 50,
+      balance_ccu: 482,
+      active_sessions: 0,
+      burn_rate_ccu_per_hour: 0,
+      invalidated: false,
+      last_checked_at: ISO,
+      checked_binding: 'valid-key',
+    },
+  }
+  await writeFile(file, JSON.stringify(seeded, null, 2))
+  const invalidRes = await readCloudQuota({ yunnaHome, now: NOW, refresh: true, only: 'colab', run: cli })
+  assert.equal(invalidRes.pools[0].online, false)
+  assert.equal(invalidRes.pools[0].reason, 'invalid_binding')
+  const afterInvalid = JSON.parse(await readFile(file, 'utf8'))
+  assert.equal(afterInvalid.colab.balance_ccu, 482)
+  assert.equal(afterInvalid.colab.invalidated, false)
+  assert.equal(afterInvalid.colab.checked_binding, 'valid-key')
+
+  await writeFile(file, JSON.stringify({
+    colab: { binding: { auth: 'oauth2' }, safe_watermark: 50, invalidated: true },
+  }, null, 2))
+  const wmRes = await readCloudQuota({
+    yunnaHome, now: NOW, refresh: true, only: 'colab',
+    run: async (_bin, args) => {
+      if (args.at(-1) === 'usage') {
+        const cur = JSON.parse(await readFile(file, 'utf8'))
+        cur.colab.safe_watermark = 600
+        await writeFile(file, JSON.stringify(cur, null, 2))
+        return 'Current balance: 482.00 compute units\nUsage rate: 0.00/hr\nActive assignments: 0'
+      }
+      return noSessions
+    },
+  })
+  assert.equal(wmRes.pools[0].online, true)
+  assert.equal(wmRes.pools[0].balance_ccu, 482)
+  assert.equal(wmRes.pools[0].safe_watermark, 600)
+  assert.equal(wmRes.pools[0].skip_preflight, false)
+  const afterWm = JSON.parse(await readFile(file, 'utf8'))
+  assert.equal(afterWm.colab.safe_watermark, 600)
+  assert.equal(afterWm.colab.balance_ccu, 482)
+})
+
+test('concurrent independent processes writing different providers never drop each other updates', async t => {
+  const exec = promisify(execFile)
+  const yunnaHome = await tempHome(t)
+  const file = path.join(yunnaHome, 'cloud-quota-ledger.json')
+  const quotaUrl = new URL('../server/collectors/cloud-quota.mjs', import.meta.url).href
+  const worker = `
+    import { readCloudQuota } from ${JSON.stringify(quotaUrl)};
+    const [home, only, val, nowStr] = process.argv.slice(1);
+    const run = async (_bin, args) => only === 'flow'
+      ? 'Credits: ' + val
+      : args.at(-1) === 'usage'
+        ? 'Current balance: ' + val + ' compute units\\nUsage rate: 0.00/hr\\nActive assignments: 0'
+        : '[colab] No active sessions found on server.';
+    const res = await readCloudQuota({ yunnaHome: home, now: Number(nowStr), refresh: true, only, run });
+    if (res.cache_error || !res.pools[0].online) process.exit(2);
+  `
+  for (let round = 1; round <= 10; round++) {
+    const colabVal = 500 + round
+    const flowVal = 8000 + round
+    const ts = String(NOW + round * 1000)
+    await Promise.all([
+      exec(process.execPath, ['--input-type=module', '-e', worker, yunnaHome, 'colab', String(colabVal), ts]),
+      exec(process.execPath, ['--input-type=module', '-e', worker, yunnaHome, 'flow', String(flowVal), ts]),
+    ])
+    const saved = JSON.parse(await readFile(file, 'utf8'))
+    assert.equal(saved.colab?.balance_ccu, colabVal, `round ${round} dropped colab update`)
+    assert.equal(saved.flow?.balance_credits, flowVal, `round ${round} dropped flow update`)
+  }
+})

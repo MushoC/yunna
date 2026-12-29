@@ -165,7 +165,7 @@ test('missing bindings, invalid job controls, an offline LS and an absent plugin
 })
 
 test('CLI errors still settle, OTLP errors preserve the outcome and a concurrent binding edit is not overwritten', async t => {
-  const { options, ledger, read, traces } = await setup(t)
+  const { script, options, ledger, read, traces } = await setup(t)
   const run = async () => flow(948)
   const failed = await runBridgeTool(BRIDGE_NAMES.flow, flowArgs, {
     ...options, run, execute: async () => { throw new Error(secret) },
@@ -189,7 +189,25 @@ test('CLI errors still settle, OTLP errors preserve the outcome and a concurrent
   assert.equal(swapped.ledger_error,'binding_changed')
   assert.equal(swapped.code, 'POSTFLIGHT_FAILED')
   assert.equal((await read()).flow.balance_credits, 700)
-  clean([failed,notTraced,swapped,traces])
+  let ranWhenRaised = 0
+  await writeFile(ledger, JSON.stringify({ colab: { binding: { auth: 'oauth2' }, safe_watermark: 50, invalidated: true } }))
+  const raised = await runBridgeTool(BRIDGE_NAMES.colab, { script }, {
+    ...options,
+    run: async (_bin, args) => {
+      if (args.at(-1) === 'usage') {
+        const cur = await read()
+        cur.colab.safe_watermark = 600
+        await writeFile(ledger, JSON.stringify(cur))
+        return usage(482)
+      }
+      return sessions
+    },
+    execute: async () => { ranWhenRaised++; return 'should-not-run' },
+  })
+  assert.equal(raised.code, 'QUOTA_LOW')
+  assert.equal(ranWhenRaised, 0)
+  assert.equal((await read()).colab.safe_watermark, 600)
+  clean([failed,notTraced,swapped,raised,traces])
 })
 
 async function mockAntigravity(t, pending = 'RUN_STATE_RUNNING') {
