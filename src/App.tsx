@@ -6,13 +6,16 @@ import {
   Laptop,
   LayoutDashboard,
   Moon,
+  Settings,
   SlidersHorizontal,
   Sun,
 } from 'lucide-react'
+import { useI18n } from './lib/i18n'
 import { useDismiss } from './lib/use-dismiss'
 import { BoardPage } from './components/BoardPage'
 import { EventStreamPage } from './components/EventStreamPage'
 import { OnboardingWizard } from './components/OnboardingWizard'
+import { SettingsPage } from './components/SettingsPage'
 import { SyncDevicesPage } from './components/SyncDevicesPage'
 import type { EventFocus } from './components/ProjectFlow'
 import { UsageCachePage } from './components/UsageCachePage'
@@ -28,58 +31,66 @@ import {
   type TraceEventRow,
 } from './lib/stream-client'
 
-const NAV_ITEMS: Array<{ id: PageId; label: string; icon: typeof LayoutDashboard }> = [
-  { id: 'board', label: '追溯看板', icon: LayoutDashboard },
-  { id: 'events', label: '事件流', icon: Activity },
-  { id: 'usage', label: '花费与缓存', icon: BarChart3 },
-  { id: 'sync', label: '跨设备同步', icon: Laptop },
+const NAV_IDS: Array<{ id: PageId; icon: typeof LayoutDashboard }> = [
+  { id: 'board', icon: LayoutDashboard },
+  { id: 'events', icon: Activity },
+  { id: 'usage', icon: BarChart3 },
+  { id: 'sync', icon: Laptop },
+  { id: 'settings', icon: Settings },
 ]
 
 function Version({ setup, active }: { setup: YunnaConfigResponse; active: boolean }) {
+  const { t } = useI18n()
   const ref = useRef<HTMLDivElement>(null)
   const [release, setRelease] = useState<ReleaseStatus | null>(null)
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [errorCode, setErrorCode] = useState<'' | 'check' | 'checksum' | 'upgrade'>('')
   useDismiss(ref, open, '.yunna-version', () => setOpen(false))
   useEffect(() => {
     if (!active || !setup.local || release) return
     let live = true
     void yunnaApi.getRelease().then(state => {
       if (live) setRelease(state)
-    }, () => { if (live) setError('检查失败') })
+    }, () => { if (live) setErrorCode('check') })
     return () => { live = false }
   }, [active, setup.local, release])
 
   const install = async () => {
     if (!release?.available || !release.latest || busy) return
     setBusy(true)
-    setError('')
+    setErrorCode('')
     try {
       const result = await yunnaApi.installRelease(release.latest)
       if (result.ok) setRelease({ ...release, available: false, code: result.code })
       else if (result.code === 'release_changed') setRelease(null)
-      else setError(result.code === 'checksum_mismatch' ? '校验失败，已中止' : '升级失败')
+      else setErrorCode(result.code === 'checksum_mismatch' ? 'checksum' : 'upgrade')
     } catch {
-      setError('升级失败')
+      setErrorCode('upgrade')
     } finally {
       setBusy(false)
     }
   }
-  const status: Record<string,string> = {
-    restart: '已安装，重启 Yunna 生效', current: '已是最新版', gh_missing: '未检出 gh',
-    no_release: '暂无 Release', release_unavailable: '暂时无法检查',
+  const status: Record<string, string> = {
+    restart: t.version.restart,
+    current: t.version.current,
+    gh_missing: t.version.gh_missing,
+    no_release: t.version.no_release,
+    release_unavailable: t.version.release_unavailable,
   }
+  const error = errorCode === 'check' ? t.version.checkFailed
+    : errorCode === 'checksum' ? t.version.checksumMismatch
+    : errorCode === 'upgrade' ? t.version.upgradeFailed : ''
   return (
     <div className="yunna-version" ref={ref}>
       <button onClick={() => setOpen(v => !v)} disabled={!setup.local}
-        aria-label={release?.available ? '新版本 ' + release.latest : 'Yunna 版本'} aria-expanded={open}>
+        aria-label={release?.available && release.latest ? t.version.newVersionAria(release.latest) : t.version.versionAria} aria-expanded={open}>
         v{setup.version}{release?.available && <i className="update-dot" />}
       </button>
       {open && <div className="version-menu">
-        {release?.available ? <button onClick={() => void install()} disabled={busy}>
-          <Download size={14} />{busy ? '正在升级…' : '升级到 v' + release.latest}
-        </button> : !error && <span>{release ? status[release.code] : '检查中…'}</span>}
+        {release?.available && release.latest ? <button onClick={() => void install()} disabled={busy}>
+          <Download size={14} />{busy ? t.version.upgrading : t.version.upgradeTo(release.latest)}
+        </button> : !error && <span>{release ? status[release.code] : t.version.checking}</span>}
         {error && <span role="alert">{error}</span>}
       </div>}
     </div>
@@ -90,7 +101,8 @@ const kept = (key: string) => localStorage.getItem(`yunna.${key}`)
 const BOARD_REFRESH_MS = 30_000
 
 export function App() {
-  const [page, setPage] = useState<PageId>(() => NAV_ITEMS.find(item => item.id === kept('page'))?.id ?? 'board')
+  const { t } = useI18n()
+  const [page, setPage] = useState<PageId>(() => NAV_IDS.find(item => item.id === kept('page'))?.id ?? 'board')
   const [dark, setDark] = useState(() => kept('theme') !== 'light')
   const [geek, setGeek] = useState(() => kept('geek') === 'true')
   const [focus, setFocus] = useState<EventFocus | null>(null)
@@ -201,10 +213,11 @@ export function App() {
           <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-10">{syncRole}</span>
         </div>
 
-        <nav aria-label="主导航">
-          {NAV_ITEMS.map(item => {
+        <nav aria-label={t.nav.aria}>
+          {NAV_IDS.map(item => {
             const Icon = item.icon
             const active = page === item.id
+            const label = t.nav[item.id]
             return (
               <button
                 key={item.id}
@@ -217,7 +230,7 @@ export function App() {
                 }`}
               >
                 <Icon className="h-4 w-4 shrink-0" />
-                <span>{item.label}</span>
+                <span>{label}</span>
               </button>
             )
           })}
@@ -227,22 +240,23 @@ export function App() {
           <div className="flex items-center justify-between px-2 py-1 text-muted-foreground">
             <span className="live-indicator inline-flex items-center gap-1.5">
               <span className={`h-2 w-2 rounded-full ${liveConnected ? 'bg-ok' : 'bg-muted-foreground'}`} />
-              <span>{liveConnected ? '实时流在线' : '重连中'}</span>
+              <span>{liveConnected ? t.nav.liveOnline : t.nav.reconnecting}</span>
             </span>
             <button
               onClick={() => setDark(d => !d)}
               className="rounded p-2 hover:bg-secondary hover:text-foreground"
-              title="切换深/浅主题"
+              title={t.nav.toggleTheme}
+              aria-label={t.nav.toggleTheme}
             >
               {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
             </button>
           </div>
           <button
-            onClick={() => void loadConfig(true)} title="采集源与节点"
+            onClick={() => void loadConfig(true)} title={t.nav.sources}
             className="flex lg:w-full items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">采集源与节点</span>
+            <span className="hidden lg:inline">{t.nav.sources}</span>
           </button>
           {setup && <Version setup={setup} active={ready && !showWizard} />}
         </div>
@@ -278,7 +292,19 @@ export function App() {
             />
           )}
           {page === 'usage' && <UsageCachePage />}
-          {page === 'sync' && <SyncDevicesPage onBoardRefresh={refreshBoard} geek={geek} onGeek={setGeek} />}
+          {page === 'sync' && <SyncDevicesPage onBoardRefresh={refreshBoard} />}
+          {page === 'settings' && (
+            <SettingsPage
+              dark={dark}
+              onDark={setDark}
+              geek={geek}
+              onGeek={setGeek}
+              hostId={hostId}
+              syncRole={syncRole}
+              version={setup?.version ?? null}
+              onOpenSources={() => void loadConfig(true)}
+            />
+          )}
         </div>
       </main>
 

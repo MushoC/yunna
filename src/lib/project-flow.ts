@@ -1,5 +1,6 @@
 // Lays sessions out as one lane per device and one row per checkout. Pure functions: the component only draws the result.
 import { formatTokens, formatToolLabel, formatUsd, formatWorkload, routeColorVar } from './format.ts'
+import type { Locale } from './locale.ts'
 import { UNASSIGNED, type ProjectIndex } from './topic-filters.ts'
 import type { BoardTopic, DeviceJob, FleetDevice, SessionTimeline, TopicSlice } from './stream-client.ts'
 
@@ -63,11 +64,11 @@ export function peakOverlap(spans: Span[]): number {
 const after = (runs: Span[], ms: number): Span[] => runs.filter(r => r.end_ms > ms)
   .map(r => r.start_ms < ms ? { start_ms: ms, end_ms: r.end_ms, cut: true } : r)
 
-interface TaskOptions { sinceMs: number; now: number; gapMs: number; shows: (project: string | null, host: string) => boolean }
+interface TaskOptions { sinceMs: number; now: number; gapMs: number; shows: (project: string | null, host: string) => boolean; lang?: Locale }
 
 // A child session of the same tool on the same machine is a sub-task of its parent. Any other child is a hand-over.
 export function buildTasks(topics: BoardTopic[], devices: FleetDevice[], clouds: CloudNode[], timeline: SessionTimeline | null, options: TaskOptions): Task[] {
-  const { sinceMs, now, gapMs, shows } = options
+  const { sinceMs, now, gapMs, shows, lang = 'zh' } = options
   // A run takes a minute at least and nothing goes on after now, also where the clock of a machine is ahead
   const bounded = (r: Span): Span => {
     const start_ms = Math.min(r.start_ms, now - MINUTE)
@@ -106,7 +107,7 @@ export function buildTasks(topics: BoardTopic[], devices: FleetDevice[], clouds:
       const up = slices.get(main.parent_session_id ?? '')
       tasks.push({
         id: main.session_id, topic: topic.topic_id, parent: up ? ownerOf(up).session_id : null,
-        host: main.origin_host, checkout: main.project_id, tool: formatToolLabel(main.source_app).split(' ')[0],
+        host: main.origin_host, checkout: main.project_id, tool: formatToolLabel(main.source_app, lang).split(' ')[0],
         color: routeColorVar(main.source_app), title: main.title, began_ms: spans[0].start_ms, active_ms: sum(work, r => r.end_ms - r.start_ms),
         runs, live, error: main.state === 'error', eta_s: null,
         calls: sum(flows, f => f.calls), compactions: sum(flows, f => f.compactions), peak_tokens: Math.max(0, ...flows.map(f => f.peak_tokens)),
@@ -128,7 +129,7 @@ export function buildTasks(topics: BoardTopic[], devices: FleetDevice[], clouds:
       tasks.push({
         // The start of a running program is worked out anew in every snapshot, so it cannot name the task
         id: [id, job.workload, live ? job.pid ?? job.project_id : job.start_ms].join(':'), topic: null, parent: null, host, checkout: row ?? job.project_id,
-        tool: formatWorkload(job.workload), color: 'var(--gold)', title: row ? job.project_id ?? '' : '',
+        tool: formatWorkload(job.workload, lang), color: 'var(--gold)', title: row ? job.project_id ?? '' : '',
         began_ms: job.start_ms, active_ms: end_ms - job.start_ms, runs, live, error: job.state === 'failed',
         eta_s: job.eta_s === null ? null : Math.max(0, job.eta_s - (end_ms - job.end_ms) / 1000), calls: 0, compactions: 0, peak_tokens: 0, subs: [], api_usd: 0, sub_usd: 0, context: [],
       })
@@ -163,15 +164,20 @@ export function buildLanes(tasks: Task[], devices: FleetDevice[], index: Project
 }
 
 const money = (n: number) => n >= 10 ? `$${Math.round(n)}` : formatUsd(n)
-export const roughly = (s: number) => s < 100 ? `${Math.max(5, Math.round(s / 5) * 5)} 秒` : s < 5970 ? `${Math.round(s / 60)} 分钟`
-  : `${Number((s / 3600).toFixed(1))} 小时`
+export const roughly = (s: number, lang: Locale = 'zh') => lang === 'en'
+  ? (s < 100 ? `${Math.max(5, Math.round(s / 5) * 5)}s` : s < 5970 ? `${Math.round(s / 60)}m` : `${Number((s / 3600).toFixed(1))}h`)
+  : (s < 100 ? `${Math.max(5, Math.round(s / 5) * 5)} 秒` : s < 5970 ? `${Math.round(s / 60)} 分钟` : `${Number((s / 3600).toFixed(1))} 小时`)
 
-export function taskWords(t: Task, geek = false): string {
+export function taskWords(t: Task, geek = false, lang: Locale = 'zh'): string {
+  const en = lang === 'en'
   return [
     t.tool,
-    t.live && (t.eta_s === null ? '正在运行' : `剩约 ${roughly(t.eta_s)}`), !t.live && t.error && '出错',
-    geek && t.calls > 0 && `${t.calls} 次`, geek && t.peak_tokens > 0 && `峰值 ${formatTokens(t.peak_tokens)}`, geek && t.compactions > 0 && `压缩 ${t.compactions}`,
-    t.subs.length > 0 && `+${t.subs.length} 子任务`,
+    t.live && (t.eta_s === null ? (en ? 'Running' : '正在运行') : en ? `~${roughly(t.eta_s, lang)} left` : `剩约 ${roughly(t.eta_s, lang)}`),
+    !t.live && t.error && (en ? 'Err' : '出错'),
+    geek && t.calls > 0 && (en ? `${t.calls} calls` : `${t.calls} 次`),
+    geek && t.peak_tokens > 0 && (en ? `Peak ${formatTokens(t.peak_tokens)}` : `峰值 ${formatTokens(t.peak_tokens)}`),
+    geek && t.compactions > 0 && (en ? `Cmp ${t.compactions}` : `压缩 ${t.compactions}`),
+    t.subs.length > 0 && (en ? `+${t.subs.length} sub` : `+${t.subs.length} 子任务`),
     (geek || !t.live) && t.api_usd >= .005 && money(t.api_usd), (geek || !t.live) && t.sub_usd >= .005 && `≈${money(t.sub_usd)}`,
   ].filter(Boolean).join(' · ')
 }
@@ -220,9 +226,9 @@ export function ruler(runs: Need[], { width, now, perMinute, seam }: { width: nu
 const lead = (t: Task) => t.live ? t.runs.length - 1
   : t.runs.reduce((best, r, i) => r.end_ms - r.start_ms > t.runs[best].end_ms - t.runs[best].start_ms ? i : best, 0)
 // `most`: a job of many hours is drawn on a smaller scale where it would make the picture wider than this
-function axis(tasks: Task[], width: number, now: number, geek: boolean, most = Infinity): Ruler {
+function axis(tasks: Task[], width: number, now: number, geek: boolean, most = Infinity, lang: Locale = 'zh'): Ruler {
   const runs = tasks.flatMap(t => t.runs.map((r, i) => ({
-    ...r, need: i === lead(t) && (!geek || t.live || !t.topic) ? wordWidth(taskWords(t), geek) : geek ? 8 : 16,
+    ...r, need: i === lead(t) && (!geek || t.live || !t.topic) ? wordWidth(taskWords(t, false, lang), geek) : geek ? 8 : 16,
   })))
   for (let perMinute = geek ? .8 : 1.4; ; perMinute /= 2) {
     const time = ruler(runs, { width, now, perMinute, seam: geek ? 16 : 22 })
@@ -231,7 +237,7 @@ function axis(tasks: Task[], width: number, now: number, geek: boolean, most = I
 }
 
 // The newest tasks that fit into `width` with all their words. Older ones wait until someone asks for them.
-export function newestTasks(tasks: Task[], width: number, now: number): { tasks: Task[]; older: number } {
+export function newestTasks(tasks: Task[], width: number, now: number, lang: Locale = 'zh'): { tasks: Task[]; older: number } {
   const since = (ms: number) => tasks.flatMap(t => {
     const runs = after(t.runs, ms)
     return runs.length ? [{ ...t, runs }] : []
@@ -241,7 +247,7 @@ export function newestTasks(tasks: Task[], width: number, now: number): { tasks:
   let high = starts.length - 1
   while (low < high) {
     const mid = Math.ceil((low + high) / 2)
-    if (axis(since(starts[mid]), 0, now, false).width <= width) low = mid
+    if (axis(since(starts[mid]), 0, now, false, Infinity, lang).width <= width) low = mid
     else high = mid - 1
   }
   const shown = starts.length ? since(starts[low]) : []
@@ -249,11 +255,13 @@ export function newestTasks(tasks: Task[], width: number, now: number): { tasks:
 }
 
 export const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 5)
-export function dayClock(ms: number, now: number, previous?: number): string {
+export function dayClock(ms: number, now: number, previous?: number, lang: Locale = 'zh'): string {
   const day = (t: number) => new Date(t).toDateString()
   if (previous !== undefined && day(previous) === day(ms)) return clock(ms)
   const date = new Date(ms)
-  return `${day(ms) === day(now) ? '今天' : day(ms) === day(new Date(now).setHours(0, 0, 0, 0) - 1) ? '昨天' : `${date.getMonth() + 1}/${date.getDate()}`} ${clock(ms)}`
+  const today = lang === 'en' ? 'Today' : '今天'
+  const yesterday = lang === 'en' ? 'Yest' : '昨天'
+  return `${day(ms) === day(now) ? today : day(ms) === day(new Date(now).setHours(0, 0, 0, 0) - 1) ? yesterday : `${date.getMonth() + 1}/${date.getDate()}`} ${clock(ms)}`
 }
 const pause = (ms: number) => ms >= 48 * HOUR ? `${Math.round(ms / 24 / HOUR)}d` : ms >= HOUR ? `${Math.round(ms / HOUR)}h` : `${Math.round(ms / MINUTE)}m`
 
@@ -299,13 +307,13 @@ function ridgeOf(task: Task, run: Span, time: Ruler, height: number, top: number
   return { ridge: ridge && `${ridge}H${n(time.x(run.end_ms) - left)}V${height}Z`, cliffs }
 }
 
-interface LayoutOptions { width: number; most?: number; now: number; geek: boolean; stacked: boolean; maxRows: number; inset?: number }
+interface LayoutOptions { width: number; most?: number; now: number; geek: boolean; stacked: boolean; maxRows: number; inset?: number; lang?: Locale }
 
 // `inset` keeps the times clear of what covers the left end of the axis
-export function layoutFlow(lanes: Lane[], { width, most, now, geek, stacked, maxRows, inset = 0 }: LayoutOptions): FlowLayout {
+export function layoutFlow(lanes: Lane[], { width, most, now, geek, stacked, maxRows, inset = 0, lang = 'zh' }: LayoutOptions): FlowLayout {
   const shown = lanes.map(lane => ({ lane, rows: lane.rows.slice(0, maxRows), hidden: Math.max(0, lane.rows.length - maxRows) }))
   const tasks = shown.flatMap(l => l.rows.flatMap(r => r.tasks))
-  const time = axis(tasks, width, now, geek, most)
+  const time = axis(tasks, width, now, geek, most, lang)
   const capsule = geek ? 34 : 24
   const bands: Band[] = []
   const capsules: Capsule[] = []
@@ -325,8 +333,9 @@ export function layoutFlow(lanes: Lane[], { width, most, now, geek, stacked, max
         for (const task of row.tasks.filter(t => lines.line.get(t) === i)) {
           const runs = task.runs.map(r => ({ x: time.x(r.start_ms), w: time.x(r.end_ms) - time.x(r.start_ms), cut: r.cut === true, ...ridgeOf(task, r, time, 21, top) }))
           const room = runs[lead(task)].w + 3
-          const words = taskWords(task, geek)
-          const label = [words, taskWords(task), task.live ? `${task.tool} · 正在运行` : '', task.tool].find(text => text && wordWidth(text, geek) <= room) ?? ''
+          const words = taskWords(task, geek, lang)
+          const runningTag = lang === 'en' ? 'Running' : '正在运行'
+          const label = [words, taskWords(task, false, lang), task.live ? `${task.tool} · ${runningTag}` : '', task.tool].find(text => text && wordWidth(text, geek) <= room) ?? ''
           const titled = task.title !== '' && label === words && room - wordWidth(words, geek) > 60
           capsules.push({ task, y: at, words, label, titled, lead: lead(task), runs })
           if (!geek || !task.subs.length) continue
@@ -383,8 +392,10 @@ export function layoutFlow(lanes: Lane[], { width, most, now, geek, stacked, max
     if (at < time.width - (stopped ? 180 : 90) && spots.every(s => Math.abs(s.at - at) > 104)) spots.push({ ms, x, at })
   }
   spots.sort((a, b) => a.x - b.x)
-  const marks = spots.map(({ ms, x, at }, i) => ({ x, at, text: dayClock(ms, now, spots[i - 1]?.ms) }))
-  const end = !tasks.length ? '这段时间没有任务' : stopped ? `${dayClock(newest(tasks), now, spots.at(-1)?.ms)} 停 · 现在` : '现在'
+  const marks = spots.map(({ ms, x, at }, i) => ({ x, at, text: dayClock(ms, now, spots[i - 1]?.ms, lang) }))
+  const end = lang === 'en'
+    ? (!tasks.length ? 'No tasks in window' : stopped ? `${dayClock(newest(tasks), now, spots.at(-1)?.ms, lang)} idle · Now` : 'Now')
+    : (!tasks.length ? '这段时间没有任务' : stopped ? `${dayClock(newest(tasks), now, spots.at(-1)?.ms, lang)} 停 · 现在` : '现在')
   let labelled = -99
   const seams = geek ? time.folds.map(({ x, ms }) => {
     let d = `M${n(x)} 40`

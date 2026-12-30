@@ -44,7 +44,7 @@ export function archivePolicy(value, homes = []) {
   }
 }
 
-export function archivePrompt(candidates, policy, remote) {
+export function archivePrompt(candidates, policy, remote, lang = 'zh') {
   if (!policy || !Array.isArray(candidates)) return null
   const rows = []
   let skipped = 0
@@ -63,6 +63,14 @@ export function archivePrompt(candidates, policy, remote) {
   if (!rows.length) return null
   const target = remote ?? 'drive'
   if (typeof target !== 'string' || !/^[a-zA-Z0-9][\w.-]{0,63}$/.test(target)) return null
+  if (lang === 'en') {
+    return redactEgressText(`Run a local cold archive using gws and rclone. Filtered out ${skipped} items (including directories); this manifest covers policy-approved files only${unlisted ? `; each project lists only the largest batch (${unlisted} smaller files omitted and out of scope)` : ''}. Process only the regular files listed as JSON lines below. Pass paths strictly as data — never interpolate into shell strings, recursively upload directories, glob, sync, overwrite, delete, or move originals.
+1. Verify personal Drive quota and binding with gws drive about get --params '{"fields":"storageQuota,user(permissionId)"}' and rclone about ${target}: --json. Stop if either account cannot be verified. Root is fixed at /Project-Archive/; keep /Project-Archive/_colab-shared/ untouched.
+2. Re-check the local Yunna archive policy, parent project, real path, file type, size, and mtime for each item (~ is local home). Exclude symlinks, worktrees, sensitive files, and modified files. Never widen scope. Present source, destination, size, conflicts, and verification plan, then wait for Owner approval.
+3. After approval, re-verify every row. Run rclone copyto --immutable <source> ${target}:<destination> per file, verify hashes and sizes with rclone, and confirm remote entries with gws drive files list. Keep all originals, report verified and skipped items, and do not auto-retry.
+
+${rows.join('\n')}`).text
+  }
   return redactEgressText(`请在本机用 gws 和 rclone 做一次冷归档。已过滤 ${skipped} 项（含目录），清单只覆盖通过策略的文件${unlisted ? `；每个项目只列体积最大的一批，另有 ${unlisted} 个较小文件未列，不在本次归档范围内` : ''}。仅处理下列 JSON 行中的普通文件，路径按数据传参，禁止拼接 Shell、递归上传目录、通配、同步、覆盖、删除或迁移源文件。
 1. 用 gws drive about get --params '{"fields":"storageQuota,user(permissionId)"}' 和 rclone about ${target}: --json 核对个人云盘、可用空间与绑定。两者账户无法核实时停止。根目录固定 /Project-Archive/，共享区 /Project-Archive/_colab-shared/ 独立保留。
 2. 逐项复查本机 Yunna 归档策略、所在主项目、真实路径、文件类型、大小和修改时间。路径中的 ~ 是本机主目录。排除链接、工作树、敏感资料和已变化文件。禁止扩大范围。先列来源、目的地、大小、冲突与校验计划，等 Owner 点头。

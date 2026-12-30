@@ -189,9 +189,9 @@
 .board-header h1 { font-size: 22px; }
 .usage-model-grid {
   display: grid;
-  grid-template-columns: minmax(175px, 1.35fr) minmax(130px, 1fr) 62px 78px 84px 96px 76px 92px;
+  grid-template-columns: minmax(136px, 1.3fr) minmax(72px, 0.8fr) 54px 66px 68px 88px 66px 84px;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 .board-ledger {
   display: inline-flex;

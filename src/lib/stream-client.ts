@@ -12,8 +12,9 @@ import {
   sessionTopicCandidatesPath,
   sessionTopicLinkPath,
 } from '../../server/contracts/api-contract.mjs'
+import type { Locale } from './locale.ts'
 
-export type PageId = 'board' | 'events' | 'usage' | 'sync'
+export type PageId = 'board' | 'events' | 'usage' | 'sync' | 'settings'
 
 export interface CollectorRootInfo {
   path: string
@@ -485,16 +486,17 @@ export const yunnaApi = {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
-  getFleet: (workload: Workload, refresh = false, project?: string | null) => {
+  getFleet: (workload: Workload, refresh = false, project?: string | null, lang: Locale = 'zh') => {
     const params = new URLSearchParams({ workload, refresh: String(refresh) })
     if (project && project.length <= 160) params.set('project_id', project)
+    if (lang === 'en') params.set('lang', 'en')
     return apiJson<FleetSnapshot>('fleet.status', API_PATHS.fleet + '?' + params)
   },
   getStorageAudit: (host: string, refresh = false) =>
     apiJson<StorageAudit>('fleet.storageAudit', API_PATHS.storageAudit + '?' + new URLSearchParams({ host, refresh: refresh ? '1' : '0' })),
-  getStoragePrompt: (host: string, observed_ms: number, selected: string[]) =>
+  getStoragePrompt: (host: string, observed_ms: number, selected: string[], lang: Locale = 'zh') =>
     apiJson<StorageTotals & { prompt: string }>('fleet.storagePrompt', API_PATHS.storageAudit, {
-      method: 'POST', body: JSON.stringify({ host, observed_ms, selected }),
+      method: 'POST', body: JSON.stringify({ host, observed_ms, selected, ...(lang === 'en' ? { lang: 'en' } : {}) }),
     }),
   getBoardSummary: (windowHours = 168) =>
     apiJson<BoardSummary>('board.summary', `${API_PATHS.boardSummary}?window_hours=${windowHours}`),
@@ -511,8 +513,10 @@ export const yunnaApi = {
       flow: Object.assign({}, ...parts.map(p => p.flow)),
     }
   },
-  getHandoff: (sessionId: string) =>
-    apiJson<{ prompt: string; truncated: boolean }>('sessions.handoff', sessionHandoffPath(sessionId)),
+  getHandoff: (sessionId: string, lang: Locale = 'zh') => {
+    const path = sessionHandoffPath(sessionId)
+    return apiJson<{ prompt: string; truncated: boolean }>('sessions.handoff', lang === 'en' ? `${path}?lang=en` : path)
+  },
   getTopicCandidates: (sessionId: string) =>
     apiJson<{ session_id: string; git_branch: string | null; candidates: TopicCandidate[] }>(
       'sessions.topicCandidates',
@@ -545,9 +549,10 @@ export const yunnaApi = {
       'events.search',
       `${API_PATHS.eventsSearch}?q=${encodeURIComponent(q)}&limit=${limit}`
     ),
-  getUsageSummary: (days = 30, sourceApp?: string) => {
+  getUsageSummary: (days = 30, sourceApp?: string, lang: Locale = 'zh') => {
     const q = new URLSearchParams({ days: String(days) })
     if (sourceApp) q.set('source_app', sourceApp)
+    if (lang === 'en') q.set('lang', 'en')
     return apiJson<UsageCacheResponse>('usage.summary', `${API_PATHS.usageSummary}?${q.toString()}`)
   },
   refreshPricing: () => apiJson<{ refreshed: boolean; count?: number }>('pricing.refresh', API_PATHS.pricingRefresh, { method: 'POST' }),
