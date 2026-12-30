@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="146" height="24" role="img" aria-label="Server runtime deps: 0">
+  <title>Server runtime deps: 0</title>
+  <rect width="146" height="24" rx="6" fill="#EFECE3" stroke="#D9D2C1" stroke-width="1"/>
+  <rect x="94" y="1" width="51" height="22" rx="5" fill="#2959A2"/>
+  <text x="48" y="16" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="11" font-weight="600" fill="#3B352D">runtime deps</text>
+  <text x="119" y="16" text-anchor="middle" font-family="'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="11" font-weight="600" fill="#FBF9F4">zero</text>
+</svg>

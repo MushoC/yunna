@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 390" width="980" height="390" role="img" aria-label="Yunna local-first read-only architecture diagram (dark theme)">
+  <title>Yunna Local-First Architecture</title>
+  <defs>
+    <marker id="arrow-gold-d" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#E0A340"/>
+    </marker>
+    <marker id="arrow-teal-d" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#4DB6AC"/>
+    </marker>
+    <marker id="arrow-blue-d" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#7FB3E6"/>
+    </marker>
+  </defs>
+
+  <!-- Night Desk Canvas -->
+  <rect x="0.5" y="0.5" width="979" height="389" rx="16" fill="#1A1815" stroke="#36312A" stroke-width="1"/>
+  <text x="28" y="34" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="700" fill="#F0EAE0">Yunna Local-First Architecture</text>
+  <text x="255" y="34" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#A69C8E">Zero cloud relay · Read-only collectors · Node.js ≥ 24 built-in SQLite</text>
+
+  <!-- Column 1: Local & Direct Inputs -->
+  <rect x="24" y="56" width="222" height="306" rx="12" fill="#23201C" stroke="#3A342C" stroke-width="1"/>
+  <text x="40" y="80" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="11" font-weight="700" letter-spacing="0.6" fill="#D4B06A">1. LOCAL &amp; DIRECT SOURCES</text>
+
+  <rect x="38" y="96" width="194" height="34" rx="8" fill="#2B2722" stroke="#423C33"/>
+  <circle cx="54" cy="113" r="4" fill="#4DB6AC"/>
+  <text x="66" y="117" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="12" font-weight="600" fill="#F0EAE0">Claude Code / Desktop</text>
+
+  <rect x="38" y="138" width="194" height="34" rx="8" fill="#2B2722" stroke="#423C33"/>
+  <circle cx="54" cy="155" r="4" fill="#7FB3E6"/>
+  <text x="66" y="159" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="12" font-weight="600" fill="#F0EAE0">Codex CLI &amp; Desktop</text>
+
+  <rect x="38" y="180" width="194" height="34" rx="8" fill="#2B2722" stroke="#423C33"/>
+  <circle cx="54" cy="197" r="4" fill="#C48CC0"/>
+  <text x="66" y="201" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="12" font-weight="600" fill="#F0EAE0">Pi · Kimi · Antigravity</text>
+
+  <rect x="38" y="222" width="194" height="44" rx="8" fill="#2B2722" stroke="#E0A340" stroke-dasharray="4 3"/>
+  <circle cx="54" cy="239" r="4" fill="#E0A340"/>
+  <text x="66" y="243" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="12" font-weight="600" fill="#F0EAE0">OTLP HTTP/JSON</text>
+  <text x="66" y="258" font-family="'SFMono-Regular',Consolas,monospace" font-size="9.5" fill="#B5AA9B">POST /v1/traces (no proxy)</text>
+
+  <rect x="38" y="274" width="194" height="34" rx="8" fill="#2B2722" stroke="#423C33"/>
+  <circle cx="54" cy="291" r="4" fill="#9BC05A"/>
+  <text x="66" y="295" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="12" font-weight="600" fill="#F0EAE0">5-Format Offline Archives</text>
+
+  <text x="40" y="346" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="10.5" fill="#A69C8E">Read-only file tailing · Pluggable SDK</text>
+
+  <!-- Column 2: Local-First Core -->
+  <rect x="292" y="56" width="328" height="306" rx="12" fill="#23201C" stroke="#C89238" stroke-width="1.4"/>
+  <text x="308" y="80" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="11" font-weight="700" letter-spacing="0.6" fill="#E0A340">2. YUNNA LOCAL ENGINE (LOOPBACK)</text>
+
+  <rect x="308" y="96" width="296" height="58" rx="9" fill="#2B2722" stroke="#423C33"/>
+  <text x="322" y="116" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="12.5" font-weight="700" fill="#F0EAE0">Token &amp; Cache Normalizer</text>
+  <text x="322" y="134" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="11" fill="#C4B9A9">Net uncached input · Full-denominator hit rate</text>
+  <text x="322" y="148" font-family="'SFMono-Regular',Consolas,monospace" font-size="9.5" fill="#4DB6AC">No fabricated zeros · Dual-ledger split</text>
+
+  <rect x="308" y="168" width="296" height="72" rx="9" fill="#2B2722" stroke="#4DB6AC" stroke-width="1.2"/>
+  <text x="322" y="189" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="12.5" font-weight="700" fill="#F0EAE0">Local SQLite WAL Ledger</text>
+  <text x="322" y="206" font-family="'SFMono-Regular',Consolas,monospace" font-size="10.5" fill="#4DB6AC">~/.yunna/host.db (node:sqlite + FTS5)</text>
+  <rect x="322" y="214" width="128" height="19" rx="4" fill="#1F3247"/>
+  <text x="386" y="227" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="10" font-weight="600" fill="#9BC6EE">API Paid Ledger</text>
+  <rect x="458" y="214" width="134" height="19" rx="4" fill="#3B2E1B"/>
+  <text x="525" y="227" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="10" font-weight="600" fill="#E8BD73">Subscription Equiv.</text>
+
+  <rect x="308" y="254" width="296" height="58" rx="9" fill="#2B2722" stroke="#423C33"/>
+  <text x="322" y="274" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="12.5" font-weight="700" fill="#F0EAE0">Tailscale Hub ↔ Spoke Mesh Sync</text>
+  <text x="322" y="291" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="11" fill="#C4B9A9">Vector-clock delta sync across your own devices</text>
+  <text x="322" y="305" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="10.5" fill="#A69C8E">Cross-machine topic continuity &amp; fleet probes</text>
+
+  <text x="308" y="346" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="10.5" fill="#A69C8E">Zero runtime npm deps · Egress redaction boundary</text>
+
+  <!-- Column 3: Surfaces & Safeguards -->
+  <rect x="666" y="56" width="290" height="306" rx="12" fill="#23201C" stroke="#3A342C" stroke-width="1"/>
+  <text x="682" y="80" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="11" font-weight="700" letter-spacing="0.6" fill="#7FB3E6">3. SURFACES &amp; SAFEGUARDS</text>
+
+  <rect x="680" y="96" width="262" height="72" rx="9" fill="#2B2722" stroke="#7FB3E6" stroke-width="1.2"/>
+  <text x="694" y="116" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="12.5" font-weight="700" fill="#F0EAE0">Web Board &amp; Tauri v2 App</text>
+  <text x="694" y="134" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="11" fill="#C4B9A9">• Board, Project Flow &amp; 24h Waveform</text>
+  <text x="694" y="149" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="11" fill="#C4B9A9">• Spend &amp; Prompt Cache · Live SSE Stream</text>
+  <text x="694" y="162" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="10" fill="#4DB6AC">Bone Post / Night Desk · Zero idle polling</text>
+
+  <rect x="680" y="182" width="262" height="62" rx="9" fill="#2B2722" stroke="#4DB6AC" stroke-width="1.2"/>
+  <text x="694" y="202" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="12.5" font-weight="700" fill="#F0EAE0">Read-Only Recall MCP</text>
+  <text x="694" y="219" font-family="'SFMono-Regular',Consolas,monospace" font-size="10.5" fill="#4DB6AC">yunna-recall-mcp (secret-redacted)</text>
+  <text x="694" y="234" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="10.5" fill="#C4B9A9">History search, handoffs &amp; compute advice</text>
+
+  <rect x="680" y="258" width="262" height="58" rx="9" fill="#2B2722" stroke="#E0A340" stroke-dasharray="4 3"/>
+  <text x="694" y="278" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="12" font-weight="700" fill="#F0EAE0">Opt-In Bridge (Separate Binary)</text>
+  <text x="694" y="295" font-family="'SFMono-Regular',Consolas,monospace" font-size="10.5" fill="#E0A340">yunna-agy-bridge (isolated)</text>
+  <text x="694" y="309" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="10.5" fill="#C4B9A9">Quota-capped cloud runs + postflight</text>
+
+  <text x="682" y="346" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" font-size="10.5" fill="#A69C8E">Board &amp; Recall never mutate repos or keys</text>
+
+  <!-- Arrows -->
+  <line x1="246" y1="156" x2="290" y2="156" stroke="#E0A340" stroke-width="2" marker-end="url(#arrow-gold-d)"/>
+  <line x1="246" y1="244" x2="290" y2="204" stroke="#E0A340" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrow-gold-d)"/>
+  <line x1="620" y1="132" x2="664" y2="132" stroke="#7FB3E6" stroke-width="2" marker-end="url(#arrow-blue-d)"/>
+  <line x1="620" y1="212" x2="664" y2="212" stroke="#4DB6AC" stroke-width="2" marker-end="url(#arrow-teal-d)"/>
+  <line x1="620" y1="286" x2="664" y2="286" stroke="#E0A340" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrow-gold-d)"/>
+</svg>

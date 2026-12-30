@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="118" height="24" role="img" aria-label="Node.js 24+">
+  <title>Node.js: &gt;= 24</title>
+  <rect width="118" height="24" rx="6" fill="#EFECE3" stroke="#D9D2C1" stroke-width="1"/>
+  <rect x="56" y="1" width="61" height="22" rx="5" fill="#037D75"/>
+  <text x="29" y="16" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="11" font-weight="600" fill="#3B352D">node</text>
+  <text x="86" y="16" text-anchor="middle" font-family="'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace" font-size="11" font-weight="600" fill="#FBF9F4">&gt;= 24</text>
+</svg>

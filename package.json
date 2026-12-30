@@ -2,7 +2,7 @@
   "name": "yunna",
   "version": "0.2.0",
   "description": "Local-first, read-only multi-AI observability board with Tailscale cross-device topic continuity, live event trace stream, and spend & prompt cache analytics.",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "author": "MushoC",
   "repository": {
     "type": "git",

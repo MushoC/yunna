@@ -1,0 +1,55 @@
+name: Bug Report
+description: Report a bug in Yunna's collectors, board UI, cost/cache ledgers, Tailscale sync, or MCP server.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please **do not** paste real API keys, private Tailnet URLs, or personal file paths.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A concise description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected component
+      options:
+        - Collectors (Claude / Codex / Pi / Kimi / Antigravity / OTLP / Archive)
+        - Board UI & Project Flow
+        - Spend & Prompt Cache Analytics
+        - Event Stream / SSE / FTS5 Search
+        - Tailscale Hub / Spoke Sync
+        - Fleet / Storage Audit / Bridge
+        - Recall MCP (yunna-recall-mcp)
+        - Tauri Desktop App / Packaging
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start Yunna with ...
+        2. Open ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS, Node.js version (`node -v`), and Yunna version or commit SHA.
+      placeholder: "macOS 15.x, Node v24.x, Yunna v0.2.0"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs or error output
+      description: Optional sanitized console/server output.
+      render: shell

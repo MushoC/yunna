@@ -1,0 +1,27 @@
+name: Collector / Feature Request
+description: Propose a new AI tool collector (e.g., Cursor, OpenCode, Windsurf) or enhancement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Tool or capability
+      description: Which AI client/CLI or workflow capability should Yunna support?
+    validations:
+      required: true
+  - type: textarea
+    id: log_format
+    attributes:
+      label: Local log location & format (if proposing a collector)
+      description: Where does the tool store local logs/traces, and does it record token/cache fields? Please redact any private data.
+      placeholder: |
+        Path: ~/.example-agent/sessions/*.jsonl
+        Fields available: model, input_tokens, output_tokens, cache_read_tokens ...
+  - type: checkboxes
+    id: read_only
+    attributes:
+      label: Scope check
+      options:
+        - label: This fits Yunna's local-first, read-only observability focus (no cloud relay required).
+          required: true
