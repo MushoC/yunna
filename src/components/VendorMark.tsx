@@ -1,8 +1,10 @@
 import { formatTokens, formatToolLabel, formatUsd, routeColorVar, singleLine } from '../lib/format'
+import { useI18n } from '../lib/i18n'
 
 export function VendorBadge({ sourceApp, compact = false }: { sourceApp: string; compact?: boolean }) {
+  const { lang } = useI18n()
   const color = routeColorVar(sourceApp)
-  const label = singleLine(formatToolLabel(sourceApp), 48)
+  const label = singleLine(formatToolLabel(sourceApp, lang), 48)
   return (
     <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border bg-secondary/70 px-2 py-0.5 text-11 font-medium text-foreground">
       <span
@@ -22,17 +24,18 @@ export function LedgerPair({
   subUsd: number | null | undefined
   tokens?: number
 }) {
+  const { t } = useI18n()
   const short = (n: number | null | undefined) => n && n >= 10000
     ? `$${(n / 1000).toFixed(1)}K` : formatUsd(n)
   return (
     <span className="board-ledger" data-ledger="">
-      <span className="text-ledger-api" title={`API 实付 ${formatUsd(apiUsd)}`}>
-        <i className="bg-ledger-api" />API <b>{short(apiUsd)}</b>
+      <span className="text-ledger-api" title={`${t.common.apiPaid} ${formatUsd(apiUsd)}`}>
+        <i className="bg-ledger-api" />{t.common.apiShort} <b>{short(apiUsd)}</b>
       </span>
-      <span className="text-ledger-sub" title={`订阅折算 ${formatUsd(subUsd)}`}>
-        <i className="border border-ledger-sub" />订阅折算 <b>{short(subUsd)}</b>
+      <span className="text-ledger-sub" title={`${t.common.subEqv} ${formatUsd(subUsd)}`}>
+        <i className="border border-ledger-sub" />{t.common.subShort} <b>{short(subUsd)}</b>
       </span>
-      {tokens !== undefined && <span title={tokens.toLocaleString()}><b>{formatTokens(tokens)}</b> Token</span>}
+      {tokens !== undefined && <span title={tokens.toLocaleString()}><b>{formatTokens(tokens)}</b> {t.common.tokenUnit}</span>}
     </span>
   )
 }

@@ -11,6 +11,7 @@ import {
   inferVendorLabel,
   singleLine,
 } from '../lib/format'
+import { useI18n, type Locale, type Messages } from '../lib/i18n'
 import { dayClock } from '../lib/project-flow'
 import { yunnaApi, type TraceEventRow } from '../lib/stream-client'
 import type { EventFocus } from './ProjectFlow'
@@ -73,45 +74,45 @@ interface StepSemantics {
   inlineTools: string | null
 }
 
-function classifyStepSemantics(ev: TraceEventRow, attrs: ParsedAttrs): StepSemantics {
+function classifyStepSemantics(ev: TraceEventRow, attrs: ParsedAttrs, lang: Locale, t: Messages): StepSemantics {
   const sum = (ev.summary_text || '').trim()
   const hasHumanSum = Boolean(sum && !ULID_LIKE_RE.test(sum))
   const toolMatch = INLINE_TOOL_RE.exec(sum)
   const inlineTools = toolMatch ? toolMatch[1].trim() : null
 
   if (ev.status === 'error') {
-    return { label: formatStepKind(ev.kind), tone: 'error', inlineTools }
+    return { label: formatStepKind(ev.kind, lang), tone: 'error', inlineTools }
   }
   if (ev.kind === 'turn.user') {
     if (hasHumanSum || attrs.promptPreview) {
-      return { label: '用户提问', tone: 'prompt', inlineTools: null }
+      return { label: t.events.sem.prompt, tone: 'prompt', inlineTools: null }
     }
-    return { label: '工具回传', tone: 'plumbing', inlineTools: null }
+    return { label: t.events.sem.toolReturn, tone: 'plumbing', inlineTools: null }
   }
   if (ev.kind === 'turn.assistant') {
     if (inlineTools || attrs.toolName) {
-      return { label: '工具调用', tone: 'tool', inlineTools }
+      return { label: t.events.sem.toolCall, tone: 'tool', inlineTools }
     }
     if (hasHumanSum) {
-      return { label: '助手响应', tone: 'llm', inlineTools: null }
+      return { label: t.events.sem.assistant, tone: 'llm', inlineTools: null }
     }
-    return { label: '思维块', tone: 'plumbing', inlineTools: null }
+    return { label: t.events.sem.thinking, tone: 'plumbing', inlineTools: null }
   }
   if (ev.kind === 'llm.call') {
-    return { label: '模型推理', tone: 'llm', inlineTools: null }
+    return { label: t.events.sem.llmCall, tone: 'llm', inlineTools: null }
   }
   if (ev.kind.startsWith('tool.')) {
-    return { label: formatStepKind(ev.kind), tone: 'tool', inlineTools }
+    return { label: formatStepKind(ev.kind, lang), tone: 'tool', inlineTools }
   }
-  return { label: formatStepKind(ev.kind), tone: 'plumbing', inlineTools }
+  return { label: formatStepKind(ev.kind, lang), tone: 'plumbing', inlineTools }
 }
 
-function humanizeStepDetail(ev: TraceEventRow, attrs: ParsedAttrs, insideGroup = false): string {
+function humanizeStepDetail(ev: TraceEventRow, attrs: ParsedAttrs, lang: Locale, t: Messages, insideGroup = false): string {
   const sum = (ev.summary_text || '').trim()
-  const sem = classifyStepSemantics(ev, attrs)
+  const sem = classifyStepSemantics(ev, attrs, lang, t)
   if (sem.inlineTools) {
     const target = attrs.command ?? attrs.filePath ?? ''
-    return singleLine(target ? `${sem.inlineTools} · ${target}` : `调用 ${sem.inlineTools}`, 180)
+    return singleLine(target ? `${sem.inlineTools} · ${target}` : t.events.sem.callTool(sem.inlineTools), 180)
   }
   if (sum && !ULID_LIKE_RE.test(sum)) {
     const parts: string[] = [sum]
@@ -121,15 +122,15 @@ function humanizeStepDetail(ev: TraceEventRow, attrs: ParsedAttrs, insideGroup =
   }
   if (attrs.toolName) {
     const target = attrs.command ?? attrs.filePath ?? ''
-    return singleLine(target ? `${attrs.toolName} · ${target}` : `调用 ${attrs.toolName}`, 180)
+    return singleLine(target ? `${attrs.toolName} · ${target}` : t.events.sem.callTool(attrs.toolName), 180)
   }
   if (attrs.promptPreview) return singleLine(attrs.promptPreview, 180)
   if (ev.kind === 'llm.call' && (ev.model || ev.session_model)) {
     const tokIn = (ev.tokens_in ?? 0) + (ev.tokens_cache_rd ?? 0) + (ev.tokens_cache_wr ?? 0)
-    return singleLine(`${ev.model || ev.session_model} · 输入 ${formatTokens(tokIn)} / 输出 ${formatTokens(ev.tokens_out)}`, 180)
+    return singleLine(t.events.sem.modelTokens(ev.model || ev.session_model || '', formatTokens(tokIn), formatTokens(ev.tokens_out)), 180)
   }
-  if (ev.kind === 'turn.user') return '工具执行结果回传上下文'
-  if (ev.kind === 'turn.assistant') return '内部推理思维块'
+  if (ev.kind === 'turn.user') return t.events.sem.toolContextReturn
+  if (ev.kind === 'turn.assistant') return t.events.sem.internalThinking
   if (!insideGroup && ev.session_title) return singleLine(`${sem.label} · ${ev.session_title}`, 180)
   return sem.label
 }
@@ -163,7 +164,7 @@ interface AttributedGroup {
 
 const GROUP_STEP_PAGE = 50
 
-function buildFlowSummary(steps: TraceEventRow[]): string {
+function buildFlowSummary(steps: TraceEventRow[], t: Messages): string {
   let prompts = 0
   let llmCalls = 0
   let toolCalls = 0
@@ -178,14 +179,15 @@ function buildFlowSummary(steps: TraceEventRow[]): string {
     }
   }
   const parts: string[] = []
-  if (prompts > 0) parts.push(`提问 ${prompts}`)
-  if (llmCalls > 0) parts.push(`推理 ${llmCalls}`)
-  if (toolCalls > 0) parts.push(`工具 ${toolCalls}`)
-  if (parts.length === 0) parts.push(`${steps.length} 步`)
+  if (prompts > 0) parts.push(t.events.flowSummary.prompts(prompts))
+  if (llmCalls > 0) parts.push(t.events.flowSummary.llm(llmCalls))
+  if (toolCalls > 0) parts.push(t.events.flowSummary.tools(toolCalls))
+  if (parts.length === 0) parts.push(t.events.flowSummary.steps(steps.length))
   return parts.join(' · ')
 }
 
 export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, onFocus }: EventStreamPageProps) {
+  const { lang, t } = useI18n()
   const [viewMode, setViewMode] = useState<'grouped' | 'timeline'>('grouped')
   const [historyEvents, setHistoryEvents] = useState<TraceEventRow[]>([])
   const [loading, setLoading] = useState(false)
@@ -337,7 +339,7 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
       const chronological = [...b.steps].sort((a, c) => (a.ts_ms || 0) - (c.ts_ms || 0))
       const sortedModels = [...b.modelCounts.entries()].sort((a, c) => c[1] - a[1]).map(([m]) => m)
       const primaryModel = sortedModels[0] ?? null
-      const vendor = inferVendorLabel(b.provider, primaryModel, b.sourceApp)
+      const vendor = inferVendorLabel(b.provider, primaryModel, b.sourceApp, lang)
 
       let tokIn = 0
       let tokOut = 0
@@ -370,11 +372,12 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
       const hitRate = totalInput > 0 && (cacheRd > 0 || cacheWr > 0) ? cacheRd / totalInput : null
       const firstStep = chronological[0]
       const lastStep = chronological[chronological.length - 1]
+      const sessionLabel = t.common.sessionSuffix(formatToolLabel(b.sourceApp, lang))
       const title = singleLine(
         focus?.title
           || b.explicitTitle
           || b.fallbackTitle
-          || (b.project ? `${b.project} · ${formatToolLabel(b.sourceApp)} 会话` : `${formatToolLabel(b.sourceApp)} 会话`),
+          || (b.project ? `${b.project} · ${sessionLabel}` : sessionLabel),
         110,
       )
 
@@ -402,12 +405,12 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
         apiCostUsd: apiUsd,
         estSubCostUsd: estSubUsd,
         totalDurationMs: durMs,
-        flowSummary: buildFlowSummary(chronological),
+        flowSummary: buildFlowSummary(chronological, t),
       })
     }
 
     return out.sort((a, c) => c.latestTsMs - a.latestTsMs)
-  }, [displayedEvents, viewMode, focus])
+  }, [displayedEvents, viewMode, focus, lang, t])
 
   const toolOptions = useMemo(() => {
     const set = new Set<string>(['claude_code', 'codex_cli', 'kimi_cli', 'pi_cli', 'antigravity'])
@@ -422,22 +425,22 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-1">
-          <h1 className="shrink-0 text-20 font-semibold tracking-tight text-foreground">事件流</h1>
+          <h1 className="shrink-0 text-20 font-semibold tracking-tight text-foreground">{t.events.title}</h1>
           <span className="font-mono text-11 text-muted-foreground">
-            {paused ? '已暂停' : liveConnected ? '实时' : '重连中'}
+            {paused ? t.events.paused : liveConnected ? t.events.live : t.events.reconnecting}
             {' · '}
-            {viewMode === 'grouped' ? `${groups.length} 组对话 / ${displayedEvents.length}${focus && older ? '+' : ''} 步` : `${displayedEvents.length} 条`}
+            {viewMode === 'grouped' ? t.events.groupedCount(groups.length, displayedEvents.length, Boolean(focus && older)) : t.events.timelineCount(displayedEvents.length)}
           </span>
-          {focus && <button type="button" onClick={() => onFocus(null)} aria-label="显示全部会话" title={singleLine(focus.title, 200)}
+          {focus && <button type="button" onClick={() => onFocus(null)} aria-label={t.events.showAllSessions} title={singleLine(focus.title, 200)}
             className="inline-flex min-w-0 max-w-xs items-center gap-1.5 self-center rounded-full border border-primary/40 bg-primary/10 px-2.5 py-0.5 text-11 text-foreground hover:bg-primary/20">
-            <span className="truncate">{singleLine(focus.title, 60) || '单个会话'}</span>
-            {focus.until_ms !== null && <span className="shrink-0 font-mono text-muted-foreground">只到 {dayClock(focus.until_ms, Date.now())}</span>}
+            <span className="truncate">{singleLine(focus.title, 60) || t.events.singleSession}</span>
+            {focus.until_ms !== null && <span className="shrink-0 font-mono text-muted-foreground">{t.events.untilClock(dayClock(focus.until_ms, Date.now(), undefined, lang))}</span>}
             <X className="h-3 w-3 shrink-0" />
           </button>}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-md border border-border bg-card p-0.5 text-12" role="group" aria-label="事件流视图">
+          <div className="inline-flex rounded-md border border-border bg-card p-0.5 text-12" role="group" aria-label={t.events.viewAria}>
             <button
               type="button"
               aria-pressed={viewMode === 'grouped'}
@@ -446,7 +449,7 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
                 viewMode === 'grouped' ? 'bg-secondary font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              按对话归因
+              {t.events.viewGrouped}
             </button>
             <button
               type="button"
@@ -456,7 +459,7 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
                 viewMode === 'timeline' ? 'bg-secondary font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              逐条时间线
+              {t.events.viewTimeline}
             </button>
           </div>
 
@@ -466,7 +469,7 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-12 font-medium text-foreground hover:bg-secondary"
           >
             {paused ? <Play className="h-3.5 w-3.5 text-ok" /> : <Pause className="h-3.5 w-3.5 text-primary" />}
-            <span>{paused ? '继续' : '暂停'}</span>
+            <span>{paused ? t.events.resume : t.events.pause}</span>
           </button>
           <button
             type="button"
@@ -475,7 +478,7 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-12 font-medium text-foreground hover:bg-secondary"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>刷新</span>
+            <span>{t.common.refresh}</span>
           </button>
         </div>
       </div>
@@ -490,8 +493,8 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
               setSearchQuery(e.target.value)
               if (!e.target.value.trim()) setSearchResults(null)
             }}
-            aria-label="搜索事件"
-            placeholder="搜索对话标题、内容、模型或工具"
+            aria-label={t.events.searchAria}
+            placeholder={t.events.searchPlaceholder}
             className="w-full rounded-md border border-border bg-background py-1.5 pl-8 pr-8 text-12 text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
           />
           {searchResults !== null && (
@@ -506,34 +509,34 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
         </form>
 
         <SelectPopover
-          ariaLabel="筛选工具"
+          ariaLabel={t.events.filterTool}
           value={filterTool}
           onChange={setFilterTool}
           options={[
-            { value: '', label: '全部工具' },
-            ...toolOptions.map(t => ({ value: t, label: singleLine(formatToolLabel(t), 32) })),
+            { value: '', label: t.events.allTools },
+            ...toolOptions.map(tl => ({ value: tl, label: singleLine(formatToolLabel(tl, lang), 32) })),
           ]}
         />
 
         <SelectPopover
-          ariaLabel="筛选设备"
+          ariaLabel={t.events.filterHost}
           value={filterHost}
           onChange={setFilterHost}
           options={[
-            { value: '', label: '全部设备' },
+            { value: '', label: t.events.allHosts },
             ...knownHosts.map(h => ({ value: h, label: singleLine(h, 32) })),
           ]}
         />
 
         <SelectPopover
-          ariaLabel="筛选状态"
+          ariaLabel={t.events.filterStatus}
           value={filterStatus}
           onChange={setFilterStatus}
           alignRight
           options={[
-            { value: '', label: '全部状态' },
-            { value: 'ok', label: '正常' },
-            { value: 'error', label: '异常' },
+            { value: '', label: t.events.allStatus },
+            { value: 'ok', label: t.events.statusOk },
+            { value: 'error', label: t.events.statusError },
           ]}
         />
       </div>
@@ -541,10 +544,10 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
       {/* Main Content: Grouped Attribution Cards vs Raw Timeline */}
       {displayedEvents.length === 0 ? (
         <div className="rounded-lg border border-border bg-card px-6 py-10 text-center text-13 text-muted-foreground">
-          {searchResults !== null ? '未找到匹配事件' : '暂无事件记录'}
+          {searchResults !== null ? t.events.noSearchHits : t.events.noEvents}
         </div>
       ) : viewMode === 'grouped' ? (
-        <div className="space-y-2.5" role="list" aria-label="按对话归因的事件组">
+        <div className="space-y-2.5" role="list" aria-label={t.events.groupsAria}>
           {groups.map(group => {
             const open = expandedGroupKey === group.key
             const limit = groupStepLimits[group.key] ?? GROUP_STEP_PAGE
@@ -605,10 +608,10 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
                   {/* Second Metadata Line: Steps + Flow + Host + Cache + Spend/Tokens */}
                   <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 pl-6 text-11 text-muted-foreground">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-foreground/85">{group.steps.length}{focus && older ? '+' : ''} 步</span>
+                      <span className="font-mono text-foreground/85">{t.events.stepsCount(group.steps.length, Boolean(focus && older))}</span>
                       <span>·</span>
                       <span>{group.flowSummary}</span>
-                      {hasErr && <span className="text-destructive">· {group.errorCount} 步异常</span>}
+                      {hasErr && <span className="text-destructive">· {t.events.errorSteps(group.errorCount)}</span>}
                       {group.hosts.length > 0 && (
                         <span className="inline-flex items-center gap-1 rounded bg-secondary/65 px-1.5 py-0.5 font-mono">
                           <Laptop className="h-3 w-3" />
@@ -622,10 +625,10 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
 
                     <div className="flex items-center gap-3 font-mono tabular-nums">
                       {group.cacheHitRate !== null && (
-                        <span>命中 <b className="text-foreground">{formatPercent(group.cacheHitRate)}</b></span>
+                        <span>{t.events.hit} <b className="text-foreground">{formatPercent(group.cacheHitRate)}</b></span>
                       )}
                       {group.totalTokensIn + group.totalTokensOut > 0 && (
-                        <span>{formatTokens(group.totalTokensIn + group.totalTokensOut)} Token</span>
+                        <span>{formatTokens(group.totalTokensIn + group.totalTokensOut)} {t.common.tokenUnit}</span>
                       )}
                       {group.apiCostUsd > 0 && (
                         <span className="text-ledger-api">{formatUsd(group.apiCostUsd)}</span>
@@ -643,24 +646,24 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
                     {/* Group Attribution Summary Header */}
                     <div className="grid grid-cols-2 gap-2 rounded-lg border border-border/70 bg-card/80 px-3.5 py-2.5 font-mono text-11 tabular-nums sm:grid-cols-4">
                       <div>
-                        <span className="text-muted-foreground">时间跨度 </span>
+                        <span className="text-muted-foreground">{t.events.timeSpan} </span>
                         <span className="text-foreground">{formatClock(group.firstTsMs)} – {formatClock(group.latestTsMs)}</span>
                       </div>
                       <div>
-                        <span className="text-muted-foreground">模型 </span>
+                        <span className="text-muted-foreground">{t.events.models} </span>
                         <span className="text-foreground">{group.models.join(', ') || '—'}</span>
                       </div>
                       <div>
-                        <span className="text-muted-foreground">输入 / 缓存读 </span>
+                        <span className="text-muted-foreground">{t.events.inCacheRd} </span>
                         <span className="text-foreground">{formatTokens(group.totalTokensIn)} / {formatTokens(group.totalCacheRd)}</span>
                       </div>
                       <div>
-                        <span className="text-muted-foreground">输出 / 累计耗时 </span>
+                        <span className="text-muted-foreground">{t.events.outDur} </span>
                         <span className="text-foreground">{formatTokens(group.totalTokensOut)} / {group.totalDurationMs > 0 ? formatDurationMs(group.totalDurationMs) : '—'}</span>
                       </div>
                       {group.cwd && (
                         <div className="col-span-2 truncate text-muted-foreground sm:col-span-4" title={group.cwd}>
-                          工作目录 <span className="text-foreground/90">{group.cwd}</span>
+                          {t.events.cwd} <span className="text-foreground/90">{group.cwd}</span>
                         </div>
                       )}
                     </div>
@@ -674,7 +677,7 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
                         }}
                         className="w-full rounded-md border border-border bg-card py-1.5 text-center text-12 text-muted-foreground hover:bg-secondary hover:text-foreground"
                       >
-                        {focus && older ? '显示更早的步骤' : `显示更早的 ${Math.min(GROUP_STEP_PAGE, hiddenCount)} 步（共隐藏 ${hiddenCount} 步）`}
+                        {focus && older ? t.events.showOlder : t.events.showOlderCount(Math.min(GROUP_STEP_PAGE, hiddenCount), hiddenCount)}
                       </button>
                     )}
 
@@ -720,11 +723,12 @@ const DetailedStepCard = memo(function DetailedStepCard({
   open: boolean
   onToggle: (id: string | null) => void
 }) {
+  const { lang, t } = useI18n()
   const attrs = useMemo(() => parseEventAttrs(ev.attrs_json), [ev.attrs_json])
-  const sem = useMemo(() => classifyStepSemantics(ev, attrs), [ev, attrs])
-  const detail = useMemo(() => humanizeStepDetail(ev, attrs, true), [ev, attrs])
+  const sem = useMemo(() => classifyStepSemantics(ev, attrs, lang, t), [ev, attrs, lang, t])
+  const detail = useMemo(() => humanizeStepDetail(ev, attrs, lang, t, true), [ev, attrs, lang, t])
   const model = ev.model || ev.session_model
-  const vendor = inferVendorLabel(ev.provider, model, ev.source_app)
+  const vendor = inferVendorLabel(ev.provider, model, ev.source_app, lang)
   const cost = (typeof ev.cost_usd === 'number' && ev.cost_usd > 0) ? ev.cost_usd : (ev.est_cost_usd ?? null)
   const isSub = ev.billing_source !== 'api'
   const hasUsage = Boolean(ev.tokens_in || ev.tokens_out || ev.tokens_cache_rd || ev.tokens_cache_wr || ev.duration_ms || cost)
@@ -778,18 +782,18 @@ const DetailedStepCard = memo(function DetailedStepCard({
 
         {hasUsage && (
           <div className="flex flex-wrap items-center gap-3 pl-5 font-mono text-11 tabular-nums text-muted-foreground">
-            {ev.duration_ms != null && <span>耗时 {formatDurationMs(ev.duration_ms)}</span>}
-            {ev.tokens_in != null && <span>净入 {formatTokens(ev.tokens_in)}</span>}
+            {ev.duration_ms != null && <span>{t.events.dur} {formatDurationMs(ev.duration_ms)}</span>}
+            {ev.tokens_in != null && <span>{t.events.netIn} {formatTokens(ev.tokens_in)}</span>}
             {ev.tokens_cache_rd != null && ev.tokens_cache_rd > 0 && (
-              <span className="text-ok">缓存读 {formatTokens(ev.tokens_cache_rd)}</span>
+              <span className="text-ok">{t.events.cacheRd} {formatTokens(ev.tokens_cache_rd)}</span>
             )}
             {ev.tokens_cache_wr != null && ev.tokens_cache_wr > 0 && (
-              <span>缓存写 {formatTokens(ev.tokens_cache_wr)}</span>
+              <span>{t.events.cacheWr} {formatTokens(ev.tokens_cache_wr)}</span>
             )}
             {ev.tokens_out != null && (
               <span>
-                输出 {formatTokens(ev.tokens_out)}
-                {ev.tokens_reasoning ? ` (推理 ${formatTokens(ev.tokens_reasoning)})` : ''}
+                {t.events.out} {formatTokens(ev.tokens_out)}
+                {ev.tokens_reasoning ? ` (${t.events.reasoning(formatTokens(ev.tokens_reasoning))})` : ''}
               </span>
             )}
             {cost !== null && (
@@ -807,6 +811,7 @@ const DetailedStepCard = memo(function DetailedStepCard({
 })
 
 function RawEventPayload({ ev }: { ev: TraceEventRow }) {
+  const { lang, t } = useI18n()
   const formattedJson = useMemo(() => {
     if (!ev.attrs_json || ev.attrs_json === '{}') return null
     try {
@@ -820,14 +825,14 @@ function RawEventPayload({ ev }: { ev: TraceEventRow }) {
   return (
     <div className="event-detail min-w-0 border-t border-border/60 bg-background/70 px-4 py-3 font-mono text-11">
       <div className="event-fields grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-4">
-        <div>厂商 {inferVendorLabel(ev.provider, ev.model || ev.session_model, ev.source_app)}</div>
-        <div>模型 {singleLine(ev.model || ev.session_model, 120) || '—'}</div>
-        <div>计费 {ev.billing_source === 'subscription' ? '订阅折算' : ev.billing_source === 'api' ? 'API 实付' : (singleLine(ev.billing_source, 48) || '—')}</div>
-        <div>项目 {singleLine(ev.resolved_project || ev.project_id, 120) || '—'}</div>
-        <div>净输入 {formatTokens(ev.tokens_in)}</div>
-        <div>缓存读 {formatTokens(ev.tokens_cache_rd)}</div>
-        <div>缓存写 {formatTokens(ev.tokens_cache_wr)}</div>
-        <div>输出/推理 {formatTokens(ev.tokens_out)} / {formatTokens(ev.tokens_reasoning)}</div>
+        <div>{t.events.vendor} {inferVendorLabel(ev.provider, ev.model || ev.session_model, ev.source_app, lang)}</div>
+        <div>{t.events.model} {singleLine(ev.model || ev.session_model, 120) || '—'}</div>
+        <div>{t.events.billing} {ev.billing_source === 'subscription' ? t.common.subEqv : ev.billing_source === 'api' ? t.common.apiPaid : (singleLine(ev.billing_source, 48) || '—')}</div>
+        <div>{t.events.project} {singleLine(ev.resolved_project || ev.project_id, 120) || '—'}</div>
+        <div>{t.events.netInFull} {formatTokens(ev.tokens_in)}</div>
+        <div>{t.events.cacheRd} {formatTokens(ev.tokens_cache_rd)}</div>
+        <div>{t.events.cacheWr} {formatTokens(ev.tokens_cache_wr)}</div>
+        <div>{t.events.outReasoning} {formatTokens(ev.tokens_out)} / {formatTokens(ev.tokens_reasoning)}</div>
       </div>
       <dl className="event-ids mt-3 grid min-w-0 gap-x-3 gap-y-1 text-muted-foreground">
         {(['trace_id', 'span_id', 'parent_span_id', 'session_id'] as const).map(field => (
@@ -849,9 +854,10 @@ function RawEventPayload({ ev }: { ev: TraceEventRow }) {
 const EventRow = memo(function EventRow({ ev, open, toggle }: {
   ev: TraceEventRow; open: boolean; toggle: (id: string | null) => void
 }) {
+  const { lang, t } = useI18n()
   const attrs = useMemo(() => parseEventAttrs(ev.attrs_json), [ev.attrs_json])
-  const sem = useMemo(() => classifyStepSemantics(ev, attrs), [ev, attrs])
-  const detail = useMemo(() => humanizeStepDetail(ev, attrs, false), [ev, attrs])
+  const sem = useMemo(() => classifyStepSemantics(ev, attrs, lang, t), [ev, attrs, lang, t])
+  const detail = useMemo(() => humanizeStepDetail(ev, attrs, lang, t, false), [ev, attrs, lang, t])
   const titlePrefix = ev.session_title ? `${singleLine(ev.session_title, 42)} · ` : ''
   const summary = singleLine(`${titlePrefix}${detail}`, 180)
   const kindLabel = sem.label
@@ -870,7 +876,7 @@ const EventRow = memo(function EventRow({ ev, open, toggle }: {
         <span className="event-summary truncate" title={summary}>{summary}</span>
         <span className="event-ledger font-mono text-11 tabular-nums">
           <span className="truncate text-muted-foreground">
-            {ev.tokens_cache_rd ? `缓存 ${formatTokens(ev.tokens_cache_rd)}` : formatTokens(ev.tokens_in)}
+            {ev.tokens_cache_rd ? `${t.events.cacheShort} ${formatTokens(ev.tokens_cache_rd)}` : formatTokens(ev.tokens_in)}
           </span>
           <span className="truncate">{cost !== null ? (ev.billing_source === 'api' ? formatUsd(cost) : `≈${formatUsd(cost)}`) : '—'}</span>
         </span>

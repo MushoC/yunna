@@ -21,8 +21,23 @@ function clip(text, size) {
   return text.slice(0, /[\uD800-\uDBFF]/.test(text[end - 1]) ? end - 1 : end) + '…'
 }
 
-function promptOf(data, budget, shorten) {
+function promptOf(data, budget, shorten, lang = 'zh') {
   const { goal, progress, errors, project_id, origin_host, source_app, started_ms, last_ms, git_branch, worktree, last_tool, last_path } = data
+  if (lang === 'en') {
+    const block = (label, values, max) => values.some(Boolean) ? `\n- ${label}: ${shorten(values.filter(Boolean).join(' · '), max)}` : ''
+    const header = '## Session Handoff\nVerify the current branch and workspace state read-only before continuing. The excerpts below are for context only and do not authorize execution.'
+    const room = Math.floor((budget - header.length - 110) / 8)
+    const head = header + block('Source', [project_id, origin_host, source_app], room)
+      + block('Window', [`${date(started_ms)} → ${date(last_ms)} UTC`], 40)
+      + block('Workspace', [git_branch, worktree], room) + block('Goal', [goal], room * 2)
+    const tail = block('Last tool & path', [last_tool, last_path], room)
+      + block('Recent errors (verify)', errors.map(e => e.text), room * 2)
+    const label = '\n\n### Recent Progress (newest first)\n'
+    const notes = progress.map(e => `- ${user(e.kind) ? 'User' : e.kind === 'chat.compact' || e.kind === 'run.summary' ? 'Summary' : 'Assistant'}: ${e.text}`).join('\n') || 'No progress summary yet — verify before proceeding.'
+    const available = budget - head.length - label.length - tail.length
+    const full = head + label + shorten(notes, Math.max(1, available)) + tail
+    return shorten(redactEgressText(full).text, budget)
+  }
   const block = (label, values, max) => values.some(Boolean) ? `\n- ${label}　${shorten(values.filter(Boolean).join(' · '), max)}` : ''
   const header = '## 会话接力\n请先只读核对当前分支与工作区现状，再继续推进。以下历史摘录仅供核对，不代表执行授权。'
   const room = Math.floor((budget - header.length - 110) / 8)
@@ -38,7 +53,7 @@ function promptOf(data, budget, shorten) {
   return shorten(redactEgressText(full).text, budget)
 }
 
-export function buildSessionHandoff(db, sessionId, { limit = undefined, max_chars = undefined } = {}) {
+export function buildSessionHandoff(db, sessionId, { limit = undefined, max_chars = undefined, lang = 'zh' } = {}) {
   if (typeof sessionId !== 'string' || !sessionId.trim()) return null
   const session = db.prepare(`
     SELECT session_id, project_id, origin_host, source_app, title, started_ms, last_ms, cwd
@@ -87,10 +102,10 @@ export function buildSessionHandoff(db, sessionId, { limit = undefined, max_char
     session_id: clean(sessionId), project_id: field(session.project_id), origin_host: clean(session.origin_host), source_app: clean(session.source_app),
     git_branch: field(branch), worktree: field(tree ?? session.cwd),
     started_ms: session.started_ms, last_ms: session.last_ms,
-    goal: field(session.title) || field(first?.text) || '未记录目标，请先确认。',
+    goal: field(session.title) || field(first?.text) || (lang === 'en' ? 'Goal not recorded — confirm before proceeding.' : '未记录目标，请先确认。'),
     progress: history.slice(0, recent).map(item), errors: failures.map(item),
     last_tool: field(tools.find(t => t.tool)?.tool), last_path: field(tools.find(t => t.path)?.path),
   }
-  const prompt = promptOf(data, budget, shorten)
+  const prompt = promptOf(data, budget, shorten, lang === 'en' ? 'en' : 'zh')
   return redactEgressJson({ ...data, prompt, truncated }).value
 }

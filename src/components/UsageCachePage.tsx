@@ -1,28 +1,20 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ChevronDown, ChevronRight, FolderGit2, Info, RefreshCw, Sparkles } from 'lucide-react'
 import { formatPercent, formatTokens, formatUsd } from '../lib/format'
+import { displayProject, useI18n } from '../lib/i18n'
 import { yunnaApi, type CacheBucketMetrics, type UsageCacheResponse } from '../lib/stream-client'
 import { VendorBadge } from './VendorMark'
 
-const DAY_OPTIONS = [
-  { label: '近 7 天', days: 7 },
-  { label: '近 30 天', days: 30 },
-  { label: '近 90 天', days: 90 },
-] as const
+const DAY_CHOICES = [7, 30, 90] as const
 
-const LINE_METRICS = [
-  { id: 'hit', label: '命中率' },
-  { id: 'tokens', label: '输入量' },
-  { id: 'savings', label: '缓存省费' },
-] as const
-
-type LineMetricId = (typeof LINE_METRICS)[number]['id']
+type LineMetricId = 'hit' | 'tokens' | 'savings'
 type DayRow = CacheBucketMetrics & { day: string }
 
 const TOP_FAMILIES_LIMIT = 6
 const MIN_CHART_WIDTH = 440
 
 function DailyLineChart({ rows, metric }: { rows: DayRow[]; metric: LineMetricId }) {
+  const { t } = useI18n()
   const [activeIdx, setActiveIdx] = useState<number | null>(null)
 
   const container = useRef<HTMLDivElement>(null)
@@ -107,14 +99,14 @@ function DailyLineChart({ rows, metric }: { rows: DayRow[]; metric: LineMetricId
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-secondary/45 px-3 py-1.5 font-mono text-11">
           <span className="font-medium text-foreground">{current.row.day}</span>
           <div className="flex flex-wrap items-center gap-3 text-muted-foreground">
-            <span>命中 <b className="text-foreground">{formatPercent(current.row.cache_hit_rate)}</b></span>
-            <span>总输入 <b className="text-foreground">{formatTokens(current.row.total_input_tokens)}</b></span>
-            <span>缓存读 {formatTokens(current.row.tokens_cache_rd)}</span>
+            <span>{t.usage.dayHit} <b className="text-foreground">{formatPercent(current.row.cache_hit_rate)}</b></span>
+            <span>{t.usage.dayTotalIn} <b className="text-foreground">{formatTokens(current.row.total_input_tokens)}</b></span>
+            <span>{t.usage.cacheRd} {formatTokens(current.row.tokens_cache_rd)}</span>
             {current.row.net_savings_usd !== null && (
-              <span className="text-ok">省 {formatUsd(current.row.net_savings_usd)}</span>
+              <span className="text-ok">{t.usage.saved(formatUsd(current.row.net_savings_usd))}</span>
             )}
             {current.row.sub_cost_usd > 0 && (
-              <span className="text-ledger-sub">折算 ≈{formatUsd(current.row.sub_cost_usd)}</span>
+              <span className="text-ledger-sub">{t.usage.dayEqv} ≈{formatUsd(current.row.sub_cost_usd)}</span>
             )}
           </div>
         </div>
@@ -126,7 +118,7 @@ function DailyLineChart({ rows, metric }: { rows: DayRow[]; metric: LineMetricId
           height={chart.H}
           className="block select-none"
           role="img"
-          aria-label="近 14 日趋势折线图"
+          aria-label={t.usage.chartAria}
           onMouseLeave={() => setActiveIdx(null)}
         >
           <defs>
@@ -233,6 +225,7 @@ function DailyLineChart({ rows, metric }: { rows: DayRow[]; metric: LineMetricId
 }
 
 export const UsageCachePage = memo(function UsageCachePage() {
+  const { lang, t } = useI18n()
   const [days, setDays] = useState(30)
   const [data, setData] = useState<UsageCacheResponse | null>(null)
   const [loading, setLoading] = useState(false)
@@ -243,10 +236,10 @@ export const UsageCachePage = memo(function UsageCachePage() {
   const [showAllModels, setShowAllModels] = useState(false)
   const [expandedFamilies, setExpandedFamilies] = useState<Record<string, boolean>>({})
 
-  const load = async (targetDays = days) => {
+  const load = async (targetDays = days, targetLang = lang) => {
     setLoading(true)
     try {
-      const res = await yunnaApi.getUsageSummary(targetDays)
+      const res = await yunnaApi.getUsageSummary(targetDays, undefined, targetLang)
       setData(res)
     } finally {
       setLoading(false)
@@ -254,18 +247,24 @@ export const UsageCachePage = memo(function UsageCachePage() {
   }
 
   useEffect(() => {
-    void load(days)
-  }, [days])
+    void load(days, lang)
+  }, [days, lang])
 
   const handleRefreshPricing = async () => {
     setRefreshingPrice(true)
     try {
       await yunnaApi.refreshPricing()
-      await load(days)
+      await load(days, lang)
     } finally {
       setRefreshingPrice(false)
     }
   }
+
+  const lineMetrics: ReadonlyArray<{ id: LineMetricId; label: string }> = [
+    { id: 'hit', label: t.usage.metricHit },
+    { id: 'tokens', label: t.usage.metricTokens },
+    { id: 'savings', label: t.usage.metricSavings },
+  ]
 
   const totals = data?.totals
   const families = data?.by_model_family ?? []
@@ -285,20 +284,20 @@ export const UsageCachePage = memo(function UsageCachePage() {
     <div className="space-y-5">
       {/* Clean Header (Zero Lecture Subtitle) */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-20 font-semibold tracking-tight text-foreground">花费与缓存</h1>
+        <h1 className="text-20 font-semibold tracking-tight text-foreground">{t.usage.title}</h1>
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-md border border-border bg-card p-0.5">
-            {DAY_OPTIONS.map(opt => (
+            {DAY_CHOICES.map(d => (
               <button
-                key={opt.days}
-                onClick={() => setDays(opt.days)}
+                key={d}
+                onClick={() => setDays(d)}
                 className={`rounded px-2.5 py-1 text-12 transition-colors ${
-                  days === opt.days
+                  days === d
                     ? 'bg-secondary font-medium text-foreground'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                {opt.label}
+                {t.usage.days(d)}
               </button>
             ))}
           </div>
@@ -308,7 +307,7 @@ export const UsageCachePage = memo(function UsageCachePage() {
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-12 font-medium text-foreground hover:bg-secondary"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshingPrice ? 'animate-spin' : ''}`} />
-            <span>更新单价</span>
+            <span>{t.usage.refreshPrices}</span>
           </button>
         </div>
       </div>
@@ -318,7 +317,7 @@ export const UsageCachePage = memo(function UsageCachePage() {
         <div className="rounded-lg border border-border bg-card px-4 py-3.5">
           <div className="flex items-center gap-2 text-12 font-medium text-ledger-api">
             <span className="inline-block h-2.5 w-2.5 rounded-sm bg-ledger-api" />
-            <span>API 实付</span>
+            <span>{t.common.apiPaid}</span>
           </div>
           <div className="mt-1.5 font-mono text-20 font-semibold tabular-nums text-ledger-api">
             {formatUsd(totals?.api_cost_usd)}
@@ -328,7 +327,7 @@ export const UsageCachePage = memo(function UsageCachePage() {
         <div className="rounded-lg border border-border bg-card px-4 py-3.5">
           <div className="flex items-center gap-2 text-12 font-medium text-ledger-sub">
             <span className="inline-block h-2.5 w-2.5 rounded-sm border-2 border-ledger-sub bg-transparent" />
-            <span>订阅折算</span>
+            <span>{t.common.subEqv}</span>
           </div>
           <div className="mt-1.5 font-mono text-20 font-semibold tabular-nums text-ledger-sub">
             {totals?.sub_cost_usd ? `≈${formatUsd(totals.sub_cost_usd)}` : '—'}
@@ -338,7 +337,7 @@ export const UsageCachePage = memo(function UsageCachePage() {
         <div className="rounded-lg border border-border bg-card px-4 py-3.5">
           <div className="flex items-center gap-1.5 text-12 font-medium text-ok">
             <Sparkles className="h-3.5 w-3.5" />
-            <span>缓存命中</span>
+            <span>{t.usage.cacheHit}</span>
           </div>
           <div className="mt-1.5 flex flex-wrap items-baseline gap-2.5 font-mono tabular-nums">
             <span className="text-20 font-semibold text-foreground">
@@ -346,7 +345,7 @@ export const UsageCachePage = memo(function UsageCachePage() {
             </span>
             {totals?.net_savings_usd != null && (
               <span className="whitespace-nowrap text-13 font-medium text-ok">
-                省 {formatUsd(totals.net_savings_usd)}
+                {t.usage.saved(formatUsd(totals.net_savings_usd))}
               </span>
             )}
           </div>
@@ -378,22 +377,22 @@ export const UsageCachePage = memo(function UsageCachePage() {
       <div className="rounded-lg border border-border bg-card p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-3">
-            <h2 className="text-13 font-semibold text-foreground">每日趋势</h2>
+            <h2 className="text-13 font-semibold text-foreground">{t.usage.dailyTrend}</h2>
             {trendMode === 'bars' ? (
               <div className="flex flex-wrap items-center gap-3 text-11 text-muted-foreground">
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-sm bg-ok" /> 缓存读 {formatTokens(totals?.tokens_cache_rd)}
+                  <span className="h-2 w-2 rounded-sm bg-ok" /> {t.usage.cacheRd} {formatTokens(totals?.tokens_cache_rd)}
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-sm bg-primary" /> 缓存写 {formatTokens(totals?.tokens_cache_wr)}
+                  <span className="h-2 w-2 rounded-sm bg-primary" /> {t.usage.cacheWr} {formatTokens(totals?.tokens_cache_wr)}
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-sm bg-muted-foreground/50" /> 未命中 {formatTokens(totals?.tokens_in)}
+                  <span className="h-2 w-2 rounded-sm bg-muted-foreground/50" /> {t.usage.miss} {formatTokens(totals?.tokens_in)}
                 </span>
               </div>
             ) : (
               <div className="inline-flex rounded-md border border-border bg-background p-0.5 text-11">
-                {LINE_METRICS.map(m => (
+                {lineMetrics.map(m => (
                   <button
                     key={m.id}
                     type="button"
@@ -409,14 +408,14 @@ export const UsageCachePage = memo(function UsageCachePage() {
             )}
           </div>
 
-          <div className="inline-flex rounded-md border border-border bg-background p-0.5 text-11" role="group" aria-label="图表视图">
+          <div className="inline-flex rounded-md border border-border bg-background p-0.5 text-11" role="group" aria-label={t.usage.chartViewAria}>
             <button
               type="button"
               onClick={() => setTrendMode('line')}
               aria-pressed={trendMode === 'line'}
               className={`rounded px-2.5 py-1 ${trendMode === 'line' ? 'bg-secondary font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
             >
-              折线图
+              {t.usage.chartLine}
             </button>
             <button
               type="button"
@@ -424,15 +423,15 @@ export const UsageCachePage = memo(function UsageCachePage() {
               aria-pressed={trendMode === 'bars'}
               className={`rounded px-2.5 py-1 ${trendMode === 'bars' ? 'bg-secondary font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
             >
-              构成条
+              {t.usage.chartBars}
             </button>
           </div>
         </div>
 
         {loading && !data ? (
-          <div className="py-8 text-center text-12 text-muted-foreground">正在读取…</div>
+          <div className="py-8 text-center text-12 text-muted-foreground">{t.usage.loading}</div>
         ) : !recentDays.length ? (
-          <div className="py-8 text-center text-12 text-muted-foreground">暂无调用记录</div>
+          <div className="py-8 text-center text-12 text-muted-foreground">{t.usage.noData}</div>
         ) : trendMode === 'line' ? (
           <DailyLineChart rows={recentDays} metric={lineMetric} />
         ) : (
@@ -446,13 +445,13 @@ export const UsageCachePage = memo(function UsageCachePage() {
                 <div key={row.day} className="grid grid-cols-[84px_minmax(0,1fr)_56px] items-center gap-3 font-mono text-11 tabular-nums sm:grid-cols-[88px_minmax(0,1fr)_58px_88px]">
                   <span className="text-muted-foreground">{row.day}</span>
                   <div className="flex h-3.5 overflow-hidden rounded bg-secondary">
-                    {rdPct > 0 && <div className="bg-ok/85" style={{ width: `${rdPct}%` }} title={`缓存读 ${formatTokens(row.tokens_cache_rd)}`} />}
-                    {wrPct > 0 && <div className="bg-primary/80" style={{ width: `${wrPct}%` }} title={`缓存写 ${formatTokens(row.tokens_cache_wr)}`} />}
-                    {inPct > 0 && <div className="bg-muted-foreground/45" style={{ width: `${inPct}%` }} title={`未命中 ${formatTokens(row.tokens_in)}`} />}
+                    {rdPct > 0 && <div className="bg-ok/85" style={{ width: `${rdPct}%` }} title={`${t.usage.cacheRd} ${formatTokens(row.tokens_cache_rd)}`} />}
+                    {wrPct > 0 && <div className="bg-primary/80" style={{ width: `${wrPct}%` }} title={`${t.usage.cacheWr} ${formatTokens(row.tokens_cache_wr)}`} />}
+                    {inPct > 0 && <div className="bg-muted-foreground/45" style={{ width: `${inPct}%` }} title={`${t.usage.miss} ${formatTokens(row.tokens_in)}`} />}
                   </div>
                   <span className="text-right font-medium text-foreground">{formatPercent(row.cache_hit_rate)}</span>
                   <span className="hidden whitespace-nowrap text-right text-ok sm:inline">
-                    {row.net_savings_usd != null ? `省 ${formatUsd(row.net_savings_usd)}` : '—'}
+                    {row.net_savings_usd != null ? t.usage.savedCompact(formatUsd(row.net_savings_usd)) : '—'}
                   </span>
                 </div>
               )
@@ -464,21 +463,21 @@ export const UsageCachePage = memo(function UsageCachePage() {
       {/* Strictly Grid-Aligned Model Breakdown (Zero Crooked Numbers) */}
       <div className="rounded-lg border border-border bg-card">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-          <h2 className="text-13 font-semibold text-foreground">模型明细</h2>
+          <h2 className="text-13 font-semibold text-foreground">{t.usage.modelBreakdown}</h2>
           <div className="inline-flex rounded-md border border-border bg-background p-0.5 text-11">
             <button
               type="button"
               onClick={() => setModelView('family')}
               className={`rounded px-2.5 py-1 ${modelView === 'family' ? 'bg-secondary font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
             >
-              按家族 ({families.length})
+              {t.usage.byFamily(families.length)}
             </button>
             <button
               type="button"
               onClick={() => setModelView('raw')}
               className={`rounded px-2.5 py-1 ${modelView === 'raw' ? 'bg-secondary font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
             >
-              全部型号 ({rawModels.length})
+              {t.usage.allModels(rawModels.length)}
             </button>
           </div>
         </div>
@@ -487,18 +486,18 @@ export const UsageCachePage = memo(function UsageCachePage() {
           <div className="overflow-x-auto">
             <div className="min-w-[680px] divide-y divide-border">
               <div className="usage-model-grid bg-secondary/35 px-4 py-2 text-11 font-medium text-muted-foreground">
-                <span>模型</span>
-                <span>缓存占比</span>
-                <span className="text-right">命中率</span>
-                <span className="text-right">调用</span>
-                <span className="text-right">总输入</span>
-                <span className="text-right text-ok">缓存省费</span>
-                <span className="text-right text-ledger-api">API 实付</span>
-                <span className="text-right text-ledger-sub">订阅折算</span>
+                <span>{t.usage.colModel}</span>
+                <span>{t.usage.colCacheShare}</span>
+                <span className="text-right">{t.usage.colHitRate}</span>
+                <span className="text-right">{t.usage.colCalls}</span>
+                <span className="text-right">{t.usage.colInput}</span>
+                <span className="text-right text-ok">{t.usage.colSaved}</span>
+                <span className="text-right text-ledger-api">{t.usage.colApi}</span>
+                <span className="text-right text-ledger-sub">{t.usage.colSub}</span>
               </div>
 
               {visibleFamilies.length === 0 ? (
-                <div className="px-4 py-6 text-center text-12 text-muted-foreground">暂无模型数据</div>
+                <div className="px-4 py-6 text-center text-12 text-muted-foreground">{t.usage.noModelData}</div>
               ) : (
                 visibleFamilies.map(fam => {
                   const expanded = Boolean(expandedFamilies[fam.family])
@@ -543,13 +542,13 @@ export const UsageCachePage = memo(function UsageCachePage() {
                           {formatPercent(fam.cache_hit_rate)}
                         </span>
                         <span className="whitespace-nowrap text-right text-11 text-muted-foreground">
-                          {fam.calls.toLocaleString()} 次
+                          {t.usage.callsValue(fam.calls.toLocaleString())}
                         </span>
                         <span className="whitespace-nowrap text-right text-11 text-muted-foreground">
                           {formatTokens(fam.total_input_tokens)}
                         </span>
                         <span className="whitespace-nowrap text-right text-11 text-ok">
-                          {fam.net_savings_usd != null ? `省 ${formatUsd(fam.net_savings_usd)}` : '—'}
+                          {fam.net_savings_usd != null ? t.usage.savedCompact(formatUsd(fam.net_savings_usd)) : '—'}
                         </span>
                         <span className="whitespace-nowrap text-right text-11 text-ledger-api">
                           {formatUsd(fam.api_cost_usd)}
@@ -570,10 +569,10 @@ export const UsageCachePage = memo(function UsageCachePage() {
                                   <div className="h-full rounded-full bg-ok/65" style={{ width: `${v.cache_hit_rate !== null ? vHit : 0}%` }} />
                                 </div>
                                 <span className="whitespace-nowrap text-right text-foreground">{formatPercent(v.cache_hit_rate)}</span>
-                                <span className="whitespace-nowrap text-right">{v.calls.toLocaleString()} 次</span>
+                                <span className="whitespace-nowrap text-right">{t.usage.callsValue(v.calls.toLocaleString())}</span>
                                 <span className="whitespace-nowrap text-right">{formatTokens(v.total_input_tokens)}</span>
                                 <span className="whitespace-nowrap text-right text-ok">
-                                  {v.net_savings_usd != null ? `省 ${formatUsd(v.net_savings_usd)}` : '—'}
+                                  {v.net_savings_usd != null ? t.usage.savedCompact(formatUsd(v.net_savings_usd)) : '—'}
                                 </span>
                                 <span className="whitespace-nowrap text-right text-ledger-api">{formatUsd(v.api_cost_usd)}</span>
                                 <span className="whitespace-nowrap text-right text-ledger-sub">
@@ -597,7 +596,7 @@ export const UsageCachePage = memo(function UsageCachePage() {
                   onClick={() => setShowAllModels(s => !s)}
                   className="text-12 font-medium text-primary hover:underline"
                 >
-                  {showAllModels ? '收起' : `展开其余 ${hiddenFamilyCount} 项`}
+                  {showAllModels ? t.common.collapse : t.usage.showMore(hiddenFamilyCount)}
                 </button>
               </div>
             )}
@@ -607,24 +606,24 @@ export const UsageCachePage = memo(function UsageCachePage() {
             <table className="w-full min-w-[680px] text-left text-12">
               <thead className="border-b border-border bg-secondary/35 text-11 text-muted-foreground">
                 <tr>
-                  <th className="px-4 py-2 font-medium">型号</th>
-                  <th className="px-3 py-2 text-right font-medium">调用</th>
-                  <th className="px-3 py-2 text-right font-medium">总输入</th>
-                  <th className="px-3 py-2 text-right font-medium">命中率</th>
-                  <th className="px-3 py-2 text-right font-medium text-ok">缓存省费</th>
-                  <th className="px-3 py-2 text-right font-medium text-ledger-api">API 实付</th>
-                  <th className="px-4 py-2 text-right font-medium text-ledger-sub">订阅折算</th>
+                  <th className="px-4 py-2 font-medium">{t.usage.colRawModel}</th>
+                  <th className="px-3 py-2 text-right font-medium">{t.usage.colCalls}</th>
+                  <th className="px-3 py-2 text-right font-medium">{t.usage.colInput}</th>
+                  <th className="px-3 py-2 text-right font-medium">{t.usage.colHitRate}</th>
+                  <th className="px-3 py-2 text-right font-medium text-ok">{t.usage.colSaved}</th>
+                  <th className="px-3 py-2 text-right font-medium text-ledger-api">{t.usage.colApi}</th>
+                  <th className="px-4 py-2 text-right font-medium text-ledger-sub">{t.usage.colSub}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border font-mono tabular-nums">
                 {visibleRaw.map(m => (
                   <tr key={m.model} className="hover:bg-secondary/30">
                     <td className="px-4 py-2 font-medium text-foreground">{m.model}</td>
-                    <td className="whitespace-nowrap px-3 py-2 text-right text-muted-foreground">{m.calls.toLocaleString()} 次</td>
+                    <td className="whitespace-nowrap px-3 py-2 text-right text-muted-foreground">{t.usage.callsValue(m.calls.toLocaleString())}</td>
                     <td className="whitespace-nowrap px-3 py-2 text-right text-muted-foreground">{formatTokens(m.total_input_tokens)}</td>
                     <td className="whitespace-nowrap px-3 py-2 text-right font-semibold text-foreground">{formatPercent(m.cache_hit_rate)}</td>
                     <td className="whitespace-nowrap px-3 py-2 text-right text-ok">
-                      {m.net_savings_usd != null ? `省 ${formatUsd(m.net_savings_usd)}` : '—'}
+                      {m.net_savings_usd != null ? t.usage.savedCompact(formatUsd(m.net_savings_usd)) : '—'}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2 text-right text-ledger-api">{formatUsd(m.api_cost_usd)}</td>
                     <td className="whitespace-nowrap px-4 py-2 text-right text-ledger-sub">
@@ -641,7 +640,7 @@ export const UsageCachePage = memo(function UsageCachePage() {
                   onClick={() => setShowAllModels(s => !s)}
                   className="text-12 font-medium text-primary hover:underline"
                 >
-                  {showAllModels ? '收起' : `展开其余 ${hiddenRawCount} 项`}
+                  {showAllModels ? t.common.collapse : t.usage.showMore(hiddenRawCount)}
                 </button>
               </div>
             )}
@@ -652,9 +651,9 @@ export const UsageCachePage = memo(function UsageCachePage() {
       {/* Bottom 2-Column Split: By Project + By Tool */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="rounded-lg border border-border bg-card p-4">
-          <h2 className="mb-3 text-13 font-semibold text-foreground">按项目</h2>
+          <h2 className="mb-3 text-13 font-semibold text-foreground">{t.usage.byProject}</h2>
           {(data?.by_project ?? []).length === 0 ? (
-            <div className="py-4 text-12 text-muted-foreground">暂无项目数据</div>
+            <div className="py-4 text-12 text-muted-foreground">{t.usage.noProjectData}</div>
           ) : (
             <div className="space-y-3">
               {(data?.by_project ?? []).slice(0, 8).map(p => (
@@ -662,7 +661,7 @@ export const UsageCachePage = memo(function UsageCachePage() {
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-foreground">
                       <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                      <span className="truncate">{p.project}</span>
+                      <span className="truncate">{displayProject(p.project, lang)}</span>
                     </span>
                     <div className="flex shrink-0 items-center gap-3 font-mono text-11 tabular-nums">
                       <span className="whitespace-nowrap text-muted-foreground">{formatPercent(p.cache_hit_rate)}</span>
@@ -691,17 +690,17 @@ export const UsageCachePage = memo(function UsageCachePage() {
         </div>
 
         <div className="rounded-lg border border-border bg-card p-4">
-          <h2 className="mb-3 text-13 font-semibold text-foreground">按工具</h2>
+          <h2 className="mb-3 text-13 font-semibold text-foreground">{t.usage.byTool}</h2>
           <div className="space-y-2.5">
-            {(data?.by_tool ?? []).map(t => (
-              <div key={t.source_app} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-secondary/40 px-3 py-2 text-12">
-                <VendorBadge sourceApp={t.source_app} />
-                <div className="flex items-center gap-3 font-mono text-11 tabular-nums">
-                  <span className="whitespace-nowrap text-muted-foreground">{t.calls.toLocaleString()} 次</span>
-                  <span className="w-12 whitespace-nowrap text-right font-semibold text-foreground">{formatPercent(t.cache_hit_rate)}</span>
-                  <span className="w-20 whitespace-nowrap text-right text-ok">{t.net_savings_usd != null ? `省 ${formatUsd(t.net_savings_usd)}` : '—'}</span>
-                  <span className="w-14 whitespace-nowrap text-right text-ledger-api">{formatUsd(t.api_cost_usd)}</span>
-                  <span className="w-20 whitespace-nowrap text-right text-ledger-sub">{t.sub_cost_usd > 0 ? `≈${formatUsd(t.sub_cost_usd)}` : '—'}</span>
+            {(data?.by_tool ?? []).map(item => (
+              <div key={item.source_app} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-secondary/40 px-3 py-2 text-12">
+                <VendorBadge sourceApp={item.source_app} />
+                <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 font-mono text-11 tabular-nums">
+                  <span className="whitespace-nowrap text-muted-foreground">{t.usage.callsValue(item.calls.toLocaleString())}</span>
+                  <span className="whitespace-nowrap text-right font-semibold text-foreground">{formatPercent(item.cache_hit_rate)}</span>
+                  <span className="whitespace-nowrap text-right text-ok">{item.net_savings_usd != null ? t.usage.savedCompact(formatUsd(item.net_savings_usd)) : '—'}</span>
+                  <span className="whitespace-nowrap text-right text-ledger-api">{formatUsd(item.api_cost_usd)}</span>
+                  <span className="whitespace-nowrap text-right text-ledger-sub">{item.sub_cost_usd > 0 ? `≈${formatUsd(item.sub_cost_usd)}` : '—'}</span>
                 </div>
               </div>
             ))}

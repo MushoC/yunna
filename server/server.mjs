@@ -575,6 +575,7 @@ export function createYunnaServer({
       if (routeId === 'fleet.status') {
         const workload = url.searchParams.get('workload') ?? 'blender_3d'
         const postflight = url.searchParams.get('postflight')
+        const lang = url.searchParams.get('lang') === 'en' ? 'en' : 'zh'
         if (!Object.hasOwn(COMPUTE_WORKLOADS, workload) || (postflight && !['colab', 'flow'].includes(postflight))) {
           return sendJson(res, 400, { error: 'Unknown workload or cloud provider' }, cors)
         }
@@ -582,14 +583,14 @@ export function createYunnaServer({
         if (project_id != null && (!project_id.trim() || project_id.length > 160 || /[\\/\x00-\x1f]/.test(project_id))) {
           return sendJson(res, 400, { error:'Invalid project' }, cors)
         }
-        const snapshot = await getFleet({ refresh: url.searchParams.get('refresh') === 'true', postflight, project_id,
+        const snapshot = await getFleet({ refresh: url.searchParams.get('refresh') === 'true', postflight, project_id, lang,
           board:isLoopbackAddress(req.socket.remoteAddress) })
         // A worktree checkout is usable without a global install. Only this machine can use its local paths.
         const mount = isLoopbackAddress(req.socket.remoteAddress) ? {
           command: process.execPath, args: [path.resolve(__dirname, '../bin/yunna-agy-bridge.mjs'), '--stdio'],
           env: { YUNNA_HOME: yunnaHome, YUNNA_PORT: String(req.socket.localPort) },
         } : undefined
-        return sendJson(res, 200, fleetForBoard(snapshot, { workload, project_id }, mount), cors)
+        return sendJson(res, 200, fleetForBoard(snapshot, { workload, project_id, lang }, mount), cors)
       }
 
       // 7. Sessions & timelines & topic linking
@@ -624,8 +625,9 @@ export function createYunnaServer({
       }
 
       if (routeId === 'sessions.handoff') {
+        const lang = url.searchParams.get('lang') === 'en' ? 'en' : 'zh'
         const handoff = buildSessionHandoff(hostDb.db, routeParams.sessionId, {
-          limit: url.searchParams.get('limit'), max_chars: url.searchParams.get('max_chars'),
+          limit: url.searchParams.get('limit'), max_chars: url.searchParams.get('max_chars'), lang,
         })
         if (!handoff) return sendJson(res, 404, { error: 'Session not found' }, cors)
         return sendJson(res, 200, handoff, cors)
@@ -736,7 +738,8 @@ export function createYunnaServer({
         const days = parseIntParam(url, 'days', 30, { min: 1, max: 365 })
         const projectId = url.searchParams.get('project_id') || null
         const sourceApp = url.searchParams.get('source_app') || null
-        return sendJson(res, 200, reuseSummary(`usage:${JSON.stringify([days, projectId, sourceApp])}`, () => {
+        const lang = url.searchParams.get('lang') === 'en' ? 'en' : 'zh'
+        return sendJson(res, 200, reuseSummary(`usage:${JSON.stringify([days, projectId, sourceApp, lang])}`, () => {
           const untilMs = now()
           const sinceMs = untilMs - days * 24 * 3_600_000
           return {
@@ -744,7 +747,7 @@ export function createYunnaServer({
             since_ms: sinceMs,
             until_ms: untilMs,
             pricing_validated_at: pricingService?.getCatalog?.()?.validated_at ?? null,
-            ...queryCacheAnalytics(hostDb, pricingService, { sinceMs, untilMs, projectId, sourceApp, resolveProject }),
+            ...queryCacheAnalytics(hostDb, pricingService, { sinceMs, untilMs, projectId, sourceApp, resolveProject, lang }),
           }
         }), cors)
       }

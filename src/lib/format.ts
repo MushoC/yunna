@@ -1,4 +1,5 @@
 // Shared formatting helpers and 12-color transit route mapping for Yunna.
+import type { Locale } from './locale.ts'
 
 const TOOL_ROUTE_INDEX: Record<string, number> = {
   claude_code: 1,
@@ -41,17 +42,24 @@ export function routeColorVar(sourceApp: string | null | undefined): string {
   return `var(--route-${(hash % 12) + 1})`
 }
 
-export function formatToolLabel(sourceApp: string | null | undefined): string {
-  if (!sourceApp) return '未知工具'
+export function formatToolLabel(sourceApp: string | null | undefined, lang: Locale = 'zh'): string {
+  if (!sourceApp) return lang === 'en' ? 'Unknown' : '未知工具'
   const key = sourceApp.toLowerCase()
+  if (key === 'archive_import') return lang === 'en' ? 'Archive' : '归档导入'
   return TOOL_LABELS[key] || sourceApp
 }
 
-const WORKLOAD_LABELS: Record<string, string> = {
-  blender_3d: '3D 烘焙', video_encode: '视频编码', veo_video: 'Veo 视频', cuda_12g: 'CUDA 12 GB',
-  cloud_gpu_24g_plus: '云 GPU 24 GB+', cpu_build: '构建与测试', code_review: '代码审核',
+const WORKLOAD_LABELS: Record<Locale, Record<string, string>> = {
+  zh: {
+    blender_3d: '3D 烘焙', video_encode: '视频编码', veo_video: 'Veo 视频', cuda_12g: 'CUDA 12 GB',
+    cloud_gpu_24g_plus: '云 GPU 24 GB+', cpu_build: '构建与测试', code_review: '代码审核',
+  },
+  en: {
+    blender_3d: '3D Bake', video_encode: 'Video Enc', veo_video: 'Veo Video', cuda_12g: 'CUDA 12 GB',
+    cloud_gpu_24g_plus: 'Cloud GPU 24G+', cpu_build: 'Build & Test', code_review: 'Code Review',
+  },
 }
-export const formatWorkload = (workload: string) => WORKLOAD_LABELS[workload] ?? workload
+export const formatWorkload = (workload: string, lang: Locale = 'zh') => WORKLOAD_LABELS[lang][workload] ?? workload
 
 export function formatUsd(value: number | null | undefined, { allowZero = false } = {}): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—'
@@ -84,16 +92,16 @@ export function formatClock(tsMs: number | null | undefined): string {
   return `${hh}:${mm}:${ss}`
 }
 
-export function formatRelativeTime(tsMs: number | null | undefined): string {
+export function formatRelativeTime(tsMs: number | null | undefined, lang: Locale = 'zh'): string {
   if (!tsMs || !Number.isFinite(tsMs)) return '—'
   const diff = Date.now() - tsMs
-  if (diff < 60_000) return '刚刚'
+  if (diff < 60_000) return lang === 'en' ? 'Just now' : '刚刚'
   const mins = Math.floor(diff / 60_000)
-  if (mins < 60) return `${mins} 分钟前`
+  if (mins < 60) return lang === 'en' ? `${mins}m ago` : `${mins} 分钟前`
   const hours = Math.floor(mins / 60)
-  if (hours < 24) return `${hours} 小时前`
+  if (hours < 24) return lang === 'en' ? `${hours}h ago` : `${hours} 小时前`
   const days = Math.floor(hours / 24)
-  return `${days} 天前`
+  return lang === 'en' ? `${days}d ago` : `${days} 天前`
 }
 
 export function formatDurationMs(ms: number | null | undefined): string {
@@ -112,33 +120,54 @@ export function singleLine(text: string | null | undefined, maxLen = 140): strin
   return cleaned.slice(0, cut >= 0xdc00 && cut <= 0xdfff ? end - 1 : end) + '…'
 }
 
-const STEP_LABELS: Record<string, string> = {
-  'turn.user': '用户提问',
-  'turn.assistant': '助手响应',
-  'llm.call': '模型推理',
-  'tool.call': '工具执行',
-  'tool.result': '工具返回',
-  'session.model_changed': '切换模型',
-  'session.thinking_changed': '调整思考强度',
-  'session.info': '会话标题',
-  'chat.compact': '压缩上下文',
-  'run.summary': '分支摘要',
-  'session.start': '开启会话',
-  'session.created': '新建会话',
-  'session.end': '结束会话',
-  'session.topic.linked': '话题归并',
-  'peer.run': '跨端委派',
-  'cloud.run': '云端算力',
+const STEP_LABELS: Record<Locale, Record<string, string>> = {
+  zh: {
+    'turn.user': '用户提问',
+    'turn.assistant': '助手响应',
+    'llm.call': '模型推理',
+    'tool.call': '工具执行',
+    'tool.result': '工具返回',
+    'session.model_changed': '切换模型',
+    'session.thinking_changed': '调整思考强度',
+    'session.info': '会话标题',
+    'chat.compact': '压缩上下文',
+    'run.summary': '分支摘要',
+    'session.start': '开启会话',
+    'session.created': '新建会话',
+    'session.end': '结束会话',
+    'session.topic.linked': '话题归并',
+    'peer.run': '跨端委派',
+    'cloud.run': '云端算力',
+  },
+  en: {
+    'turn.user': 'Prompt',
+    'turn.assistant': 'Reply',
+    'llm.call': 'LLM Call',
+    'tool.call': 'Tool Call',
+    'tool.result': 'Tool Ret',
+    'session.model_changed': 'Model Switch',
+    'session.thinking_changed': 'Thinking Level',
+    'session.info': 'Session Title',
+    'chat.compact': 'Compact Ctx',
+    'run.summary': 'Branch Summary',
+    'session.start': 'Session Start',
+    'session.created': 'New Session',
+    'session.end': 'Session End',
+    'session.topic.linked': 'Topic Linked',
+    'peer.run': 'Peer Delegate',
+    'cloud.run': 'Cloud Compute',
+  },
 }
 
-export function formatStepKind(kind: string | null | undefined): string {
-  if (!kind) return '事件'
+export function formatStepKind(kind: string | null | undefined, lang: Locale = 'zh'): string {
+  if (!kind) return lang === 'en' ? 'Event' : '事件'
   const k = kind.toLowerCase()
-  if (STEP_LABELS[k]) return STEP_LABELS[k]
-  if (k.startsWith('tool.')) return '工具调用'
-  if (k.startsWith('llm.')) return '模型推理'
-  if (k.startsWith('turn.')) return '对话轮次'
-  if (k.startsWith('session.')) return '会话事件'
+  const dict = STEP_LABELS[lang]
+  if (dict[k]) return dict[k]
+  if (k.startsWith('tool.')) return lang === 'en' ? 'Tool Call' : '工具调用'
+  if (k.startsWith('llm.')) return lang === 'en' ? 'LLM Call' : '模型推理'
+  if (k.startsWith('turn.')) return lang === 'en' ? 'Turn' : '对话轮次'
+  if (k.startsWith('session.')) return lang === 'en' ? 'Session' : '会话事件'
   return kind
 }
 
@@ -146,6 +175,7 @@ export function inferVendorLabel(
   provider: string | null | undefined,
   model: string | null | undefined,
   sourceApp: string | null | undefined,
+  lang: Locale = 'zh',
 ): string {
   const p = (provider || '').toLowerCase()
   const m = (model || '').toLowerCase()
@@ -157,7 +187,7 @@ export function inferVendorLabel(
   if (p.includes('deepseek') || m.includes('deepseek')) return 'DeepSeek'
   if (p.includes('zhipu') || m.includes('glm')) return 'Zhipu'
   if (p.includes('minimax') || m.includes('minimax')) return 'MiniMax'
-  return provider ? singleLine(provider, 24) : formatToolLabel(sourceApp)
+  return provider ? singleLine(provider, 24) : formatToolLabel(sourceApp, lang)
 }
 
 export function formatStorageBytes(bytes: number) {

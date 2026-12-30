@@ -189,7 +189,7 @@ export function queryUncostedUsage(hostDb) {
 export function queryCacheAnalytics(
   hostDb,
   pricingService,
-  { sinceMs = null, untilMs = null, projectId = null, sourceApp = null, resolveProject = null } = {},
+  { sinceMs = null, untilMs = null, projectId = null, sourceApp = null, resolveProject = null, lang = 'zh' } = {},
 ) {
   const db = hostDb?.db
   if (!db) {
@@ -352,6 +352,7 @@ export function queryCacheAnalytics(
     .map(([project, acc]) => ({ project, ...finalizeBucket(acc) }))
     .sort((a, b) => (b.api_cost_usd + b.sub_cost_usd) - (a.api_cost_usd + a.sub_cost_usd) || b.total_input_tokens - a.total_input_tokens)
 
+  const locale = lang === 'en' ? 'en' : 'zh'
   // Generate 3 crisp human-readable summary insights（null 命中率 / 净省诚实写「—」，绝不打印 0.0% 或 NaN）
   const pct = rate => (typeof rate === 'number' && Number.isFinite(rate) ? `${(rate * 100).toFixed(1)}%` : '—')
   const insights = []
@@ -359,7 +360,11 @@ export function queryCacheAnalytics(
     .filter(f => f.net_savings_usd !== null && f.net_savings_usd > 0)
     .sort((a, b) => (b.net_savings_usd ?? 0) - (a.net_savings_usd ?? 0))[0]
   if (topSavings) {
-    insights.push({
+    insights.push(locale === 'en' ? {
+      kind: 'savings',
+      title: `Top saver · ${topSavings.family}`,
+      detail: `Hit ${pct(topSavings.cache_hit_rate)} · Saved $${topSavings.net_savings_usd.toFixed(2)} · ${topSavings.calls.toLocaleString()} calls`,
+    } : {
       kind: 'savings',
       title: `缓存省费主力 · ${topSavings.family}`,
       detail: `命中 ${pct(topSavings.cache_hit_rate)} · 省 $${topSavings.net_savings_usd.toFixed(2)} · ${topSavings.calls.toLocaleString()} 次`,
@@ -369,7 +374,11 @@ export function queryCacheAnalytics(
     .filter(f => f.calls >= 20 && f.cache_hit_rate !== null && f.cache_hit_rate < 0.7 && f.family !== 'unknown')
     .sort((a, b) => b.total_input_tokens - a.total_input_tokens)[0]
   if (lowHitHeavy) {
-    insights.push({
+    insights.push(locale === 'en' ? {
+      kind: 'warn',
+      title: `Low hit rate · ${lowHitHeavy.family}`,
+      detail: `Hit ${pct(lowHitHeavy.cache_hit_rate)} · ${lowHitHeavy.calls.toLocaleString()} calls`,
+    } : {
       kind: 'warn',
       title: `命中偏低 · ${lowHitHeavy.family}`,
       detail: `命中 ${pct(lowHitHeavy.cache_hit_rate)} · ${lowHitHeavy.calls.toLocaleString()} 次调用`,
@@ -379,7 +388,11 @@ export function queryCacheAnalytics(
     .filter(f => f.write_premium_usd !== null && f.write_premium_usd > 0.5)
     .sort((a, b) => (b.write_premium_usd ?? 0) - (a.write_premium_usd ?? 0))[0]
   if (writeHeavy) {
-    insights.push({
+    insights.push(locale === 'en' ? {
+      kind: 'info',
+      title: `Write cost · ${writeHeavy.family}`,
+      detail: `Rd +$${(writeHeavy.gross_savings_usd ?? 0).toFixed(2)} · Wr -$${writeHeavy.write_premium_usd.toFixed(2)} · Net $${(writeHeavy.net_savings_usd ?? 0).toFixed(2)}`,
+    } : {
       kind: 'info',
       title: `写入开销 · ${writeHeavy.family}`,
       detail: `读省 $${(writeHeavy.gross_savings_usd ?? 0).toFixed(2)} · 写扣 $${writeHeavy.write_premium_usd.toFixed(2)} · 净省 $${(writeHeavy.net_savings_usd ?? 0).toFixed(2)}`,

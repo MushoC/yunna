@@ -11,16 +11,18 @@ import {
   routeColorVar,
   singleLine,
 } from '../lib/format'
+import { displayProject, useI18n, type Locale, type Messages } from '../lib/i18n'
 import { yunnaApi, type BoardSummary, type BoardTopic, type FleetProject, type FleetSnapshot, type TopicCandidate, type TopicSlice, type TraceEventRow, type Workload } from '../lib/stream-client'
 import { HandoffButton } from './HandoffButton'
 import { FleetPanel } from './FleetPanel'
-import { filterTopics, projectIndex, resolveScope, type Scope } from '../lib/topic-filters'
+import { filterTopics, projectIndex, resolveScope, UNASSIGNED, type Scope } from '../lib/topic-filters'
 import { TopicFilters } from './TopicFilters'
 import { ProjectFlow, type EventFocus } from './ProjectFlow'
 import { LedgerPair, VendorBadge } from './VendorMark'
 
 // Codex does not name its sessions
-const titleOf = (title: string, app: string | undefined, max: number) => singleLine(title, max) || `${formatToolLabel(app)} 会话`
+const titleOf = (title: string, app: string | undefined, max: number, lang: Locale, t: Messages) =>
+  singleLine(title, max) || t.common.sessionSuffix(formatToolLabel(app, lang))
 
 interface BoardPageProps {
   shown: boolean
@@ -84,6 +86,7 @@ export const BoardPage = memo(function BoardPage({
   geek,
   onGeek,
 }: BoardPageProps) {
+  const { lang, t } = useI18n()
   const [fleet, setFleet] = useState<FleetSnapshot | null>(null)
   const [workload, setWorkload] = useState<Workload>('blender_3d')
   const [project, setProject] = useState<string | null>(null)
@@ -99,7 +102,7 @@ export const BoardPage = memo(function BoardPage({
       setFleetFailed(false)
     }
     try {
-      const result = await yunnaApi.getFleet(job, refresh, project)
+      const result = await yunnaApi.getFleet(job, refresh, project, lang)
       if (request.current === id) setFleet(result)
     } catch {
       if (request.current === id && !quiet) setFleetFailed(true)
@@ -117,7 +120,7 @@ export const BoardPage = memo(function BoardPage({
       window.clearInterval(timer)
       request.current++
     }
-  }, [fleetRevision, workload, project, shown])
+  }, [fleetRevision, workload, project, shown, lang])
   useEffect(() => {
     void yunnaApi.getEvents({ limit: 2 }).then(res => setHistory(res.events), () => setHistoryFailed(true))
   }, [])
@@ -132,13 +135,13 @@ export const BoardPage = memo(function BoardPage({
     <div className="board-page space-y-4">
       <div className="board-header">
         <span className="board-header-art" aria-hidden="true" />
-        <h1 className="text-20 font-semibold tracking-tight text-foreground">追溯看板</h1>
+        <h1 className="text-20 font-semibold tracking-tight text-foreground">{t.board.title}</h1>
         <LedgerPair apiUsd={board?.totals.api_cost_usd} subUsd={board?.totals.sub_cost_usd} tokens={board?.totals.total_tokens} />
         <div className="board-header-actions flex items-center gap-2">
           <div className="inline-flex rounded-md border border-border bg-card/85 p-0.5 text-12 backdrop-blur-sm">
             {[
-              { h: 24, label: '近 24h' },
-              { h: 168, label: '近 7 天' },
+              { h: 24, label: t.board.last24h },
+              { h: 168, label: t.board.last7d },
             ].map(opt => (
               <button
                 key={opt.h}
@@ -159,14 +162,14 @@ export const BoardPage = memo(function BoardPage({
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card/85 px-3 py-1.5 text-12 font-medium text-foreground backdrop-blur-sm hover:bg-secondary disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading || fleetLoading ? 'animate-spin' : ''}`} />
-            <span>刷新</span>
+            <span>{t.common.refresh}</span>
           </button>
         </div>
       </div>
 
       {error && (
         <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-13 text-destructive">
-          加载看板失败：{error}
+          {t.board.loadError(error)}
         </div>
       )}
 
@@ -176,10 +179,10 @@ export const BoardPage = memo(function BoardPage({
       <div className="board-pulse">
         <div className="min-w-0">
           <div className="flex items-center justify-between gap-2 text-11 text-muted-foreground">
-            <h2 className="text-13 font-semibold text-foreground">24h 活跃声波</h2>
-            <span>命中 {formatPercent(board?.totals.cache_hit_rate)}
+            <h2 className="text-13 font-semibold text-foreground">{t.board.waveTitle}</h2>
+            <span>{t.board.hit} {formatPercent(board?.totals.cache_hit_rate)}
               {board?.totals.net_savings_usd != null && (
-                <span className="ml-2 text-ok">省 {formatUsd(board.totals.net_savings_usd)}</span>
+                <span className="ml-2 text-ok">{t.board.saved} {formatUsd(board.totals.net_savings_usd)}</span>
               )}
             </span>
           </div>
@@ -190,7 +193,7 @@ export const BoardPage = memo(function BoardPage({
               return (
                 <div
                   key={bucket.index}
-                  title={`${new Date(bucket.start_ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${bucket.total} 条事件`}
+                  title={`${new Date(bucket.start_ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${t.board.waveEvents(bucket.total)}`}
                   className="flex flex-1 flex-col justify-end overflow-hidden rounded-t-sm bg-secondary/40"
                   style={{ height: '100%' }}
                 >
@@ -217,23 +220,23 @@ export const BoardPage = memo(function BoardPage({
         <section className="min-w-0">
           <button className="flex w-full items-center gap-2 text-13 font-semibold hover:text-primary" onClick={() => onShowEvents()}>
             <Activity size={15} className={liveConnected ? 'text-ok' : 'text-muted-foreground'} />
-            实时事件流
+            {t.board.liveStream}
             <ArrowUpRight size={15} className="ml-auto" />
           </button>
           <div className="mt-2 space-y-1 text-12">
-            {!latest.length && <span className="text-muted-foreground">{historyFailed ? '历史事件加载失败' : '暂无事件'}</span>}
+            {!latest.length && <span className="text-muted-foreground">{historyFailed ? t.board.historyFailed : t.board.noEvents}</span>}
             {latest.map(ev => {
               const headline = singleLine(
                 ev.session_title
-                  ? `${ev.session_title} · ${ev.summary_text || ev.model || formatStepKind(ev.kind)}`
-                  : (ev.summary_text || ev.model || formatStepKind(ev.kind)),
+                  ? `${ev.session_title} · ${ev.summary_text || ev.model || formatStepKind(ev.kind, lang)}`
+                  : (ev.summary_text || ev.model || formatStepKind(ev.kind, lang)),
                 160,
               )
               return (
                 <div key={ev.event_id} className="pulse-event flex min-w-0 items-center gap-2">
                   <time className="shrink-0 whitespace-nowrap font-mono text-11 tabular-nums text-muted-foreground">{formatClock(ev.ts_ms)}</time>
                   <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: routeColorVar(ev.source_app) }} />
-                  <span className="min-w-0 max-w-[25%] shrink-0 truncate text-muted-foreground">{singleLine(ev.origin_host || formatToolLabel(ev.source_app), 48)}</span>
+                  <span className="min-w-0 max-w-[25%] shrink-0 truncate text-muted-foreground">{singleLine(ev.origin_host || formatToolLabel(ev.source_app, lang), 48)}</span>
                   <span className="min-w-0 truncate" title={headline}>{headline}</span>
                 </div>
               )
@@ -264,6 +267,7 @@ const TopicHistory = memo(function TopicHistory({
 }: Pick<BoardPageProps, 'board' | 'onRefresh' | 'geek' | 'onGeek' | 'onShowEvents'> & {
   fleet: FleetSnapshot | null; onProject: (name: string | null) => void
 }) {
+  const { lang, t } = useI18n()
   const projects = fleet?.projects
   const lookup = useMemo(() => new Map(projects?.map(p => [p.project_id.toLowerCase(),p])), [projects])
   const info = (id: string | null) => lookup.get(id?.replace(/-wt(?:-.*)?$/i,'').toLowerCase() ?? '')
@@ -305,15 +309,15 @@ const TopicHistory = memo(function TopicHistory({
     const effectiveOnes = main.length >= 3 ? ones : ones.slice(12)
 
     const map = new Map<string, BoardTopic[]>()
-    for (const t of effectiveMain) {
-      const proj = t.project_id || '临时 / 未归类'
+    for (const topic of effectiveMain) {
+      const proj = topic.project_id || UNASSIGNED
       const arr = map.get(proj) ?? []
-      arr.push(t)
+      arr.push(topic)
       map.set(proj, arr)
     }
     const groups = [...map.entries()].sort((a, b) => {
-      if (a[0] === '临时 / 未归类') return 1
-      if (b[0] === '临时 / 未归类') return -1
+      if (a[0] === UNASSIGNED) return 1
+      if (b[0] === UNASSIGNED) return -1
       return (b[1][0]?.last_event_ms ?? 0) - (a[1][0]?.last_event_ms ?? 0)
     })
     return { groupedMain: groups, singletons: effectiveOnes }
@@ -364,8 +368,8 @@ const TopicHistory = memo(function TopicHistory({
   return (
     <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-baseline gap-3 pt-1">
-        <h2 className="text-14 font-semibold">话题追溯</h2>
-        {(board?.totals.cross_device_topics ?? 0) > 0 && <span className="text-12 text-muted-foreground">{board?.totals.cross_device_topics} 个跨设备</span>}
+        <h2 className="text-14 font-semibold">{t.board.topicsTitle}</h2>
+        {(board?.totals.cross_device_topics ?? 0) > 0 && <span className="text-12 text-muted-foreground">{t.board.crossDeviceCount(board?.totals.cross_device_topics ?? 0)}</span>}
       </div>
       <TopicFilters index={index} scope={current} onScope={pickScope} search={search} onSearch={setSearch} />
       {board && <ProjectFlow board={board} topics={filteredTopics} search={search} fleet={fleet} index={index} scope={current} onScope={pickScope}
@@ -374,7 +378,7 @@ const TopicHistory = memo(function TopicHistory({
       {/* A7 Master-Detail Dual-Pane Workspace */}
       {filteredTopics.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border bg-card/50 px-6 py-12 text-center text-13 text-muted-foreground">
-          暂无匹配话题
+          {t.board.noTopics}
         </div>
       ) : (
         <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(310px,34%)_minmax(0,1fr)]">
@@ -382,6 +386,7 @@ const TopicHistory = memo(function TopicHistory({
           <div className="min-w-0 max-h-[38vh] space-y-3 overflow-y-auto pr-1 lg:max-h-[calc(100vh-220px)]">
             {groupedMain.map(([projName, topics]) => {
               const collapsed = Boolean(collapsedGroups[projName])
+              const projLabel = displayProject(projName, lang)
               return (
                 <section key={projName} className="space-y-1">
                   <button
@@ -392,7 +397,7 @@ const TopicHistory = memo(function TopicHistory({
                     <span className="project-heading">
                       {collapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
                       <FolderGit2 className="h-3.5 w-3.5" />
-                      <span className="truncate" title={projName}>{projName}</span>
+                      <span className="truncate" title={projLabel}>{projLabel}</span>
                       <ProjectBadges info={info(projName)} />
                     </span>
                     <span className="font-mono">{topics.length}</span>
@@ -415,10 +420,10 @@ const TopicHistory = memo(function TopicHistory({
                           >
                             <div className="flex items-start justify-between gap-2">
                               <span className="min-w-0 truncate text-13 font-medium text-foreground">
-                                {titleOf(topic.title, topic.tools[0], 64)}
+                                {titleOf(topic.title, topic.tools[0], 64, lang, t)}
                               </span>
                               <span className="shrink-0 font-mono text-10 text-muted-foreground">
-                                {formatRelativeTime(topic.last_event_ms)}
+                                {formatRelativeTime(topic.last_event_ms, lang)}
                               </span>
                             </div>
 
@@ -427,15 +432,15 @@ const TopicHistory = memo(function TopicHistory({
                                 {topic.tools.map(tl => (
                                   <span
                                     key={tl}
-                                    title={formatToolLabel(tl)}
+                                    title={formatToolLabel(tl, lang)}
                                     className="inline-block h-2 w-2 rounded-full"
                                     style={{ backgroundColor: routeColorVar(tl) }}
                                   />
                                 ))}
                               </span>
-                              <span>{topic.session_count} 段</span>
-                              {topic.cross_device && <span className="text-info">· 跨设备</span>}
-                              {topic.cross_tool && <span className="text-primary">· 多工具</span>}
+                              <span>{t.board.segments(topic.session_count)}</span>
+                              {topic.cross_device && <span className="text-info">· {t.board.crossDevice}</span>}
+                              {topic.cross_tool && <span className="text-primary">· {t.board.multiTool}</span>}
                               <span className="ml-auto font-mono">{formatPercent(topic.cache_hit_rate)}</span>
                             </div>
 
@@ -460,7 +465,7 @@ const TopicHistory = memo(function TopicHistory({
                 >
                   <span className="inline-flex items-center gap-1.5">
                     {showSingletons ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                    <span>零散会话</span>
+                    <span>{t.board.singletons}</span>
                   </span>
                   <span className="font-mono">{singletons.length}</span>
                 </button>
@@ -484,10 +489,10 @@ const TopicHistory = memo(function TopicHistory({
                               className="h-2 w-2 shrink-0 rounded-full"
                               style={{ backgroundColor: routeColorVar(topic.tools[0]) }}
                             />
-                            <span className="truncate text-foreground">{titleOf(topic.title, topic.tools[0], 44)}</span>
+                            <span className="truncate text-foreground">{titleOf(topic.title, topic.tools[0], 44, lang, t)}</span>
                           </span>
                           <span className="shrink-0 font-mono text-10 text-muted-foreground">
-                            {topic.project_id || '临时'}
+                            {displayProject(topic.project_id, lang, true)}
                           </span>
                         </button>
                       )
@@ -507,21 +512,21 @@ const TopicHistory = memo(function TopicHistory({
                   <div className="min-w-0 flex-[1_1_240px]">
                     <div className="flex min-w-0 flex-wrap items-center gap-2 text-11 text-muted-foreground">
                       <span className="inline-flex items-center gap-1 rounded bg-secondary px-2 py-0.5 font-medium text-foreground">
-                        <FolderGit2 className="h-3 w-3" /> {selectedTopic.project_id || '临时 / 未归类'}
+                        <FolderGit2 className="h-3 w-3" /> {displayProject(selectedTopic.project_id, lang)}
                       </span>
                       <ProjectBadges info={info(selectedTopic.project_id)} />
                       <span className="inline-flex min-w-0 max-w-full items-center gap-1">
                         <Laptop className="h-3 w-3 shrink-0" /> <span className="truncate">{singleLine(selectedTopic.hosts.join(' / '), 90)}</span>
                       </span>
                       {selectedTopic.cross_device && (
-                        <span className="rounded-full bg-info/15 px-2 py-0.5 font-medium text-info">跨设备</span>
+                        <span className="rounded-full bg-info/15 px-2 py-0.5 font-medium text-info">{t.board.crossDevice}</span>
                       )}
                       {selectedTopic.cross_tool && (
-                        <span className="rounded-full bg-primary/15 px-2 py-0.5 font-medium text-primary">多工具接力</span>
+                        <span className="rounded-full bg-primary/15 px-2 py-0.5 font-medium text-primary">{t.board.multiToolRelay}</span>
                       )}
                     </div>
                     <h2 className="topic-title mt-2 min-w-0 text-14 font-semibold leading-snug text-foreground">
-                      {titleOf(selectedTopic.title, selectedTopic.tools[0], 240)}
+                      {titleOf(selectedTopic.title, selectedTopic.tools[0], 240, lang, t)}
                     </h2>
                   </div>
                   <div className="flex flex-wrap gap-1">
@@ -535,11 +540,11 @@ const TopicHistory = memo(function TopicHistory({
                   <TopicLedger item={selectedTopic} />
                   <div className="flex items-center gap-3 font-mono text-11 text-muted-foreground">
                     <span>
-                      总输入 {formatTokens(selectedTopic.tokens_in + selectedTopic.tokens_cache_rd + selectedTopic.tokens_cache_wr)}
+                      {t.board.totalIn} {formatTokens(selectedTopic.tokens_in + selectedTopic.tokens_cache_rd + selectedTopic.tokens_cache_wr)}
                     </span>
-                    <span>输出 {formatTokens(selectedTopic.tokens_out)}</span>
+                    <span>{t.board.out} {formatTokens(selectedTopic.tokens_out)}</span>
                     <span className="font-medium text-foreground">
-                      缓存命中 {formatPercent(selectedTopic.cache_hit_rate)}
+                      {t.board.cacheHit} {formatPercent(selectedTopic.cache_hit_rate)}
                     </span>
                   </div>
                 </div>
@@ -548,7 +553,7 @@ const TopicHistory = memo(function TopicHistory({
               {/* Chronological Slices & Topic Merging */}
               <div className="space-y-2 border-t border-border pt-4">
                 <div className="flex items-center justify-between text-12 font-medium text-foreground">
-                  <span>会话切片 ({selectedTopic.slices.length})</span>
+                  <span>{t.board.slicesTitle(selectedTopic.slices.length)}</span>
                 </div>
 
                 <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
@@ -568,7 +573,7 @@ const TopicHistory = memo(function TopicHistory({
 
                           <div className="flex items-center gap-2">
                             <span className="font-mono text-11 text-muted-foreground">
-                              命中 {formatPercent(slice.cache_hit_rate)}
+                              {t.board.hit} {formatPercent(slice.cache_hit_rate)}
                             </span>
                             <HandoffButton sessionId={slice.session_id} />
                             {slice.manually_linked ? (
@@ -577,7 +582,7 @@ const TopicHistory = memo(function TopicHistory({
                                 disabled={busySession === slice.session_id}
                                 className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-11 text-muted-foreground hover:text-foreground"
                               >
-                                <Unlink className="h-3 w-3" /> 撤销归并
+                                <Unlink className="h-3 w-3" /> {t.board.unlink}
                               </button>
                             ) : (
                               <button
@@ -585,40 +590,40 @@ const TopicHistory = memo(function TopicHistory({
                                 disabled={busySession === slice.session_id}
                                 className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-11 text-muted-foreground hover:text-foreground"
                               >
-                                <Link2 className="h-3 w-3" /> 查找归并
+                                <Link2 className="h-3 w-3" /> {t.board.findLink}
                               </button>
                             )}
                           </div>
                         </div>
 
                         <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                          <span className="truncate text-12 text-foreground">{titleOf(slice.title, slice.source_app, 80)}</span>
+                          <span className="truncate text-12 text-foreground">{titleOf(slice.title, slice.source_app, 80, lang, t)}</span>
                           <TopicLedger item={slice} />
                         </div>
 
                         {cands && (
                           <div className="mt-2 space-y-1.5 border-t border-border/60 pt-2">
                             {cands.length === 0 ? (
-                              <div className="text-11 text-muted-foreground">未找到相近的前后脚候选会话。</div>
+                              <div className="text-11 text-muted-foreground">{t.board.noCandidates}</div>
                             ) : (
                               cands.map(c => (
                                 <div key={c.session_id} className="flex flex-wrap items-center justify-between gap-2 text-11">
                                   <div className="flex min-w-0 items-center gap-2">
                                     {c.is_strong && (
                                       <span className="shrink-0 rounded bg-primary/20 px-1.5 py-0.5 font-medium text-primary">
-                                        很可能同话题
+                                        {t.board.likelySame}
                                       </span>
                                     )}
                                     <span className="truncate text-foreground">{singleLine(c.title, 54)}</span>
                                     <span className="shrink-0 font-mono text-muted-foreground">
-                                      {formatToolLabel(c.source_app)} · {c.origin_host} · {c.score.toFixed(1)}
+                                      {formatToolLabel(c.source_app, lang)} · {c.origin_host} · {c.score.toFixed(1)}
                                     </span>
                                   </div>
                                   <button
                                     onClick={() => linkTopic(slice.session_id, c.session_id)}
                                     className="shrink-0 rounded bg-primary px-2 py-0.5 font-medium text-primary-foreground hover:opacity-90"
                                   >
-                                    归入
+                                    {t.board.merge}
                                   </button>
                                 </div>
                               ))

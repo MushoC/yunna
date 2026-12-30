@@ -209,13 +209,13 @@ export function createFleet({
       pending = null
     }
   }
-  return async function fleet({ project_id = null, board = false, ...options } = {}) {
+  return async function fleet({ project_id = null, board = false, lang = 'zh', ...options } = {}) {
     const snapshot = await status(options)
     const name = familyName(project_id)
     const { paths, policy, remote } = projectPaths.get(snapshot)
     const root = paths.get(name)
     const check = root && snapshot.projects.some(p=>p.project_id === name && p.has_remote)
-    const prompt = board ? archivePrompt(snapshot.archive_candidates,policy,remote) : null
+    const prompt = board ? archivePrompt(snapshot.archive_candidates, policy, remote, lang) : null
     if (!check && !prompt) return snapshot
     const state = check ? await boundedProbe(signal => assetState(root,signal,run), Math.min(3000,timeout))
       .catch(err=>err.message === 'probe_timeout' ? 'timeout' : 'unknown') : null
@@ -226,14 +226,15 @@ export function createFleet({
 }
 
 export function fleetForBoard(snapshot, args, mount = undefined) {
+  const lang = args?.lang === 'en' ? 'en' : 'zh'
   return redactEgressJson({
     services:[], projects:[], archive_candidates:[], archive_prompt:null,
     layers:fleetLayers(snapshot.devices,snapshot.pools,snapshot.services ?? []),
     ...snapshot, mount,
     recommendation: recommendCompute(snapshot, args),
-    cleanup_prompt: cleanupPrompt(snapshot.devices, snapshot.observed_ms),
+    cleanup_prompt: cleanupPrompt(snapshot.devices, snapshot.observed_ms, lang),
     devices: snapshot.devices.map(device => ({
-      ...device, cleanup_prompt: cleanupPrompt([device], snapshot.observed_ms),
+      ...device, cleanup_prompt: cleanupPrompt([device], snapshot.observed_ms, lang),
     })),
   }).value
 }
@@ -298,14 +299,14 @@ export function createStorageAudit({
     return request
   }
 
-  async function prompt({ host, observed_ms, selected }) {
+  async function prompt({ host, observed_ms, selected, lang = 'zh' }) {
     const saved = cache.get(host)
     if (!saved || saved.audit.status !== 'ready' || saved.audit.observed_ms !== observed_ms || inFlight(host))
       return { error: 'stale_snapshot' }
     const [cfg, setup] = await Promise.all([readHosts(yunnaHome), providerSetup({ homeDir, yunnaHome })])
     if (signature(cfg, setup) !== saved.signature || cache.get(host) !== saved || inFlight(host))
       return { error: 'stale_snapshot' }
-    return storagePrompt(saved.audit, selected, saved, activity)
+    return storagePrompt(saved.audit, selected, saved, activity, lang === 'en' ? 'en' : 'zh')
   }
   return { audit, prompt }
 }
