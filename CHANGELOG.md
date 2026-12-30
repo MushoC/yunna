@@ -2,6 +2,12 @@
 
 All notable changes to Yunna are listed here.
 
+## [0.2.2] - 2026-12-30
+
+### Bug Fixes
+- **Google Colab live occupancy**: Decoupled Colab occupancy probing from the 24-hour balance skip window and 10-minute slow cache. Idle checks now light-probe `colab sessions` on the fast fleet TTL using an isolated `--config` session state path (never modifying `~/.config/colab-cli/sessions.json`), while busy transitions, `stderr` auth diagnostics, and Bridge preflights verify live capacity without stale overwrites.
+- **Occupied cloud UI & safety**: Fleet panel and Project Flow now highlight occupied Colab slots with an amber busy indicator, explicit occupied status and allowlisted accelerator label (e.g. `T4`, `L4`, `A100`, `V5E1`, `TPU`), refresh when the tab returns to visibility, and prevent stale ledger observations or unverified null capacity from dispatching jobs.
+
 ## [0.2.0] - 2026-12-29
 
 First public open-source release under `AGPL-3.0-only`.
