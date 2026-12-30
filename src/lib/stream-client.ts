@@ -238,10 +238,11 @@ export interface CloudPool {
   balance_credits?: number | null
   active_sessions?: number | null
   burn_rate_ccu_per_hour?: number | null
+  active_hardware?: string[]
   safe_watermark: number
   last_checked_at: string | null
   binding: {
-    mode: 'adc' | 'profile' | 'unbound' | 'invalid'
+    mode: 'adc' | 'oauth2' | 'profile' | 'unbound' | 'invalid'
     profile: string | null
     status: 'ready' | 'unbound' | 'invalid' | 'unsupported' | 'cli_missing' | 'unverified'
   }

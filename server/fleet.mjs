@@ -136,17 +136,23 @@ export function createFleet({
     ])
     const hosts = fleetTopology({ hosts: cfg.hosts, tailscale: ts, aliases, hostId, platform })
     const pools = ['colab', 'flow'].filter(id => setup.selected.has(id))
+    const hasColab = pools.includes('colab')
+    const slowPools = pools.filter(id => id !== 'colab')
+    const rebuildSlow = !known || postflight === 'flow'
     const agentRoots = ['claude', 'codex'].filter(id => setup.selected.has(id + '_worktrees'))
     const options = { setup, homeDir, yunnaHome, now:observed, run, timeout }
     const repos = hosts.filter(h => h.local && Array.isArray(h.repos)).flatMap(h=>h.repos)
-    const [results, recent, [links], [quota, access, files, extra, boxes]] = await Promise.all([
+    const [results, recent, [links], colabQuota, [flowQuota, access, files, extra, boxes]] = await Promise.all([
       Promise.allSettled(hosts.map(host => host.offline
         ? Promise.reject(new Error('offline'))
         : boundedProbe(signal => probeHost({ ...host, agentRoots, role: host.role || roles.get(host.id), sizes: sizes.get(host.id) }, signal, run), host.local ? timeout : 2 * timeout))),
       activity?.(observed, setup.selected) ?? { sessions: [], tasks: [] },
       Promise.allSettled(hosts.some(h => !h.local && h.ssh) ? [boundedProbe(signal => folderMirrors(signal, run, homeDir), timeout)] : []),
-      known?.rest ?? Promise.all([
-        pools.length ? readCloudQuota({ yunnaHome, now: observed, refresh, postflight, run, timeout, enabled: pools })
+      hasColab
+        ? readCloudQuota({ yunnaHome, now: observed, refresh, postflight: postflight === 'colab' ? 'colab' : null, run, timeout, only: 'colab' })
+        : { pools: [], cache_error: null },
+      !rebuildSlow ? known.rest : Promise.all([
+        slowPools.length ? readCloudQuota({ yunnaHome, now: observed, refresh, postflight: postflight === 'flow' ? 'flow' : null, run, timeout, enabled: slowPools })
           : { pools: [], cache_error: null },
         pools.length ? probeAccess({ homeDir, run, pools }) : null,
         boundedProbe(signal => projectFiles({ homeDir, setup, repos, signal }), Math.min(timeout,3000))
@@ -160,31 +166,49 @@ export function createFleet({
       if (!hosts[i].role && r.value.role && r.value.role !== 'mac') roles.set(hosts[i].id, r.value.role)
       if (r.value.inventory_complete) sizes.set(hosts[i].id, { inventory: r.value.inventory, inventory_complete: true })
     })
-    // A part that timed out gets another try next time
-    const late = [...quota.pools.map(p => p.reason), 'error' in files ? files.error : null].some(reason => reason?.endsWith('_timeout'))
-    slow = late ? null : known ?? { ms: observed, sizes, rest: [quota, access, files, extra, boxes] }
+    const cachedFlowQuota = {
+      ...flowQuota,
+      pools: flowQuota.pools.map(p => ({ ...p, postflight_confirmed: false })),
+    }
+    // A slow part that timed out gets another try next time; Colab probes on the fast TTL independently.
+    const late = [...flowQuota.pools.map(p => p.reason), 'error' in files ? files.error : null].some(reason => reason?.endsWith('_timeout'))
+    slow = late ? null : !rebuildSlow ? known : { ms: observed, sizes, rest: [cachedFlowQuota, access, files, extra, boxes] }
     const devices = hosts.map((host, i) => projectDevice(deviceData(host, results[i], mirrors), recent, observed,
       [host.host_name, ...(host.local ? [hostId, ts?.self?.host_name] : [])].filter(Boolean)))
-    for (const pool of quota.pools) {
-      const colab = pool.id === 'colab'
-      const mode = pool.binding.mode
-      pool.binding.status = mode === 'unbound' || mode === 'invalid' ? mode
-        : !access.cli[colab ? 'colab' : 'gflow'] ? 'cli_missing'
-        : colab && mode === 'profile' && access.colab_profile_supported === false ? 'unsupported'
-        : pool.online ? 'ready' : 'unverified'
-      pool.jobs = cloudJobs(pool.id, recent, observed)
-    }
+    const poolById = new Map([
+      ...colabQuota.pools.map(p => [p.id, p]),
+      ...flowQuota.pools.map(p => [p.id, p]),
+    ])
+    const mergedPools = pools.map(id => poolById.get(id)).filter(Boolean).map(rawPool => {
+      const colab = rawPool.id === 'colab'
+      const mode = rawPool.binding.mode
+      const status = mode === 'unbound' || mode === 'invalid' ? mode
+        : !access?.cli[colab ? 'colab' : 'gflow'] ? 'cli_missing'
+        : colab && mode === 'profile' && access?.colab_profile_supported === false ? 'unsupported'
+        : rawPool.online ? 'ready' : 'unverified'
+      return {
+        ...rawPool,
+        binding: { ...rawPool.binding, status },
+        jobs: cloudJobs(rawPool.id, recent, observed),
+      }
+    })
+    const cache_error = colabQuota.cache_error ?? flowQuota.cache_error ?? null
     const services = projectServices([...boxes,...extra], files.projects, recent, observed)
     const snapshot = {
-      services, projects:files.projects, layers:fleetLayers(devices,quota.pools,services),
+      services, projects:files.projects, layers:fleetLayers(devices,mergedPools,services),
       archive_candidates:files.archives, project_error:'error' in files ? files.error : null,
-      observed_ms: observed, devices, ...quota, access, config_error: cfg.config_error ?? setup.error, discovery: Boolean(ts?.running),
+      observed_ms: observed, devices, pools: mergedPools, cache_error, access, config_error: cfg.config_error ?? setup.error, discovery: Boolean(ts?.running),
       reclaim_bytes: devices.reduce((sum, d) => sum + d.reclaim_bytes, 0),
       inventory_complete: devices.every(d => d.inventory_complete),
     }
     const safe = redactEgressJson(snapshot).value
-    projectPaths.set(safe, { paths: files.paths, policy: archivePolicy(setup.policy, [homeDir]), remote: setup.local.drive?.remote })
-    return safe
+    const pathMeta = { paths: files.paths, policy: archivePolicy(setup.policy, [homeDir]), remote: setup.local.drive?.remote }
+    projectPaths.set(safe, pathMeta)
+    const shared = postflight == null
+      ? safe
+      : { ...safe, pools: safe.pools.map(p => ({ ...p, postflight_confirmed: false })) }
+    if (shared !== safe) projectPaths.set(shared, pathMeta)
+    return { safe, shared }
   }
 
   // Age is checked on demand; no refresh timers. Postflights cannot reuse a pending preflight.
@@ -196,15 +220,16 @@ export function createFleet({
     const forced = refresh || postflight != null
     if (pending) {
       const result = await pending
-      if (!forced && stamp === settingsStamp) return result
+      if (!forced && stamp === settingsStamp) return result.shared
       return status({ refresh, postflight })
     }
     if (!forced && stamp === settingsStamp && cached && now() >= cached.observed_ms && now() - cached.observed_ms < TTL_MS) return cached
-    pending = sample({ refresh, postflight, all: forced || stamp !== settingsStamp })
+    pending = sample({ refresh, postflight, all: refresh || stamp !== settingsStamp })
     settingsStamp = stamp
     try {
-      cached = await pending
-      return cached
+      const result = await pending
+      cached = result.shared
+      return postflight != null ? result.safe : result.shared
     } finally {
       pending = null
     }
@@ -229,8 +254,9 @@ export function fleetForBoard(snapshot, args, mount = undefined) {
   const lang = args?.lang === 'en' ? 'en' : 'zh'
   return redactEgressJson({
     services:[], projects:[], archive_candidates:[], archive_prompt:null,
-    layers:fleetLayers(snapshot.devices,snapshot.pools,snapshot.services ?? []),
-    ...snapshot, mount,
+    ...snapshot,
+    layers: snapshot.layers ?? fleetLayers(snapshot.devices, snapshot.pools, snapshot.services ?? []),
+    mount,
     recommendation: recommendCompute(snapshot, args),
     cleanup_prompt: cleanupPrompt(snapshot.devices, snapshot.observed_ms, lang),
     devices: snapshot.devices.map(device => ({

@@ -7,6 +7,7 @@ import {
 } from '../lib/project-flow'
 import { yunnaApi, type BoardSummary, type BoardTopic, type FleetSnapshot, type SessionTimeline } from '../lib/stream-client'
 import { UNASSIGNED, type ProjectIndex, type Scope } from '../lib/topic-filters'
+import { isPoolBusy } from './FleetPanel'
 import { HandoffButton } from './HandoffButton'
 import { LedgerPair } from './VendorMark'
 
@@ -101,7 +102,7 @@ export const ProjectFlow = memo(function ProjectFlow({ board, topics, search, fl
   const { timeline, failed } = useTimeline(board, sinceMs, geek)
   const members = scope.project ? index.options.get(scope.project)?.members : undefined
   const clouds = useMemo((): CloudNode[] => [
-    ...(fleet?.pools ?? []).map(p => ({ id: p.id, label: p.label, online: p.online, busy: (p.active_sessions ?? 0) > 0, jobs: p.jobs })),
+    ...(fleet?.pools ?? []).map(p => ({ id: p.id, label: p.label, online: p.online || isPoolBusy(p), busy: isPoolBusy(p), jobs: p.jobs })),
     ...(fleet?.services ?? []).filter(s => s.kind === 'sandbox')
       .map(s => ({ id: s.id, label: s.label, online: s.online, busy: (s.activity?.cloud_agents ?? 0) > 0, jobs: s.jobs })),
   ], [fleet])
@@ -233,7 +234,7 @@ export const ProjectFlow = memo(function ProjectFlow({ board, topics, search, fl
 
       {clouds.length > 0 && !scope.host && <div className="flow-cloud">
         <strong>{!flow.bands.some(b => b.lane.id === CLOUD) && t.flow.cloud}</strong>
-        {clouds.map(c => <span key={c.id} data-online={c.online}><i className="flow-dot" data-online={c.online} />{c.label}{c.busy && ` · ${t.flow.running}`}</span>)}
+        {clouds.map(c => <span key={c.id} data-online={c.online}><i className="flow-dot" data-online={c.online} data-taken={c.busy || undefined} />{c.label}{c.busy && ` · ${t.flow.running}`}</span>)}
       </div>}
       {open && <TaskLine key={open.id} task={open} now={now} geek={geek} onShowEvents={() => onShowEvents({ session_id: open.id, title: open.title, until_ms: picked?.until_ms ?? null })} />}
     </section>

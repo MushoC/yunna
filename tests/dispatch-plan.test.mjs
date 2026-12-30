@@ -110,9 +110,11 @@ test('dispatch plan: cloud routes carry their checks before and after, and a bil
   assert.equal(pool.route_kind, 'cloud_bridge')
   assert.equal(pool.ready, true)
   assert.deepEqual(stages(pool), ['preflight', 'run', 'postflight'])
+  assert.match(pool.steps[0].check, /zero active sessions and zero burn rate/)
   assert.equal(pool.steps[1].run, `yunna-agy-bridge bridge_colab_run '{"gpu":"L4","script":"<ABSOLUTE_SCRIPT.py>"}'`)
   assert.deepEqual(pool.steps[2].call, { tool: 'yunna_get_fleet_status', arguments: { postflight: 'colab' } })
   const video = planFor(fleet([book()]), { workload: 'veo_video' })
+  assert.match(video.steps[0].check, /above its watermark$/)
   assert.deepEqual(video.steps[1].call, { tool: 'bridge_flow_generate', arguments: { prompt: '<PROMPT>', max_credits: '<MAX_CREDITS>' } })
   assert.equal(video.steps[1].run, `yunna-agy-bridge bridge_flow_generate '{"prompt":"<PROMPT>","max_credits":<MAX_CREDITS>}'`) // a number
   // The board shows jobs on a cloud too, if they are reported. They have no pid here

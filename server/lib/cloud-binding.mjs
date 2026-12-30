@@ -25,13 +25,15 @@ export function publicBinding(binding) {
 }
 
 /** @returns {[string, string[]]} */
-export function boundCommand(id, binding, verb, args = []) {
+export function boundCommand(id, binding, verb, args = [], opts = undefined) {
   if (binding.mode === 'invalid') throw new Error('invalid_binding')
   if (id === 'colab') {
     const prefix = binding.mode === 'adc' || binding.mode === 'oauth2'
       ? [`--auth=${binding.mode}`]
       : binding.profile ? ['-a', binding.profile] : []
-    return ['colab', [...prefix, verb, ...args]]
+    const probe = verb === 'sessions' && typeof opts?.probeConfig === 'string' && opts.probeConfig
+      ? ['--config', opts.probeConfig] : []
+    return ['colab', [...prefix, ...probe, verb, ...args]]
   }
   const profile = binding.profile ? ['--profile', binding.profile] : []
   const action = verb === 'credits' ? ['credits', 'user'] : ['video', 'generate']

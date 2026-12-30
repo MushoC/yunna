@@ -216,13 +216,19 @@ export async function runBridgeTool(name, args, {
     const port = Number(env.YUNNA_PORT || 18900)
     if (!Number.isInteger(port) || port < 1 || port > 65535) fail('INVALID_PORT', 'YUNNA_PORT 必须是有效的本地端口。')
     const fixed = await checkBinding(id, yunnaHome)
-    const quota = (postflight = false) => readCloudQuota({
-      yunnaHome, now: now(), run, fixed, only: id, postflight: postflight ? id : null,
+    const quota = (postflight = false, refresh = false) => readCloudQuota({
+      yunnaHome, now: now(), run, fixed, only: id, refresh, postflight: postflight ? id : null,
     })
-    const pre = await quota()
+    const pre = await quota(false, id === 'colab')
     const before = pre.pools[0]
+    if (pre.cache_error === 'binding_changed' || pre.cache_error === 'ledger_unreadable') {
+      fail('PREFLIGHT_FAILED', '无法核验固定账号的额度或写入账本。')
+    }
+    if (id === 'colab' && ((before.active_sessions ?? 0) > 0 || (before.burn_rate_ccu_per_hour ?? 0) > 0)) {
+      fail('COLAB_BUSY', 'Colab 仍有活跃实例或扣点，请先核查会话。')
+    }
     if (pre.cache_error || !before.online) fail('PREFLIGHT_FAILED', '无法核验固定账号的额度或写入账本。')
-    if (id === 'colab' && (!('active_sessions' in before) || before.active_sessions !== 0 || before.burn_rate_ccu_per_hour !== 0)) {
+    if (id === 'colab' && (before.active_sessions !== 0 || before.burn_rate_ccu_per_hour !== 0)) {
       fail('COLAB_BUSY', 'Colab 仍有活跃实例或扣点，请先核查会话。')
     }
     const balance = 'balance_ccu' in before ? before.balance_ccu : before.balance_credits

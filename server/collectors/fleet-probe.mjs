@@ -35,7 +35,7 @@ export async function boundedProbe(probe, timeout = PROBE_TIMEOUT_MS) {
 
 export const commandPath = () => [process.env.PATH, path.join(os.homedir(), '.local', 'bin')].filter(Boolean).join(path.delimiter)
 
-export async function runCommand(file, args, signal, variables = {}, timeout = commandTimeoutMs(file)) {
+export async function runCommandOutput(file, args, signal, variables = {}, timeout = commandTimeoutMs(file)) {
   const childEnv = Object.fromEntries(
     Object.entries({ ...process.env, ...variables, PATH: commandPath() }).filter(([k]) => k !== 'ANTIGRAVITY_CSRF_TOKEN'),
   )
@@ -46,7 +46,12 @@ export async function runCommand(file, args, signal, variables = {}, timeout = c
     env: childEnv,
   })
   result.child.stdin?.end()
-  return (await result).stdout
+  const { stdout, stderr } = await result
+  return { stdout, stderr }
+}
+
+export async function runCommand(file, args, signal, variables = {}, timeout = commandTimeoutMs(file)) {
+  return (await runCommandOutput(file, args, signal, variables, timeout)).stdout
 }
 
 function shortName(value) {

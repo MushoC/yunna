@@ -123,7 +123,13 @@ function poolRoute(choice, bridge) {
   return {
     route_kind: 'cloud_bridge', ready: bridge.ready, binding_status: bridge.binding_status,
     steps: [
-      { stage: 'preflight', call: status({ refresh: true }), check: `pools[id=${choice.id}] is online, above its watermark and has no active session` },
+      {
+        stage: 'preflight',
+        call: status({ refresh: true }),
+        check: colab
+          ? `pools[id=${choice.id}] is online, above its watermark, and has zero active sessions and zero burn rate`
+          : `pools[id=${choice.id}] is online and above its watermark`,
+      },
       {
         stage: 'run', call, run: `yunna-agy-bridge ${call.tool} ${quote(JSON.stringify(call.arguments).replace('"<MAX_CREDITS>"', '<MAX_CREDITS>'))}`, // a number
         ...(colab ? { then: 'the machine and its files are gone when the script ends, and only printed text under 256 KB comes back. The script has to upload its results, and it is stopped if it prints nothing for 30 seconds' } : {}),

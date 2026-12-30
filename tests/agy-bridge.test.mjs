@@ -73,16 +73,19 @@ test('fixed bindings produce provider-specific argv and protect addresses, accou
   assert.equal(redactEgressText(text.text).text, text.text)
 })
 
-test('direct Colab jobs bind every command, skip a verified idle preflight and always verify VM teardown', async t => {
-  const { script, options, traces, read, ledger } = await setup(t)
+test('direct Colab jobs bind every command, always verify live capacity in preflight and always verify VM teardown', async t => {
+  const { home, script, options, traces, read, ledger } = await setup(t)
+  const probeCfg = path.join(home, 'colab-probe-sessions.json')
   const argv = []
   let busy = false
+  let busyAfterRun = false
   const run = async (file, args) => {
     argv.push([file, ...args])
     return args.at(-1) === 'sessions' ? sessions : usage(730, Number(busy))
   }
   const execute = async (file, args) => {
     argv.push([file, ...args])
+    if (busyAfterRun) busy = true
     return { stdout: [secret, mail, csrf], token: 'private' }
   }
   const job = () => runBridgeTool(BRIDGE_NAMES.colab, { script, gpu: 'L4' }, { ...options, run, execute })
@@ -92,19 +95,20 @@ test('direct Colab jobs bind every command, skip a verified idle preflight and a
   assert.equal(result.preflight_skipped, false)
   assert.equal(result.active_sessions, 0)
   assert.equal(result.otlp_written, true)
-  const probes = [['colab','-a','lab','usage'], ['colab','-a','lab','sessions']]
+  const probes = [['colab','-a','lab','usage'], ['colab','-a','lab','--config',probeCfg,'sessions']]
   assert.deepEqual(argv.splice(0), [...probes, ['colab','-a','lab','run','--gpu','L4',script], ...probes])
   clean(result)
-  assert.equal((await job()).preflight_skipped, true)
-  assert.deepEqual(argv.splice(0), [['colab','-a','lab','run','--gpu','L4',script], ...probes])
+  assert.equal((await job()).preflight_skipped, false)
+  assert.deepEqual(argv.splice(0), [...probes, ['colab','-a','lab','run','--gpu','L4',script], ...probes])
   const data = await read()
   assert.equal(data.colab.balance_ccu, 730)
   data.binding.colab = { auth: 'adc' }
   await writeFile(ledger, JSON.stringify(data))
   assert.equal((await job()).preflight_skipped, false)
   assert.ok(argv.splice(0).every(c => c[1] === '--auth=adc' && !c.includes('--keep')))
-  busy = true
+  busyAfterRun = true
   const unconfirmed = await job()
+  busyAfterRun = false
   assert.equal(unconfirmed.code, 'POSTFLIGHT_FAILED')
   assert.equal(unconfirmed.active_sessions, 1)
   assert.equal(unconfirmed.postflight_confirmed, false)
@@ -112,6 +116,33 @@ test('direct Colab jobs bind every command, skip a verified idle preflight and a
   assert.equal(traces.length, 4)
   assert.equal(traces[0].url, 'http://127.0.0.1:18900' + API_PATHS.otlpTraces)
   clean(traces)
+})
+
+test('Colab bridge refuses execution when a concurrent busy commit invalidates an in-flight idle preflight', async t => {
+  const { home, script, options, read } = await setup(t)
+  const t4Line = '[?] synth-t4-02 | Hardware: T4 | Shape: High-RAM | Variant: GPU'
+  const gate = Promise.withResolvers()
+  let executed = 0
+  const staleJob = runBridgeTool(BRIDGE_NAMES.colab, { script, gpu: 'L4' }, {
+    ...options,
+    run: async (_file, args) => {
+      await gate.promise
+      return args.at(-1) === 'sessions' ? sessions : usage(730, 0)
+    },
+    execute: async () => { executed++; return 'should-not-run' },
+  })
+  // Concurrent observer commits a busy Colab session while staleJob preflight is in flight.
+  const { readCloudQuota } = await import('../server/collectors/cloud-quota.mjs')
+  await readCloudQuota({
+    yunnaHome: home, now: Date.now(), only: 'colab', refresh: true,
+    run: async (_file, args) => args.at(-1) === 'sessions' ? t4Line : usage(725, 1),
+  })
+  gate.resolve()
+  const res = await staleJob
+  assert.equal(res.ok, false)
+  assert.equal(res.code, 'COLAB_BUSY')
+  assert.equal(executed, 0)
+  assert.equal((await read()).colab.active_sessions, 1)
 })
 
 test('Flow passes a hard cap and literal prompt, records spend and invalidates a failed postflight', async t => {

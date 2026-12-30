@@ -790,6 +790,9 @@ body:has(.setup-dialog[open]) { overflow: hidden; }
   background: var(--surface); border: 1px solid var(--dim); box-shadow: 0 0 0 2px var(--surface);
 }
 [data-online=true] .service-icon i { background: hsl(var(--ok)); border-color: hsl(var(--ok)); }
+.service-node[data-tone=busy] { --ink: hsl(var(--ledger-sub)); }
+.service-node[data-tone=busy] .service-icon i { background: hsl(var(--ledger-sub)); border-color: hsl(var(--ledger-sub)); }
+.service-node[data-tone=busy] .service-state { color: hsl(var(--ledger-sub)); font-weight: 600; }
 .service-node[data-route=primary] { --ink: var(--dispatch); }
 .service-node[data-route] .service-icon { outline: 1px solid var(--ink); outline-offset: 3px; }
 .service-node[data-route=backup] .service-icon { outline-style: dashed; }
@@ -880,7 +883,7 @@ body:has(.setup-dialog[open]) { overflow: hidden; }
 .flow-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--dim); }
 .flow-dot:not([data-online]) { visibility: hidden; }
 .flow-dot[data-online=true] { border: 0; background: var(--route-7); }
-.flow-dot[data-taken=true] { background: hsl(var(--ledger-sub)); }
+.flow-dot[data-taken=true] { border: 0; background: hsl(var(--ledger-sub)); }
 .flow-meter { display: flex; align-items: center; gap: 6px; padding-left: 14px; font-size: var(--fs-10); line-height: 1; color: var(--dim); white-space: nowrap; }
 .flow-meter i { width: 46px; height: 3px; border-radius: 2px; background: hsl(var(--input) / .25); overflow: hidden; }
 .flow-meter b { display: block; height: 100%; border-radius: 2px; background: var(--route-7); }

@@ -514,8 +514,10 @@ export function recommendCompute(snapshot, args) {
   const pool = !build && snapshot.pools.find(p => p.id === provider)
   if (pool) {
     const balance = pool.balance_ccu ?? pool.balance_credits
-    const reason = !pool.online ? 'quota_unverified' : !(balance > pool.safe_watermark) ? 'watermark'
-      : pool.active_sessions > 0 || pool.burn_rate_ccu_per_hour > 0 ? 'cloud_busy'
+    const busy = (pool.active_sessions ?? 0) > 0 || (pool.burn_rate_ccu_per_hour ?? 0) > 0
+    const unverified = !pool.online || (provider === 'colab' && (pool.active_sessions == null || pool.burn_rate_ccu_per_hour == null))
+    const reason = busy ? 'cloud_busy' : unverified ? 'quota_unverified'
+      : !(balance > pool.safe_watermark) ? 'watermark'
       : provider === 'colab' && vram > 80 ? 'vram' : null
     const accelerator = provider === 'flow' ? null : vram > 24 ? 'A100' : vram > 0 ? 'L4' : 'CPU'
     if (reason) excluded.push({ id: pool.id, reason })

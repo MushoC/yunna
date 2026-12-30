@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { parseColab, parseFlow, readCloudQuota } from '../server/collectors/cloud-quota.mjs'
+import { parseColab, parseColabSessions, parseColabUsage, parseFlow, readCloudQuota } from '../server/collectors/cloud-quota.mjs'
 import { boundedProbe, commandTimeoutMs, FLOW_PROBE_TIMEOUT_MS, parseMacMetrics, parseWindowsMetrics, probeDevice, PROBE_TIMEOUT_MS } from '../server/collectors/fleet-probe.mjs'
 
 import { API_PATHS, assertRouteResponse } from '../server/contracts/api-contract.mjs'
@@ -160,13 +160,33 @@ test('cloud CLI parsing omits accounts, accepts active assignments and never inf
   assert.deepEqual(parseColab(usage, noSessions), { balance_ccu: 965.4, burn_rate_ccu_per_hour: 0, active_sessions: 0 })
   assert.equal(parseColab(usage, '[x] endpoint | Hardware: L4 | Shape: default | Variant: GPU').active_sessions, 1)
   assert.equal(parseColab(usage.replace('assignments: 0', 'assignments: 2'), noSessions).active_sessions, 2)
+  assert.deepEqual(
+    parseColabSessions('[colab] No active sessions found on server.\n[?] synth-ep-1 | Hardware: T4 | Shape: High-RAM | Variant: GPU'),
+    { active_sessions: 1, active_hardware: ['T4'], suspicious_empty: false },
+  )
+  assert.deepEqual(
+    parseColabSessions('[?] synth-ep-2 | Hardware: V5E1 | Shape: Default | Variant: TPU\nActive assignments: 2'),
+    { active_sessions: 2, active_hardware: ['V5E1'], suspicious_empty: false },
+  )
+  assert.deepEqual(
+    parseColabSessions('[?] private-host@example.org | Hardware: MYSTERY_GPU_999 | Shape: Default | Variant: GPU'),
+    { active_sessions: 1, active_hardware: [], suspicious_empty: false },
+  )
+  assert.equal(
+    parseColabSessions({ stdout: noSessions, stderr: 'Error: credentials expired, login required' }).suspicious_empty,
+    true,
+  )
   assert.throws(() => parseColab(usage, 'no connection'))
+  assert.throws(() => parseColabUsage(usage.replace('assignments: 0', 'assignments: ?')))
+  assert.throws(() => parseColabUsage(usage.replace('assignments: 0', 'assignments: 0x')))
+  assert.throws(() => parseColabSessions('Active sessions: 0x'))
   assert.throws(() => parseFlow('Sign in again'))
 })
 
-test('idle cloud ledger skips only safe preflights, always checks postflight, invalidates failures and observes Flow resets', async t => {
+test('idle cloud ledger light-probes Colab sessions, skips safe Flow preflights, always checks postflight and observes Flow resets', async t => {
   const yunnaHome = await tempHome(t)
   const file = path.join(yunnaHome, 'cloud-quota-ledger.json')
+  const probeCfg = path.join(yunnaHome, 'colab-probe-sessions.json')
   const calls = []
   const read = (options = {}) => readCloudQuota({ yunnaHome, now: NOW, run: async (bin, args) => {
     calls.push([bin, ...args].join(' '))
@@ -174,18 +194,25 @@ test('idle cloud ledger skips only safe preflights, always checks postflight, in
   }, ...options })
   const first = await read()
   assert.equal(first.pools[0].source, 'cli')
+  assert.equal(first.pools[0].skip_preflight, false)
   assert.equal(first.pools[1].balance_credits, 9420)
-  assert.deepEqual(calls.splice(0), ['colab usage', 'colab sessions', 'gflow credits user'])
-  assert.ok((await read()).pools.every(p => p.source === 'ledger' && p.skip_preflight && p.postflight_required))
-  assert.deepEqual(calls, [])
+  assert.deepEqual(calls.splice(0), ['colab usage', `colab --config ${probeCfg} sessions`, 'gflow credits user'])
+  const second = await read({ now: NOW + 60_000 })
+  assert.equal(second.pools[0].source, 'ledger')
+  assert.equal(second.pools[0].skip_preflight, false)
+  assert.equal(second.pools[0].last_checked_at, ISO)
+  assert.equal(second.pools[1].source, 'ledger')
+  assert.equal(second.pools[1].skip_preflight, true)
+  assert.equal(second.pools[1].postflight_required, true)
+  assert.deepEqual(calls.splice(0), [`colab --config ${probeCfg} sessions`])
   assert.equal(first.pools[1].postflight_confirmed, false)
   assert.equal((await read({ postflight: 'flow' })).pools[1].postflight_confirmed, true)
-  assert.deepEqual(calls.splice(0), ['gflow credits user'])
+  assert.deepEqual(calls.splice(0), [`colab --config ${probeCfg} sessions`, 'gflow credits user'])
   const post = await read({ postflight: 'colab', run: async (bin, args) =>
-    args[0] === 'usage' ? usage.replace('0.00/hr', '2.10/hr') : cli(bin, args) })
+    args.at(-1) === 'usage' ? usage.replace('0.00/hr', '2.10/hr') : cli(bin, args) })
   assert.equal(post.pools[0].postflight_confirmed, false)
   await read()
-  assert.deepEqual(calls.splice(0), ['colab usage', 'colab sessions'])
+  assert.deepEqual(calls.splice(0), ['colab usage', `colab --config ${probeCfg} sessions`])
   const data = JSON.parse(await readFile(file, 'utf8'))
   assert.equal(data.colab.last_checked_at, ISO)
   assert.ok(!JSON.stringify(data).includes('example.org'))
@@ -200,12 +227,15 @@ test('idle cloud ledger skips only safe preflights, always checks postflight, in
   data.flow.last_checked_at = new Date(NOW - 13 * 3600_000).toISOString()
   await writeFile(file, JSON.stringify(data))
   await read()
-  assert.deepEqual(calls.splice(0), ['gflow credits user'])
-  const failed = await read({ postflight: 'flow', run: async () => { throw new Error(fakeSecret) } })
+  assert.deepEqual(calls.splice(0), [`colab --config ${probeCfg} sessions`, 'gflow credits user'])
+  const failed = await read({ postflight: 'flow', run: async (bin, args) => {
+    if (bin === 'gflow') throw new Error(fakeSecret)
+    return cli(bin, args)
+  } })
   assert.equal(failed.pools[1].online, false)
   assert.ok(!JSON.stringify(failed).includes(fakeSecret))
   await read()
-  assert.deepEqual(calls, ['gflow credits user'])
+  assert.deepEqual(calls, [`colab --config ${probeCfg} sessions`, 'gflow credits user'])
 })
 
 const progress = { host: 'render', pid: 1024, workload: 'blender_3d', ts_ms: NOW, kind: 'fleet.progress', progress: 0.8 }
@@ -396,15 +426,20 @@ test('the Mac model is looked up once per process and a role from settings is no
   assert.equal(lookups, 1)
 })
 
-test('a later sample only reads the load: folder sizes, clouds and projects wait ten minutes or a refresh', async t => {
+test('a later sample probes Colab sessions on the fast TTL while folder sizes, Flow and projects wait ten minutes or a refresh', async t => {
   const yunnaHome = await tempHome(t)
   await writeFile(path.join(yunnaHome, 'config.json'), JSON.stringify({ enabled_providers: { colab: true } }))
-  let stamp = NOW, complete = false, ran = []
+  let stamp = NOW, complete = false, ran = [], colabBusy = false
   const status = createFleet({
     yunnaHome, homeDir: yunnaHome, platform: 'darwin', hostId: 'book', now: () => stamp,
     probeTailscale: async () => ({ peers: [] }), probeAccess: async () => { ran.push('clouds'); return { cli: { colab: true } } },
     run: async (bin, args) => {
-      if (bin === 'colab') return cli(bin, args)
+      if (bin === 'colab') {
+        const verb = args.at(-1)
+        ran.push('colab:' + verb)
+        if (verb === 'usage') return colabBusy ? 'Current balance: 960.00 compute units\nUsage rate: 2.10/hr\nActive assignments: 1' : usage
+        return colabBusy ? '[?] synth-t4 | Hardware: T4 | Shape: High-RAM | Variant: GPU' : noSessions
+      }
       const load = args.some(arg => arg.includes('memory_pressure'))
       ran.push(load ? 'load' : 'sizes')
       return load ? sampleMac : `home\t/srv\nworktree\t2048\t/srv/Orbit-wt-a\t/srv/Orbit\n${complete ? '' : 'partial\n'}`
@@ -413,19 +448,30 @@ test('a later sample only reads the load: folder sizes, clouds and projects wait
   const after = async (seconds, options) => {
     stamp += seconds * 1000
     ran = []
-    const { devices: [book], pools } = await status(options)
-    assert.equal(pools[0].balance_ccu, 965.4)
-    assert.equal(book.inventory.length, 1)
-    return [...new Set(ran)].sort().join(' ')
+    const snap = await status(options)
+    assert.equal(snap.devices[0].inventory.length, 1)
+    assert.equal(snap.access.cli.colab, true)
+    return { ran: [...new Set(ran)].sort().join(' '), pool: snap.pools[0] }
   }
-  assert.equal(await after(0), 'clouds load sizes')
+  const first = await after(0)
+  assert.equal(first.ran, 'clouds colab:sessions colab:usage load sizes')
+  assert.equal(first.pool.balance_ccu, 965.4)
   complete = true
-  assert.equal(await after(31), 'load sizes', 'folders that were not measured to the end are measured again')
-  assert.equal(await after(31), 'load')
-  assert.equal(await after(31), 'load')
-  assert.equal(await after(1, { refresh: true }), 'clouds load sizes')
-  assert.equal(await after(599), 'load')
-  assert.equal(await after(31), 'clouds load sizes')
+  assert.equal((await after(31)).ran, 'colab:sessions load sizes', 'incomplete folders and fast Colab sessions probe again')
+  assert.equal((await after(31)).ran, 'colab:sessions load')
+  colabBusy = true
+  const busySnap = await after(31)
+  assert.equal(busySnap.ran, 'colab:sessions colab:usage load')
+  assert.equal(busySnap.pool.active_sessions, 1)
+  assert.deepEqual(busySnap.pool.active_hardware, ['T4'])
+  colabBusy = false
+  const freedSnap = await after(31)
+  assert.equal(freedSnap.ran, 'colab:sessions colab:usage load')
+  assert.equal(freedSnap.pool.active_sessions, 0)
+  assert.deepEqual(freedSnap.pool.active_hardware, [])
+  assert.equal((await after(1, { refresh: true })).ran, 'clouds colab:sessions colab:usage load sizes')
+  assert.equal((await after(599)).ran, 'colab:sessions load')
+  assert.equal((await after(31)).ran, 'clouds colab:sessions load sizes')
 })
 
 test('chips, cores and mirrored folders reach the advice, and a login name stays on this machine', async t => {
@@ -658,4 +704,114 @@ test('concurrent independent processes writing different providers never drop ea
     assert.equal(saved.colab?.balance_ccu, colabVal, `round ${round} dropped colab update`)
     assert.equal(saved.flow?.balance_credits, flowVal, `round ${round} dropped flow update`)
   }
+})
+
+test('Colab partial-success state machine preserves busy evidence across timeouts, stderr auth failures and stale concurrent writes', async t => {
+  const yunnaHome = await tempHome(t)
+  const file = path.join(yunnaHome, 'cloud-quota-ledger.json')
+  const t4Line = '[?] synth-t4-01 | Hardware: T4 | Shape: High-RAM | Variant: GPU'
+  // Seed idle ledger within 24h.
+  await readCloudQuota({ yunnaHome, now: NOW, only: 'colab', run: cli })
+
+  // 1) Light probe sees T4, follow-up usage times out: busy state & T4 hardware must be persisted and returned.
+  const partialBusy = await readCloudQuota({
+    yunnaHome, now: NOW + 60_000, only: 'colab', timeout: 30,
+    run: async (_bin, args, signal) => {
+      if (args.at(-1) === 'sessions') return t4Line
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      })
+    },
+  })
+  assert.equal(partialBusy.pools[0].online, false)
+  assert.equal(partialBusy.pools[0].source, 'unverified')
+  assert.equal(partialBusy.pools[0].reason, 'probe_timeout')
+  assert.equal(partialBusy.pools[0].active_sessions, 1)
+  assert.equal(partialBusy.pools[0].burn_rate_ccu_per_hour, null)
+  assert.deepEqual(partialBusy.pools[0].active_hardware, ['T4'])
+  const diskAfterPartial = JSON.parse(await readFile(file, 'utf8'))
+  assert.equal(diskAfterPartial.colab.active_sessions, 1)
+  assert.deepEqual(diskAfterPartial.colab.active_hardware, ['T4'])
+  assert.equal(diskAfterPartial.colab.invalidated, true)
+  // Recommendation must exclude as cloud_busy even when online=false.
+  const busyAdvice = recommendCompute({ observed_ms: NOW + 60_000, devices: [], pools: partialBusy.pools, services: [] }, { workload: 'cuda_12g' })
+  assert.deepEqual(busyAdvice.excluded, [{ id: 'colab', reason: 'cloud_busy' }])
+
+  // 2) Full probe with sessions failure + usage=0 must never synthesize idle.
+  const sessFailed = await readCloudQuota({
+    yunnaHome, now: NOW + 120_000, only: 'colab',
+    run: async (_bin, args) => {
+      if (args.at(-1) === 'usage') return usage
+      throw new Error('sessions_broken')
+    },
+  })
+  assert.equal(sessFailed.pools[0].online, false)
+  assert.equal(sessFailed.pools[0].source, 'unverified')
+  assert.equal(sessFailed.pools[0].active_sessions, null)
+  // Double-null online pool must never be recommended.
+  const nullAdvice = recommendCompute({
+    observed_ms: NOW + 120_000, devices: [],
+    pools: [{ id: 'colab', online: true, balance_ccu: 500, safe_watermark: 50, active_sessions: null, burn_rate_ccu_per_hour: null }],
+    services: [],
+  }, { workload: 'cuda_12g' })
+  assert.deepEqual(nullAdvice.excluded, [{ id: 'colab', reason: 'quota_unverified' }])
+
+  // 3) Full probe returning clean zero clears active_hardware on disk and in response.
+  const cleared = await readCloudQuota({ yunnaHome, now: NOW + 180_000, only: 'colab', run: cli })
+  assert.equal(cleared.pools[0].online, true)
+  assert.equal(cleared.pools[0].source, 'cli')
+  assert.equal(cleared.pools[0].active_sessions, 0)
+  assert.deepEqual(cleared.pools[0].active_hardware, [])
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).colab.active_hardware, [])
+
+  // 4) Suspicious empty sessions (stderr auth error) + usage failure must stay unverified, never ready.
+  const authFail = await readCloudQuota({
+    yunnaHome, now: NOW + 240_000, only: 'colab',
+    run: async (_bin, args) => {
+      if (args.at(-1) === 'sessions') return { stdout: noSessions, stderr: 'Error: authentication expired' }
+      throw new Error('auth_failed')
+    },
+  })
+  assert.equal(authFail.pools[0].online, false)
+  assert.equal(authFail.pools[0].source, 'unverified')
+
+  // 5) Concurrent stale idle probe must not overwrite newer busy commit or return idle on strict refresh.
+  await readCloudQuota({ yunnaHome, now: NOW + 300_000, only: 'colab', refresh: true, run: cli })
+  const gate = Promise.withResolvers()
+  const probeA = readCloudQuota({
+    yunnaHome, now: NOW + 300_000, only: 'colab', refresh: true,
+    run: async (_bin, args) => {
+      await gate.promise
+      return cli('colab', args)
+    },
+  })
+  const probeB = await readCloudQuota({
+    yunnaHome, now: NOW + 300_000, only: 'colab', refresh: true,
+    run: async (_bin, args) => args.at(-1) === 'sessions' ? t4Line : 'Current balance: 960.00 compute units\nUsage rate: 2.10/hr\nActive assignments: 1',
+  })
+  assert.equal(probeB.pools[0].active_sessions, 1)
+  gate.resolve()
+  const resA = await probeA
+  assert.equal(resA.cache_error, 'stale_observation')
+  assert.equal(resA.pools[0].online, false)
+  assert.equal(resA.pools[0].active_sessions, 1)
+  assert.equal(resA.pools[0].postflight_confirmed, false)
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).colab.active_sessions, 1)
+})
+
+test('postflight_confirmed never leaks to shared cache or subsequent ordinary fleet reads', async t => {
+  const yunnaHome = await tempHome(t)
+  await writeFile(path.join(yunnaHome, 'config.json'), JSON.stringify({ enabled_providers: { colab: true, flow: true } }))
+  let stamp = NOW
+  const status = createFleet({
+    yunnaHome, homeDir: yunnaHome, platform: 'linux', now: () => stamp,
+    probeTailscale: async () => ({ peers: [] }), run: cli,
+  })
+  const post = await status({ postflight: 'flow' })
+  assert.equal(post.pools[1].postflight_confirmed, true)
+  const cachedRead = await status()
+  assert.equal(cachedRead.pools[1].postflight_confirmed, false)
+  stamp += 31_000
+  const nextRead = await status()
+  assert.equal(nextRead.pools[1].postflight_confirmed, false)
 })

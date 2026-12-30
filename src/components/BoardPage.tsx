@@ -103,9 +103,12 @@ export const BoardPage = memo(function BoardPage({
     }
     try {
       const result = await yunnaApi.getFleet(job, refresh, project, lang)
-      if (request.current === id) setFleet(result)
+      if (request.current === id) {
+        setFleet(result)
+        setFleetFailed(false)
+      }
     } catch {
-      if (request.current === id && !quiet) setFleetFailed(true)
+      if (request.current === id) setFleetFailed(true)
     } finally {
       if (request.current === id) setFleetLoading(false)
     }
@@ -116,8 +119,13 @@ export const BoardPage = memo(function BoardPage({
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void loadFleet(workload, false, true)
     }, FLEET_REFRESH_MS)
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void loadFleet(workload, false, true)
+    }
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
       request.current++
     }
   }, [fleetRevision, workload, project, shown, lang])

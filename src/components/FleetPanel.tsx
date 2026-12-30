@@ -30,9 +30,16 @@ function nameOf(node: Node, lang: Locale) {
   return displayProviderLabel(node.id, node.label, lang)
 }
 
+export function isPoolBusy(pool: CloudPool) {
+  return (pool.active_sessions ?? 0) > 0 || (pool.burn_rate_ccu_per_hour ?? 0) > 0
+}
+
 function cloudState(pool: CloudPool, t: Messages) {
+  if (isPoolBusy(pool)) {
+    const hw = pool.active_hardware?.[0]
+    return hw ? t.fleet.cloudStates.occupiedWith(hw) : t.fleet.cloudStates.running
+  }
   if (!pool.online) return t.fleet.cloudStates.disconnected
-  if ((pool.active_sessions ?? 0) > 0 || (pool.burn_rate_ccu_per_hour ?? 0) > 0) return t.fleet.cloudStates.running
   if ((pool.balance_ccu ?? pool.balance_credits ?? 0) <= pool.safe_watermark) return t.fleet.cloudStates.lowBalance
   return t.fleet.cloudStates.ready
 }
@@ -288,12 +295,15 @@ function CloudDetail({ node, fleet }: { node: CloudPool; fleet: FleetSnapshot })
     <div className="fleet-detail cloud-detail">
       <section>
         <h3>Google {node.label}<span data-ready={binding.status === 'ready'}>{t.fleet.bindingStatus[binding.status]}</span></h3>
-        <Stat label={t.fleet.cloudDetail.fixedAccount} value={binding.mode === 'adc' ? '--auth=adc' : account ?? '—'} />
+        <Stat label={t.fleet.cloudDetail.fixedAccount} value={binding.mode === 'adc' || binding.mode === 'oauth2' ? `--auth=${binding.mode}` : account ?? '—'} />
         <Stat label={cli} value={presence(t, access.cli[cli])} />
-        <Stat label={node.online ? t.fleet.cloudDetail.currentBalance : t.fleet.cloudDetail.lastBalance} value={`${(node.balance_ccu ?? node.balance_credits)?.toLocaleString() ?? '—'} ${colab ? 'CCU' : 'Credits'}`} />
+        <Stat label={node.online && node.source === 'cli' ? t.fleet.cloudDetail.currentBalance : t.fleet.cloudDetail.lastBalance} value={`${(node.balance_ccu ?? node.balance_credits)?.toLocaleString() ?? '—'} ${colab ? 'CCU' : 'Credits'}`} />
         <Stat label={t.fleet.cloudDetail.safeWatermark} value={String(node.safe_watermark)} />
         {colab ? <>
           <Stat label={t.fleet.cloudDetail.activeSessions} value={String(node.active_sessions ?? '—')} />
+          {(isPoolBusy(node) || Boolean(node.active_hardware?.length)) && (
+            <Stat label={t.fleet.cloudDetail.activeHardware} value={node.active_hardware?.length ? node.active_hardware.join(', ') : '—'} />
+          )}
           <Stat label={t.fleet.cloudDetail.burnRate} value={`${node.burn_rate_ccu_per_hour ?? '—'} CCU/h`} />
         </> : <Stat label={t.fleet.cloudDetail.lastSpend} value={time(lang, node.last_spent_at)} />}
       </section>
@@ -402,9 +412,18 @@ function ServiceLayer({ layer, nodes, route, expanded, onSelect, domains }: {
   const ports = nodes.filter(endpoint)
   const extra = cloud ? [...new Set(domains)].filter(d => !ports.some(n => n.domains?.includes(d))) : []
   const tools = nodes.filter(n => !ports.some(p => p.id === n.id))
-  const trigger = (n: Provider) => ({
-    'aria-expanded': n.id === expanded, 'data-node': n.id, 'data-online': n.online, onClick: () => onSelect(n.id),
-  })
+  const trigger = (n: Provider) => {
+    const busy = 'kind' in n
+      ? (n.kind === 'sandbox' ? Boolean(n.limited) : n.status === 'busy')
+      : isPoolBusy(n)
+    return {
+      'aria-expanded': n.id === expanded,
+      'data-node': n.id,
+      'data-online': n.online || busy,
+      'data-tone': busy ? 'busy' : undefined,
+      onClick: () => onSelect(n.id),
+    }
+  }
   return (
     <div className="service-layer">
       <h3 className="tier-name">{cloud ? <Cloud size={16} /> : <Paintbrush size={15} />}{cloud ? t.fleet.cloudTier : t.fleet.studioTier}</h3>
@@ -530,7 +549,7 @@ export const FleetPanel = memo(function FleetPanel({ fleet, workload, onChange, 
                 ? <span className="flex items-center gap-2 text-13 text-muted-foreground"><LoaderCircle size={15} className="animate-spin" />{t.fleet.probing}</span>
                 : <Decision fleet={fleet} nodes={nodes} />}
             </div>
-            {fleet && devices.length > 0 && <div className="fleet-map">
+            {fleet && !failed && devices.length > 0 && <div className="fleet-map">
               <Tracks nodes={devices} route={fleet.recommendation} />
               {devices.map(n => (
                 <Station key={n.id} node={n} primary={n.id === fleet.recommendation.target_id}
@@ -543,9 +562,9 @@ export const FleetPanel = memo(function FleetPanel({ fleet, workload, onChange, 
               {loading ? t.fleet.updating : formatClock(fleet.observed_ms)}
             </span>}
           </div>
-          {detail(devices)}
+          {!failed && detail(devices)}
         </div>
-        {fleet && (['cloud', 'studio'] as const).map(layer => {
+        {fleet && !failed && (['cloud', 'studio'] as const).map(layer => {
           const items = providers.filter(n => fleet.layers[layer].includes(n.id))
           return items.length > 0 && <div key={layer} className="fleet-tier" data-layer={layer}>
             <ServiceLayer layer={layer} nodes={items} route={fleet.recommendation} expanded={expanded} onSelect={toggle} domains={fleet.projects.flatMap(p => p.domains)} />

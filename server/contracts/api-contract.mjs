@@ -211,7 +211,8 @@ export const API_ROUTES = Object.freeze([
         Array.isArray(d.devices) && d.devices.every(node => isRecord(node) && typeof node.id === 'string'
           && typeof node.online === 'boolean' && Array.isArray(node.inventory) && Array.isArray(node.releases)
           && (node.eta_s === null || Number.isFinite(node.eta_s))) &&
-        Array.isArray(d.pools) && d.pools.every(p => isRecord(p) && ['colab', 'flow'].includes(p.id) && typeof p.online === 'boolean') &&
+        Array.isArray(d.pools) && d.pools.every(p => isRecord(p) && ['colab', 'flow'].includes(p.id) && typeof p.online === 'boolean'
+          && (p.active_hardware == null || (Array.isArray(p.active_hardware) && p.active_hardware.every(h => typeof h === 'string' && h.length > 0 && h.length <= 24)))) &&
         Array.isArray(d.services) && d.services.every(s => isRecord(s) && ['cloud','studio'].includes(s.layer)
           && typeof s.id === 'string' && typeof s.online === 'boolean'
           && (s.kind !== 'sandbox' || !('balance' in s || 'balance_credits' in s || 'balance_ccu' in s))) &&
