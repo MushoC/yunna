@@ -180,10 +180,15 @@ fn find_bundled_or_dev_entry(app: &AppHandle) -> Option<PathBuf> {
             return Some(bundled);
         }
     }
-    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map(|root| root.join("bin").join("yunna.mjs"))?;
-    dev.is_file().then_some(dev)
+    #[cfg(debug_assertions)]
+    {
+        let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .map(|root| root.join("bin").join("yunna.mjs"))?;
+        return dev.is_file().then_some(dev);
+    }
+    #[cfg(not(debug_assertions))]
+    None
 }
 
 fn ensure_daemon(app: &AppHandle, port: u16) -> Option<Child> {

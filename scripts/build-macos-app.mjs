@@ -48,8 +48,14 @@ fs.copyFileSync(binPath, path.join(macosDir, 'yunna-desktop'))
 fs.chmodSync(path.join(macosDir, 'yunna-desktop'), 0o755)
 fs.copyFileSync(path.join(ROOT, 'src-tauri', 'icons', 'icon.icns'), path.join(resDir, 'icon.icns'))
 
-for (const entry of ['bin', 'server', 'dist', 'package.json']) {
+for (const entry of ['bin', 'server', 'dist', 'package.json', 'LICENSE', 'NOTICE']) {
   fs.cpSync(path.join(ROOT, entry), path.join(payloadDir, entry), { recursive: true })
+}
+const fontLicenseSrc = path.join(ROOT, 'src', 'assets', 'fonts', 'jetbrains-mono', 'LICENSE.txt')
+if (fs.existsSync(fontLicenseSrc)) {
+  const fontLicenseDest = path.join(payloadDir, 'src', 'assets', 'fonts', 'jetbrains-mono', 'LICENSE.txt')
+  fs.mkdirSync(path.dirname(fontLicenseDest), { recursive: true })
+  fs.copyFileSync(fontLicenseSrc, fontLicenseDest)
 }
 
 const infoPlist = `<?xml version="1.0" encoding="UTF-8"?>

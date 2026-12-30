@@ -55,7 +55,8 @@ function isIdle(provider, row) {
 function canSkip(provider, row, now) {
   const checked = Date.parse(row.last_checked_at)
   if (row.invalidated || !Number.isFinite(checked) || checked > now) return false
-  if (provider === 'flow' && (checked < cycleStart(now, row.billing_cycle_reset_day) || now - checked >= DAY_MS)) return false
+  if (now - checked >= DAY_MS) return false
+  if (provider === 'flow' && checked < cycleStart(now, row.billing_cycle_reset_day)) return false
   return (row.balance_ccu ?? row.balance_credits) > row.safe_watermark && isIdle(provider, row)
 }
 

@@ -351,7 +351,7 @@ export function createSyncDeltaEngine({
     const hsData = /** @type {Record<string, any>} */ (await hsRes.json())
     const peerHost = hsData.host ?? null
 
-    // P0-1 身份与通用名护栏：拒绝同名、未迁移通用名（如 Mac.lan）或对端本机水位超前导致的静默分叉
+    // 身份与通用名护栏：拒绝同名、未迁移通用名（如 Mac.lan）或对端本机水位超前导致的静默分叉
     if (peerHost && peerHost === localHost) {
       fail('DESK_SYNC_IDENTITY_COLLISION', `对端设备名与本机相同（${localHost}），拒绝同步以防撞主键`)
     }
@@ -428,7 +428,7 @@ export function createSyncDeltaEngine({
         if (pullPayload.watermarks && typeof pullPayload.watermarks === 'object') {
           latestPeerWatermarks = mergeWatermarks(latestPeerWatermarks, pullPayload.watermarks)
         }
-        // P0-2：即使整页因 event_id 重复被忽略，也按本页实际收到的最大 origin_seq 推进游标，避免死循环卡死
+        // 即使整页因 event_id 重复被忽略，也按本页实际收到的最大 origin_seq 推进游标，避免死循环卡死
         pullCursorMap = mergeWatermarks(
           beforeWm,
           applied.watermarks,

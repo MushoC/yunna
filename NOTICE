@@ -9,7 +9,13 @@ Bundled Font
   Source: https://www.jetbrains.com/lp/mono/
   License: SIL Open Font License 1.1 (OFL-1.1) — full text bundled at
            src/assets/fonts/jetbrains-mono/LICENSE.txt
-  Copyright (c) JetBrains s.r.o.
+  Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+
+Frontend Build Dependencies (bundled into dist/ at build time; server/ and bin/ have zero runtime npm dependencies)
+--------------------------------------------------------------------------------------------------------------------
+
+- React & React DOM (MIT License, Copyright (c) Meta Platforms, Inc. and affiliates.)
+- lucide-react (ISC License, Copyright (c) Lucide Contributors)
 
 Optional Runtime Pricing Feeds (fetched dynamically at runtime, not bundled)
 ----------------------------------------------------------------------------

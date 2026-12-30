@@ -1,6 +1,6 @@
 // A single-session read model shared by HTTP and read-only MCP. Never open transcripts or worktrees.
 import { HANDOFF_LIMITS } from '../contracts/api-contract.mjs'
-import { redactEgressJson, redactEgressText } from '../lib/egress-redact.mjs'
+import { redactEgressJson, redactEgressText, redactPrivatePaths } from '../lib/egress-redact.mjs'
 
 const user = kind => kind === 'turn.user' || kind === 'chat.user'
 const date = ms => new Date(ms).toISOString().replace('T', ' ').slice(0, 16)
@@ -10,8 +10,7 @@ const bound = (v, fallback, min, max) => v != null && v !== '' && Number.isFinit
 function clean(value) {
   if (typeof value !== 'string') return ''
   // Redact before clipping. A cut in the middle of a key could otherwise defeat its pattern.
-  return redactEgressText(value).text.replace(/\/(?:Users|home)\/[^/\\\s"']+/g, '~')
-    .replace(/\b[\w.-]+\.tail[0-9a-f]+\.ts\.net\b/gi, '[HOST]')
+  return redactPrivatePaths(redactEgressText(value).text)
     .replace(/\s+/g, ' ').trim().toWellFormed()
 }
 

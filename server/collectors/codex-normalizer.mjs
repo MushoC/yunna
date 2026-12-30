@@ -74,7 +74,7 @@ function normalizeCodexUsage(raw) {
   const cacheWr = nullableFiniteInt(raw.cache_write_input_tokens)
   const output = nullableFiniteInt(raw.output_tokens)
   const reasoning = nullableFiniteInt(raw.reasoning_output_tokens)
-  // 口径同 local-subscription-usage.mjs：Codex 的 input_tokens 包含缓存命中与写入，需扣减避免双计
+  // Codex 的 input_tokens 包含缓存命中与写入，需扣减避免双计
   const inputNet = inputRaw === null
     ? null
     : Math.max(0, inputRaw - (cacheRd ?? 0) - (cacheWr ?? 0))

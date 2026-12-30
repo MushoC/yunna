@@ -36,11 +36,14 @@ export async function boundedProbe(probe, timeout = PROBE_TIMEOUT_MS) {
 export const commandPath = () => [process.env.PATH, path.join(os.homedir(), '.local', 'bin')].filter(Boolean).join(path.delimiter)
 
 export async function runCommand(file, args, signal, variables = {}, timeout = commandTimeoutMs(file)) {
+  const childEnv = Object.fromEntries(
+    Object.entries({ ...process.env, ...variables, PATH: commandPath() }).filter(([k]) => k !== 'ANTIGRAVITY_CSRF_TOKEN'),
+  )
   const result = exec(file, args, {
     // A machine at full load answers late; gflow launches Playwright to query credits.
     signal, timeout, killSignal: 'SIGKILL', maxBuffer: 2 * 1024 * 1024,
     windowsHide: true, encoding: 'utf8',
-    env: { ...process.env, ...variables, PATH: commandPath() },
+    env: childEnv,
   })
   result.child.stdin?.end()
   return (await result).stdout

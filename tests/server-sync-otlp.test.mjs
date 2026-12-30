@@ -266,9 +266,11 @@ test('The daemon started by the desktop app closes its database and exits when t
   const address = probe.address()
   const port = typeof address === 'object' && address ? address.port : 0
   await new Promise(resolve => probe.close(resolve))
+  const childEnv = { ...process.env, HOME: home, USERPROFILE: home }
+  delete childEnv.PI_CODING_AGENT_DIR
   const daemon = spawn(process.execPath, ['bin/yunna.mjs', '--no-open', '--parent-stdin', '--home', home, '--port', String(port)], {
     stdio: ['pipe', 'pipe', 'inherit'],
-    env: { ...process.env, HOME: home, USERPROFILE: home },
+    env: childEnv,
   })
   const exited = new Promise(resolve => daemon.once('exit', resolve))
   try {
@@ -451,6 +453,65 @@ test('Hub rejects unauthenticated non-loopback POST /v1/traces via route.auth an
       })
       assert.equal(ctStatus, 415, 'JSON write routes must reject text/plain Content-Type')
     }
+  } finally {
+    await hub.close()
+    clearConfigCache(dir)
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(fakeHome, { recursive: true, force: true })
+  }
+})
+
+test('Cross-device boundaries: anonymous remote /health is minimal, hub_url change clears old token, CLI --version exits cleanly', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yunna-boundary-'))
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'yunna-boundary-home-'))
+  const hub = await startYunnaStack({
+    yunnaHome: dir, homeDir: fakeHome, hostId: 'boundary-hub', port: 0, watch: false, hubMode: true,
+    probes: { networkPricing: false, allowSystemHostProbe: false },
+  })
+  try {
+    // 1. Anonymous non-loopback /api/v1/health returns minimal liveness only
+    let rawBody = ''
+    let status = null
+    const anonReq = {
+      method: 'GET',
+      url: '/api/v1/health',
+      headers: { host: '100.64.0.1:18900' },
+      socket: { remoteAddress: '100.64.0.99' },
+    }
+    const res = {
+      writeHead(s) { status = s },
+      end(chunk) { if (chunk) rawBody += String(chunk) },
+    }
+    await new Promise(resolve => {
+      const done = res.end
+      res.end = chunk => { done(chunk); resolve() }
+      hub.yunnaServer.server.emit('request', anonReq, res)
+    })
+    assert.equal(status, 200)
+    const anonHealth = JSON.parse(rawBody)
+    assert.deepEqual(anonHealth, { ok: true, service: 'yunna' })
+
+    // 2. Switching Spoke hub_url without a new token clears the old token instead of forwarding it
+    const base = hub.endpoint.url
+    const firstPair = await (await fetch(`${base}/api/v1/tailscale/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'spoke', hub_url: 'http://127.0.0.1:1', token: 'old-secret-token' }),
+    })).json()
+    assert.equal(firstPair.ok, true)
+    const secondPair = await (await fetch(`${base}/api/v1/tailscale/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'spoke', hub_url: 'http://127.0.0.1:2' }),
+    })).json()
+    assert.equal(secondPair.ok, true)
+    assert.equal(secondPair.config.sync.has_token, false)
+    assert.equal(secondPair.sync_result.ok, false)
+
+    // 3. CLI --version prints version and exits 0 without starting a server
+    const { execFileSync } = await import('node:child_process')
+    const verOut = execFileSync(process.execPath, ['bin/yunna.mjs', '--version'], { encoding: 'utf8' }).trim()
+    assert.match(verOut, /^\d+\.\d+\.\d+/)
   } finally {
     await hub.close()
     clearConfigCache(dir)

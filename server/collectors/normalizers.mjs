@@ -44,7 +44,7 @@ function kimiSessionIdOf(sourcePath) {
 }
 
 /**
- * 归一化一条 Kimi Code wire.jsonl 行 → { events, links }。口径同 local-subscription-usage.mjs kimiCallOf：
+ * 归一化一条 Kimi Code wire.jsonl 行 → { events, links }：
  * 只认 usage.record（step.end 是镜像不双计）；型号 kimi-code/ 开头走订阅，其余记 api_key。无关行返回空数组。
  * 耗时：有解析态（ctx.parserState）时按「这一步开始 → usage.record」推算。step.end 里有原生的分段耗时，但它在 usage.record 之后才写，等不到。
  */

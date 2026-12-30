@@ -174,7 +174,7 @@ npm start
 Yunna binds strictly to loopback (`http://127.0.0.1:18900`, automatically choosing the next free port if `18900` is occupied, or pin with `--port <n>`) and opens the web board in your browser.
 
 > [!TIP]
-> **Distribution note**: Yunna is distributed from source and via signed checksum tarballs on [GitHub Releases](https://github.com/MushoC/yunna/releases) (not currently published to the public npm registry). The web board UI is currently in Simplified Chinese; CLI flags, HTTP routes, and MCP tool schemas are in English.
+> **Distribution note**: Yunna is distributed from source and via SHA-256 checksummed tarballs on [GitHub Releases](https://github.com/MushoC/yunna/releases) (not currently published to the public npm registry). The web board UI supports Simplified Chinese and English (switchable in Settings); CLI flags, HTTP routes, and MCP tool schemas are in English.
 
 ### Run as a Headless Hub (Optional)
 

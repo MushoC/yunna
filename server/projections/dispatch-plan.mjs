@@ -86,7 +86,7 @@ function deviceRoute(node, choice, { workload, project, checkout, devices }) {
           : ['git fetch origin && git worktree add ../<JOB_NAME> origin/<BRANCH>']),
       }] : copy ? [{
         stage: 'sync', writes_remote: true, note: `JOB_DIR is a new folder, relative to the home folder there${windows ? '. The files lose the folders they were in' : ''}`,
-        run: windows ? `${there(null, ['mkdir <JOB_DIR>'])}\nscp -r <FILES> ${target}:<JOB_DIR>/` : `rsync -a --exclude node_modules --exclude .git ./ ${target}:<JOB_DIR>/`,
+        run: windows ? `${there(null, ['mkdir <JOB_DIR>'])}\nscp -r <FILES> ${target}:<JOB_DIR>/` : `rsync -a --exclude node_modules --exclude .git --exclude .env --exclude '.env.*' --exclude .yunna --exclude .private --exclude .privacy-local.json ./ ${target}:<JOB_DIR>/`,
       }] : []),
       {
         stage: 'run', ...(node.local ? {} : { writes_remote: true }),

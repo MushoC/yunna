@@ -177,9 +177,9 @@ Private releases require an authenticated `gh` CLI. A source checkout is left un
 
 ---
 
-## Optional Execution Bridge
+## Optional Execution Bridge (Experimental)
 
-The Board and Recall MCP stay strictly read-only. Only the separate `yunna-agy-bridge` executable (`bin/yunna-agy-bridge.mjs`) can submit billable cloud jobs.
+The Board and Recall MCP stay strictly read-only. Only the separate `yunna-agy-bridge` executable (`bin/yunna-agy-bridge.mjs`) can submit billable cloud jobs. This bridge is **optional and experimental**: direct mode expects external `colab` / `gflow` CLIs on `PATH`, and Antigravity relay mode requires an active local Antigravity session with the corresponding provider plugin enabled (otherwise tools fail safely with `CLI_MISSING` or `ANTIGRAVITY_OFFLINE`). Note that direct Flow calls enforce `--max-credits` via CLI flag, whereas relay mode forwards the budget cap as a guard instruction to the delegated session.
 
 Add a `binding` field to `cloud-quota-ledger.json` (for example, `"binding": {"colab": {"auth": "adc"}, "flow": {"profile": "studio"}}`; changing accounts invalidates prior quota readings). Start `yunna-agy-bridge --stdio` or copy the client snippet from a cloud station card on the local board.
 

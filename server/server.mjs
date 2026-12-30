@@ -429,6 +429,10 @@ export function createYunnaServer({
 
       // 1. Health
       if (routeId === 'health') {
+        const privileged = isLoopbackAddress(req.socket?.remoteAddress) || isSyncAuthorized(req)
+        if (!privileged) {
+          return sendJson(res, 200, { ok: true, service: 'yunna' }, cors)
+        }
         const cfg = readConfig(yunnaHome, { cached: true, now })
         const counts = hostDb.db.prepare(`SELECT (SELECT COUNT(*) FROM trace_events) AS events,
           (SELECT COUNT(*) FROM sessions_view WHERE state = 'active') AS sessions`).get()
@@ -524,12 +528,15 @@ export function createYunnaServer({
         const body = await readJsonBody(req)
         const role = ['standalone', 'hub', 'spoke'].includes(body.role) ? body.role : 'standalone'
         const cur = readConfig(yunnaHome)
-        let token = typeof body.token === 'string' && body.token.trim() ? body.token.trim() : cur.sync?.token
-        if (role === 'hub' && !token) token = ensureSyncToken(yunnaHome)
-
+        const prevHubUrl = typeof cur.sync?.hub_url === 'string' ? cur.sync.hub_url.trim().replace(/\/+$/, '') : null
         const hubUrl = role === 'spoke' && typeof body.hub_url === 'string' && body.hub_url.trim()
           ? body.hub_url.trim().replace(/\/+$/, '')
-          : (role === 'spoke' ? cur.sync?.hub_url : null)
+          : (role === 'spoke' ? prevHubUrl : null)
+        const hubChanged = role === 'spoke' && Boolean(hubUrl) && Boolean(prevHubUrl) && hubUrl !== prevHubUrl
+        const explicitToken = typeof body.token === 'string' && body.token.trim() ? body.token.trim() : null
+        // Never forward a previously saved sync token to a different Hub URL.
+        let token = explicitToken ?? (hubChanged ? null : cur.sync?.token)
+        if (role === 'hub' && !token) token = ensureSyncToken(yunnaHome)
 
         const saved = writeConfig(yunnaHome, {
           ...cur,
@@ -543,8 +550,12 @@ export function createYunnaServer({
         if (onConfigUpdated) await onConfigUpdated(saved)
 
         let syncResult = null
-        if (role === 'spoke' && hubUrl && onTriggerSyncNow) {
-          try { syncResult = await onTriggerSyncNow() } catch (e) { syncResult = { ok: false, error: e.message } }
+        if (role === 'spoke' && hubUrl) {
+          if (hubChanged && !explicitToken) {
+            syncResult = { ok: false, error: 'Hub 地址已变更，请重新输入新 Hub 的同步令牌。' }
+          } else if (onTriggerSyncNow) {
+            try { syncResult = await onTriggerSyncNow() } catch (e) { syncResult = { ok: false, error: e.message } }
+          }
         }
         return sendJson(res, 200, {
           ok: true,

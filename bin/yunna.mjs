@@ -2,8 +2,15 @@
 // Yunna CLI entry point: 10-second local web board + headless Tailscale Hub + offline archive import.
 
 import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import { redactEgressJson, redactPrivatePaths } from '../server/lib/egress-redact.mjs'
 import { resolveHostDbPath, resolveYunnaHome } from '../server/lib/paths.mjs'
 import { startYunnaStack } from '../server/index.mjs'
+
+function readVersion() {
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  return pkg.version || '0.0.0'
+}
 
 function parseArgs(argv) {
   const envPort = process.env.YUNNA_PORT ? Number(process.env.YUNNA_PORT) : null
@@ -20,10 +27,14 @@ function parseArgs(argv) {
     explicitHome: false,
     importPath: null,
     help: false,
+    version: false,
+    unknownArg: null,
   }
-  for (let i = 0; i < argv.length; i += 1) {
+  const isUpgrade = argv[0] === 'upgrade'
+  for (let i = isUpgrade ? 1 : 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--help' || arg === '-h') opts.help = true
+    else if (arg === '--version' || arg === '-v' || arg === '-V') opts.version = true
     else if (arg === '--headless') { opts.headless = true; opts.noOpen = true }
     else if (arg === '--hub') opts.hub = true
     else if (arg === '--no-open') opts.noOpen = true
@@ -38,6 +49,7 @@ function parseArgs(argv) {
     else if (arg.startsWith('--home=')) { opts.yunnaHome = arg.slice(7); opts.explicitHome = true }
     else if (arg === '--import') opts.importPath = argv[++i]
     else if (arg.startsWith('--import=')) opts.importPath = arg.slice(9)
+    else if (!isUpgrade && arg.startsWith('-')) { opts.unknownArg = arg; break }
   }
   return opts
 }
@@ -62,6 +74,7 @@ Options:
   --host-id <name>    Override stable device identity (or YUNNA_HOST_ID)
   --home <dir>        Override data directory (default: ~/.yunna, or YUNNA_HOME)
   --import <path>     Import an offline chat archive (5 formats supported) and exit
+  --version, -v       Print the installed Yunna version and exit
   --help, -h          Show this help message
 `.trim())
 }
@@ -85,8 +98,17 @@ function openBrowser(url) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2))
+  if (opts.version) {
+    console.log(readVersion())
+    return
+  }
   if (opts.help) {
     printHelp()
+    return
+  }
+  if (opts.unknownArg) {
+    console.error(`[yunna] unknown option: ${opts.unknownArg} (run \`yunna --help\` for usage)`)
+    process.exitCode = 1
     return
   }
 
@@ -113,7 +135,12 @@ async function main() {
         respectHostDbEnv: !opts.explicitHome,
       }),
     })
-    console.log(JSON.stringify(res, null, 2))
+    const safeRes = redactEgressJson({
+      ...res,
+      input: typeof res.input === 'string' ? redactPrivatePaths(res.input) : res.input,
+      db_path: typeof res.db_path === 'string' ? redactPrivatePaths(res.db_path) : res.db_path,
+    }).value
+    console.log(JSON.stringify(safeRes, null, 2))
     return
   }
 

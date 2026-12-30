@@ -37,9 +37,11 @@
     "bin/",
     "server/",
     "dist/",
-    "docs/",
+    "docs/*.md",
     "src/assets/fonts/jetbrains-mono/LICENSE.txt",
     "README.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
     "LICENSE",
     "NOTICE"
   ],

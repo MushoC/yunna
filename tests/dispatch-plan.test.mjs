@@ -24,11 +24,11 @@ test('dispatch plan: a job at home keeps its cores and memory in check, a job el
   const [mirror] = await mirrorsOf([session({ conflicts: [{ root: 'Orbit/assets' }], ignore: { paths: ['/*', '!/Orbit/', '/Orbit/models/'] } })])
   const there = planFor(fleet([book({ ram_free_gb: 27 }), mini({ mirrors: [mirror] })]), build)
   assert.equal(there.route_kind, 'tailscale_ssh')
-  assert.deepEqual(there.host, { os: 'macos', ssh: 'mini', workdir: '/srv/Projects/Orbit', workdir_from: 'mirror', differs_from_local: ['assets'], not_mirrored: ['models/'] })
+  assert.deepEqual(there.host, { os: 'macos', ssh: 'studio-box', workdir: '/srv/Projects/Orbit', workdir_from: 'mirror', differs_from_local: ['assets'], not_mirrored: ['models/'] })
   assert.deepEqual(stages(there), ['check', 'run', 'fetch']) // nothing to copy there, and only what is not mirrored to copy back
   assert.match(there.steps[2].only_if, /not_mirrored/)
   assert.match(there.steps[0].stop_if, /another branch or commit than you/)
-  assert.equal(there.backup.target_id, 'book')
+  assert.equal(there.backup.target_id, 'laptop')
   const [both] = await mirrorsOf([session({ ignore: { paths: ['/*', '!/Orbit/', '!/Orbit-wt-fix/'] } })])
   const own = planFor(fleet([book({ ram_free_gb: 27 }), mini({ mirrors: [both] })]), { ...build, project_id: 'Orbit-wt-fix' })
   assert.equal(own.host.workdir, '/srv/Projects/Orbit-wt-fix')
@@ -90,7 +90,7 @@ test('the steps of a plan run as printed: the other machine works on the right c
   await assert.rejects(sh(fill(there, { '<JOB_NAME>': 'nowhere' })), err => err.stdout === '')
 
   // A worktree with changes that nobody pushed, while only the main checkout is mirrored
-  const [mirror] = await mirrorsOf([session({ beta: { protocol: 'ssh', host: 'mini', path: at('there/Projects'), connected: true } })])
+  const [mirror] = await mirrorsOf([session({ beta: { protocol: 'ssh', host: 'studio-box', path: at('there/Projects'), connected: true } })])
   const copied = planFor(machines({ mirrors: [mirror] }), { ...build, project_id: 'Orbit-wt-fix' })
   assert.deepEqual(stages(copied), ['sync', 'run', 'fetch'])
   assert.match(copied.report.progress, /"yunna.project_id","value":\{"stringValue":"Orbit-wt-fix"/) // so the board shows it in the row of the worktree
@@ -134,7 +134,7 @@ test('dispatch plan: names that a shell could run never reach a command, and log
   const odd = mini({ ssh: null, inventory: [{ kind: 'worktree', path: '~/x', repo: '~/$(id)/Orbit', bytes: 1 }] })
   const plan = planFor(fleet([book({ ram_free_gb: 27 }), odd]), build)
   assert.equal(plan.host.workdir, '<WORKDIR>')
-  assert.equal(plan.host.ssh, 'see hosts[id=mini].ssh in ~/.yunna/fleet.json')
+  assert.equal(plan.host.ssh, 'see hosts[id=studio].ssh in ~/.yunna/fleet.json')
   for (const project_id of ['$(touch x)', 'a`id`', "a';id;'", 'a"; id; "']) {
     const text = JSON.stringify(planFor(fleet([book({ ram_free_gb: 27 }), mini()]), { workload: 'cpu_build', project_id }))
     assert.ok(!/touch x|`id`|;id;|; id;/.test(text), text)
@@ -145,15 +145,15 @@ test('dispatch plan: names that a shell could run never reach a command, and log
   const known = { projects: [{ project_id: 'Night Sky', has_remote: true, asset_state: 'clear' }] }
   const night = planFor(fleet([book({ ram_free_gb: 27 }), cloned], known), { workload: 'cpu_build', project_id: 'Night Sky' })
   assert.match(night.steps[1].run, /\ncd ~\/"code\/Night Sky" \|\| exit\n/)
-  assert.equal(night.steps[4].run, "scp -r 'mini:code/Night Sky/../<JOB_NAME>/<RESULTS>' .")
+  assert.equal(night.steps[4].run, "scp -r 'studio-box:code/Night Sky/../<JOB_NAME>/<RESULTS>' .")
 })
 
 test('the report lines of a plan run as printed and make the machine’s release known to the next agent', { skip: process.platform === 'win32' }, async t => {
   const yunnaHome = await mkdtemp(path.join(os.tmpdir(), 'yunna-dispatch-'))
-  const stack = await startYunnaStack({ hostId: 'book', yunnaHome, homeDir: yunnaHome, port: 0, watch: false, probes: { networkPricing: false, allowSystemHostProbe: false } })
+  const stack = await startYunnaStack({ hostId: 'laptop', yunnaHome, homeDir: yunnaHome, port: 0, watch: false, probes: { networkPricing: false, allowSystemHostProbe: false } })
   t.after(async () => { await stack.close(); await rm(yunnaHome, { recursive: true, force: true }) })
   const busy = tasks => tower({
-    gpu: { name: 'RTX 4070', total_gb: 12, free_gb: 4, utilization_pct: 96 },
+    gpu: { name: 'Sample GPU 12GB', total_gb: 12, free_gb: 4, utilization_pct: 96 },
     processes: [{ pid: 7, name: 'blender.exe', workload: 'blender_3d', ram_gb: 4, vram_gb: 7, cpu_pct: 30, elapsed_s: 100, on_gpu: true }],
   }, tasks)
   const probeFleet = async () => fleet([book(), mini(), tower()])

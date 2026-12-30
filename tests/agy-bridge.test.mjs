@@ -265,7 +265,8 @@ test('Connect HTTP+JSON relay awaits idle, enforces profile instructions, posts 
   }
   assert.deepEqual(calls[1].body,{conversationId:'local-id'})
   const text=calls[0].body.prompt[0].text
-  for(const part of ['antigravity-flow','characters','studio','--max-credits 24','不得切换账号']) assert.ok(text.includes(part),part)
+  for(const part of ['antigravity-flow','characters','[BOUND_PROFILE]','--max-credits 24','不得切换账号']) assert.ok(text.includes(part),part)
+  assert.ok(!text.includes('"studio"'), 'private profile name must not leak into relay prompt')
   assert.equal((await read()).flow.balance_credits,855)
   const colab = await runBridgeTool(BRIDGE_NAMES.relay,{provider:'colab',script,gpu:'T4'},opts)
   assert.equal(colab.code,'RELAY_IDLE')

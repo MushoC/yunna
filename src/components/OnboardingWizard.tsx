@@ -102,7 +102,6 @@ export function OnboardingWizard({ setup, onCompleted, onClose }: OnboardingWiza
             <div className="space-y-4 text-13">
               <h3>Tailscale</h3><code>{config.sync.role}</code>
               <h3>OTLP · HTTP / JSON</h3><code className="break-all">{location.origin}/v1/traces</code>
-              <h3>{t.wizard.apiProxy}</h3><span>{config.api_proxy.enabled ? t.wizard.enabled : t.wizard.disabled}</span>
             </div>
           ) : <>
             <h3>{t.wizard.localTools}<span><i className="detected" />{t.wizard.localDetected}</span></h3>

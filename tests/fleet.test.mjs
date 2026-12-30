@@ -431,26 +431,26 @@ test('a later sample only reads the load: folder sizes, clouds and projects wait
 test('chips, cores and mirrored folders reach the advice, and a login name stays on this machine', async t => {
   const yunnaHome = await tempHome(t)
   await writeFile(path.join(yunnaHome, 'fleet.json'), JSON.stringify({ hosts: [
-    { id: 'book', local: true, role: 'macbook' }, { id: 'mini', os: 'macos', ssh: 'mini', role: 'mac_mini' }, { id: 'render', os: 'windows', ssh: 'worker@render' },
+    { id: 'laptop', local: true, role: 'macbook' }, { id: 'studio', os: 'macos', ssh: 'studio-box', role: 'mac_mini' }, { id: 'render', os: 'windows', ssh: 'worker@render' },
   ] }))
-  const mac = (cores, free) => sampleMac.replace('::disks', `::chip\nApple M5 Pro\n${cores}\n::disks`).replace('87%', free + '%')
+  const mac = (cores, free) => sampleMac.replace('::disks', `::chip\nApple M4 Max\n${cores}\n::disks`).replace('87%', free + '%')
   const probeFleet = createFleet({
-    yunnaHome, homeDir: yunnaHome, platform: 'darwin', hostId: 'book', now: () => NOW, probeTailscale: async () => ({ peers: [] }),
+    yunnaHome, homeDir: yunnaHome, platform: 'darwin', hostId: 'laptop', now: () => NOW, probeTailscale: async () => ({ peers: [] }),
     run: async (bin, args) => {
       if (bin === 'mutagen') {
         return JSON.stringify([session({ alpha: { protocol: 'local', path: yunnaHome + '/Projects', connected: true }, conflicts: [{ root: 'Orbit/assets' }] })])
       }
       const encoded = args.at(-1).split(' ').at(-1)
-      if (args.includes('worker@render')) return JSON.stringify(Buffer.from(encoded, 'base64').toString('utf16le').includes('Win32_OperatingSystem') ? { ...winData, cores: 16 } : { home: 'C:/w', items: [] })
+      if (args.includes('worker@render')) return JSON.stringify(Buffer.from(encoded, 'base64').toString('utf16le').includes('Win32_OperatingSystem') ? { ...winData, cores: 12 } : { home: 'C:/w', items: [] })
       if (!args.some(arg => arg.includes('memory_pressure'))) return 'home\t/srv\n'
-      return bin === 'ssh' ? mac('15\n16', 85) : mac('18\n20', 42)
+      return bin === 'ssh' ? mac('16\n18', 85) : mac('18\n20', 42)
     },
   })
   const { devices } = await probeFleet()
   assert.deepEqual(devices.map(d => [d.id, d.chip, d.cpu_cores, d.gpu_cores, d.ssh, d.mirrors.length]),
-    [['book', 'Apple M5 Pro', 18, 20, null, 0], ['mini', 'Apple M5 Pro', 15, 16, 'mini', 1], ['render', null, 16, null, null, 0]])
+    [['laptop', 'Apple M4 Max', 18, 20, null, 0], ['studio', 'Apple M4 Max', 16, 18, 'studio-box', 1], ['render', null, 12, null, null, 0]])
   const { structuredContent: advice } = await callRecallTool('yunna_recommend_compute', { workload: 'cpu_build', project_id: 'Orbit' }, { probeFleet })
-  assert.deepEqual([advice.target_id, advice.candidates[0].sync], ['mini', 'conflict'])
+  assert.deepEqual([advice.target_id, advice.candidates[0].sync], ['studio', 'conflict'])
   assert.deepEqual(advice.dispatch_plan.host.differs_from_local, ['assets'])
   assert.ok(!JSON.stringify([devices, advice]).includes('worker@'))
 })
@@ -486,7 +486,7 @@ test('per-host and global cleanup prompts include exact redacted inventory, conf
   assert.ok(!JSON.stringify(summary).includes(fakeSecret))
   assert.ok(!summary.devices[0].cleanup_prompt.includes('D:/test/'))
   for (const term of ['book', 'render', '~/repo', '~/topic', 'D:/test/', '2048', '[REDACTED_SECRET]',
-    'lsof', '活会话', 'merge-base', '--ignored', '未提交', '确认表', 'Owner', '严禁 --force', '严禁删分支', '.blend', '.glb']) {
+    'lsof', '活会话', 'merge-base', '--ignored', '未提交', '确认表', '等用户逐项明确确认', '严禁 --force', '严禁删分支', '.blend', '.glb']) {
     assert.ok(summary.cleanup_prompt.includes(term), term)
   }
 })

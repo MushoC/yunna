@@ -563,7 +563,7 @@ export const yunnaApi = {
       role: string
       hub_url: string | null
       sync_token?: string
-      sync_result?: unknown
+      sync_result?: { ok?: boolean; error?: string; reason?: string } | null
     }>('tailscale.pair', API_PATHS.tailscalePair, {
       method: 'POST',
       body: JSON.stringify(body),

@@ -10,7 +10,7 @@
 import fs from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { buildRecallToolSpecs, TRANSCRIPT_MAX_CHARS, TRANSCRIPT_MIN_CHARS } from './contracts/recall-tools.mjs'
-import { redactEgressJson, redactEgressText } from './lib/egress-redact.mjs'
+import { redactEgressJson, redactEgressText, redactPrivatePaths } from './lib/egress-redact.mjs'
 import { resolveHostDbPath, resolveYunnaHome } from './lib/paths.mjs'
 import { createFleet } from './fleet.mjs'
 import { buildSessionHandoff } from './projections/session-handoff.mjs'
@@ -60,7 +60,7 @@ const clip = (text, max) => sliceSafe(text, max, false)
 
 function openReadOnlyDb(file, cold = !fs.existsSync(`${file}-wal`) && !fs.existsSync(`${file}-shm`)) {
   // 冷库（目录里没有 -wal 和 -shm，说明没有活跃写连接）用 immutable=1 只读快照打开，绝不在磁盘留下新的 -wal/-shm；
-  // 活动库（Desk 运行中）走常规 WAL 并发只读连接。
+  // 活动库（后台写入中）走常规 WAL 并发只读连接。
   if (cold) {
     const uri = `file:${encodeURI(file).replace(/#/g, '%23').replace(/\?/g, '%3F')}?mode=ro&immutable=1`
     try { return new DatabaseSync(uri, { readOnly: true }) } catch (err) {
@@ -146,7 +146,7 @@ const inArchiveDir = sourcePath => typeof sourcePath === 'string' && /[\\/]archi
 /** 在一条只读连接上备好四个工具共用的东西：全部会话行、主题父链、归档判定。调用结束连接就关，不跨调用缓存。 */
 function createReader(db, tables) {
   const sessions = new Map()
-  // 已删除的 Desk 会话按契约永久隐藏，不经召回暴露给外部 AI
+  // 已删除会话按契约永久隐藏，不经召回暴露给外部 AI
   for (const row of db.prepare(`
     SELECT session_id, source_kind, source_app, origin_host, parent_session_id, project_id, title, first_preview,
            started_ms, last_ms, source_path, state
@@ -164,7 +164,7 @@ function createReader(db, tables) {
     SELECT session_id, attrs_json FROM trace_events WHERE kind = 'session.topic.linked'
     ORDER BY ts_ms ASC, lamport_ts ASC, origin_host ASC, origin_seq ASC
   `).all()) {
-    // 看板写的是事件自己的 session_id 加 parent_session_id；旧版 Desk 写 target_session_id 加 topic_parent_id
+    // 看板写的是事件自己的 session_id 加 parent_session_id；历史兼容格式写 target_session_id 加 topic_parent_id
     const attrs = parseJson(row.attrs_json)
     const target = String(attrs.target_session_id ?? row.session_id ?? '').trim()
     if (!target) continue
@@ -286,7 +286,7 @@ function createReader(db, tables) {
     if (archivedCache.has(row.session_id)) return archivedCache.get(row.session_id)
     let archived = row.source_kind === ARCHIVE_IMPORT_SOURCE_KIND || row.state === 'archived'
     if (!archived && row.source_path) archived = inArchiveDir(resolvedSourcePath(row))
-    // 归档 / 恢复事件只有 Desk 自己的对话会写，别的来源不用查
+    // 归档 / 恢复事件仅由历史兼容对话源写入，其他来源无需查询
     if (!archived && row.source_kind === 'desk') archived = lastArchiveEvent.get(row.session_id)?.kind === 'session.archived'
     archivedCache.set(row.session_id, archived)
     return archived
@@ -675,7 +675,8 @@ function getSessionTranscript(reader, args) {
   const truncated = cut || kept.length < refined.length || totalEvents > scanned.length
 
   const fullContent = FULL_CONTENT_SOURCE_KINDS.includes(row.source_kind)
-  const sourcePath = reader.resolvedSourcePath(row)
+  const rawSourcePath = reader.resolvedSourcePath(row)
+  const sourcePath = rawSourcePath ? redactPrivatePaths(rawSourcePath) : null
   const result = {
     ...reader.describeSession(row),
     topic_id: reader.rootOf(sessionId),
@@ -705,8 +706,23 @@ function getHandoff({ db }, args) {
   return { content: [{ type: 'text', text: result.prompt }], structuredContent: result }
 }
 
+function sanitizeMcpOutput(payload) {
+  const redacted = redactEgressJson(payload).value
+  const fold = node => {
+    if (typeof node === 'string') return redactPrivatePaths(node)
+    if (Array.isArray(node)) return node.map(fold)
+    if (node && typeof node === 'object') {
+      const out = {}
+      for (const [k, v] of Object.entries(node)) out[k] = fold(v)
+      return out
+    }
+    return node
+  }
+  return fold(redacted)
+}
+
 function errorResult(text, extra = undefined) {
-  return redactEgressJson({ isError: true, content: [{ type: 'text', text }], ...(extra ? { structuredContent: extra } : {}) }).value
+  return sanitizeMcpOutput({ isError: true, content: [{ type: 'text', text }], ...(extra ? { structuredContent: extra } : {}) })
 }
 
 async function fleetActivity(file, ts, selected) {
@@ -749,7 +765,7 @@ async function getRecommendation(getFleet, args, env) {
 
 async function fleetResult(tool, getFleet, args, env) {
   try {
-    const result = redactEgressJson(await tool.run(getFleet, args, env)).value
+    const result = sanitizeMcpOutput(await tool.run(getFleet, args, env))
     return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result }
   } catch (err) {
     return errorResult(err instanceof RangeError ? err.message : '算力探测暂不可用')
@@ -768,7 +784,7 @@ export const RECALL_TOOLS = buildRecallToolSpecs({
 
 /**
  * 执行一个召回工具 → MCP tools/call 的 result（{ content, structuredContent?, isError? }）。
- * 每次调用现开一条只读连接、用完就关：不占着读事务挡 Desk 的检查点，库后来才建出来也不用重启本进程。
+ * 每次调用现开一条只读连接、用完就关：不占着读事务挡后台检查点，库后来才建出来也不用重启本进程。
  */
 export function callRecallTool(name, args = {}, { dbPath = null, env = process.env, now = Date.now, probeFleet = undefined } = {}) {
   const tool = RECALL_TOOLS.find(t => t.name === name)
@@ -777,9 +793,10 @@ export function callRecallTool(name, args = {}, { dbPath = null, env = process.e
   if (tool.run === getFleetStatus || tool.run === getRecommendation) {
     return fleetResult(tool, probeFleet ?? recallFleet(file, env, now), args ?? {}, env)
   }
+  const safeFile = redactPrivatePaths(file)
   const unavailable = reason => errorResult(
-    `${reason}: ${file}\nStart Yunna once (or run \`yunna --import <archive>\`), or set YUNNA_HOST_DB.`,
-    { available: false, db_path: file },
+    `${reason}: ${safeFile}\nStart Yunna once (or run \`yunna --import <archive>\`), or set YUNNA_HOST_DB.`,
+    { available: false, db_path: safeFile },
   )
   if (!fs.existsSync(file)) return unavailable('还没有 host.db')
   let db
@@ -797,7 +814,7 @@ export function callRecallTool(name, args = {}, { dbPath = null, env = process.e
     if (!tables.has('trace_events') || !tables.has('sessions_view')) return unavailable('host.db 是空库，还没有事件表')
     const reader = tool.run === getHandoff ? { db } : createReader(db, tables)
     const out = tool.run(reader, args && typeof args === 'object' ? args : {}, { now })
-    return redactEgressJson(out).value
+    return sanitizeMcpOutput(out)
   } catch (error) {
     return errorResult(`${name} 执行失败：${error.message}`)
   } finally {

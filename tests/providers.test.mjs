@@ -154,7 +154,7 @@ test('archive policy resolves the main family, drops sensitive paths, nested rep
   assert.deepEqual(status.structuredContent.archive_candidates,[{project_id:'Orbit',file_count:1,bytes:size}])
   assert.ok(!JSON.stringify(status).includes('light.glb'))
   const text = snapshot.archive_prompt
-  for(const value of ['gws drive about','rclone copyto','/Project-Archive/_colab-shared/','/Project-Archive/Orbit/scenes/light.glb','studio:','Owner']) assert.ok(text.includes(value),value)
+  for(const value of ['gws drive about','rclone copyto','/Project-Archive/_colab-shared/','/Project-Archive/Orbit/scenes/light.glb','studio:','等用户确认']) assert.ok(text.includes(value),value)
   for(const name of [...rejected,'Client/','Other/','Orbit-wt-demo','shortcut.pdf','hardlink.pdf','nested/','Linked/']) assert.ok(!text.includes(name),name)
   assert.equal(archivePrompt(groups,archivePolicy({...policy,archive_blocklist:['orbit']}),'studio'),null)
   assert.equal(archivePolicy({...policy,archive_blocklist:'bad'}),null)

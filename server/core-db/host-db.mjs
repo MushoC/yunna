@@ -67,7 +67,7 @@ export function openHostDb({
 } = {}) {
   const resolvedPath = resolveHostDbPath({ dbPath, deskHome, platform, env, homeDir })
   if (resolvedPath !== ':memory:') {
-    fs.mkdirSync(path.dirname(resolvedPath), { recursive: true })
+    fs.mkdirSync(path.dirname(resolvedPath), { recursive: true, mode: 0o700 })
   }
 
   const db = new DatabaseSync(resolvedPath)
@@ -278,7 +278,7 @@ export function openHostDb({
       txDepth -= 1
       db.exec(isRoot ? 'ROLLBACK' : `ROLLBACK TO SAVEPOINT ${spName}; RELEASE SAVEPOINT ${spName}`)
       // 回滚（根事务或 SAVEPOINT）撤掉的写入可能已推进内存水位（origin_seq / 哈希尾 / lamport）：本连接自己的回滚不改
-      // data_version，置 -1 让下次写前 refreshHostStateIfStale 按库重载（根事务连带撤销内层已 RELEASE 的写入同理；Step 0 P1-1）
+      // data_version，置 -1 让下次写前 refreshHostStateIfStale 按库重载（根事务连带撤销内层已 RELEASE 的写入同理）
       lastDataVersion = -1
       throw error
     }

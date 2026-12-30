@@ -47,13 +47,17 @@ export const SyncDevicesPage = memo(function SyncDevicesPage({ onBoardRefresh }:
         token: token.trim() || undefined,
       })
       if (res.sync_token) setGeneratedToken(res.sync_token)
+      const spokeSync = role === 'spoke' ? res.sync_result : null
+      const syncFailed = role === 'spoke' && spokeSync?.ok === false
       setFeedback({
-        ok: true,
+        ok: !syncFailed,
         msg:
           role === 'hub'
             ? t.sync.feedbackHub
             : role === 'spoke'
-              ? t.sync.feedbackSpoke
+              ? syncFailed
+                ? t.sync.feedbackSyncFail(spokeSync?.error || spokeSync?.reason || t.sync.checkConfig)
+                : t.sync.feedbackSpoke
               : t.sync.feedbackStandalone,
       })
       await loadAll()
@@ -197,7 +201,11 @@ export const SyncDevicesPage = memo(function SyncDevicesPage({ onBoardRefresh }:
                   <button
                     key={p.host_name || p.http_url}
                     type="button"
-                    onClick={() => setHubUrl(p.http_url || p.https_url || '')}
+                    onClick={() => {
+                      const nextUrl = p.http_url || p.https_url || ''
+                      if (nextUrl.replace(/\/+$/, '') !== (syncStatus?.hub_url || '').replace(/\/+$/, '')) setToken('')
+                      setHubUrl(nextUrl)
+                    }}
                     className="rounded-full border border-border bg-secondary px-2.5 py-0.5 font-mono text-11 text-foreground hover:border-primary"
                   >
                     {p.host_name} ({p.http_url || p.https_url})
@@ -221,7 +229,11 @@ export const SyncDevicesPage = memo(function SyncDevicesPage({ onBoardRefresh }:
                   type="password"
                   value={token}
                   onChange={e => setToken(e.target.value)}
-                  placeholder={syncStatus?.has_token ? t.sync.tokenSavedPlaceholder : t.sync.tokenPastePlaceholder}
+                  placeholder={
+                    syncStatus?.has_token && hubUrl.trim().replace(/\/+$/, '') === (syncStatus?.hub_url || '').replace(/\/+$/, '')
+                      ? t.sync.tokenSavedPlaceholder
+                      : t.sync.tokenPastePlaceholder
+                  }
                   className="w-full rounded-md border border-border bg-background px-3 py-1.5 font-mono text-12 text-foreground focus:border-primary focus:outline-none"
                 />
               </div>

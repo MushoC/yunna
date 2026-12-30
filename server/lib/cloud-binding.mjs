@@ -20,7 +20,7 @@ export function cloudBinding(id, ledger) {
 export function publicBinding(binding) {
   return {
     mode: binding.mode,
-    profile: binding.profile?.includes('@') ? '[REDACTED_EMAIL]' : binding.profile ? redactEgressText(binding.profile).text : null,
+    profile: binding.profile?.includes('@') ? '[REDACTED_EMAIL]' : binding.profile ? '[BOUND_PROFILE]' : null,
   }
 }
 

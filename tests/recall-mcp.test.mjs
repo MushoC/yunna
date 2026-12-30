@@ -148,3 +148,31 @@ test('recall groups sessions exactly as the board does after a link is made and 
     fs.rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('Recall MCP folds user home paths and egress-redact covers additional secret formats', async () => {
+  const { redactEgressJson, redactEgressText, redactPrivatePaths } = await import('../server/lib/egress-redact.mjs')
+  const fakeUnix = ['', 'Users', 'alice', '.yunna', 'host.db'].join('/')
+  const missing = callRecallTool('yunna_list_recent_topics', {}, { env: { YUNNA_HOST_DB: fakeUnix } })
+  assert.equal(missing.isError, true)
+  assert.equal(missing.structuredContent.db_path, '~/.yunna/host.db')
+  assert.ok(!JSON.stringify(missing).includes('alice'))
+
+  assert.equal(redactPrivatePaths(['C:', 'Users', 'alice', 'project'].join('\\')), '~\\project')
+  assert.equal(redactPrivatePaths('https://' + ['mybox', 'custom-net', 'ts', 'net'].join('.') + '/api'), 'https://[TAILNET_HOST]/api')
+
+  for (const sample of [
+    'AWS_SECRET_ACCESS_KEY=abcd1234efgh5678',
+    'Cookie: sid=abcd1234efgh5678',
+    'npm_' + 'a'.repeat(36),
+    'glpat-' + 'b'.repeat(20),
+    'hf_' + 'c'.repeat(30),
+  ]) {
+    const out = redactEgressText(sample)
+    assert.ok(out.total >= 1, `should redact ${sample}`)
+    assert.ok(out.text.includes('[REDACTED_SECRET]'))
+  }
+  const nested = redactEgressJson({ cookie: 'sid=123', password: 123456, secret: { value: 'top' } }).value
+  assert.equal(nested.cookie, '[REDACTED_SECRET]')
+  assert.equal(nested.password, '[REDACTED_SECRET]')
+  assert.equal(nested.secret, '[REDACTED_SECRET]')
+})

@@ -33,7 +33,7 @@ test('a strong machine that is about to be free beats idle ones, until waiting c
   assert.equal(soon.mode, 'wait')
   assert.equal(soon.wait_s, 80)
   assert.deepEqual([soon.candidates[0].est_wait_s, soon.candidates[0].risk_s, soon.candidates[0].est_sync_s, soon.candidates[0].est_exec_s], [80, 12, 30, 120])
-  assert.match(soon.candidates[0].score_reason, /^等空出 80 秒 .*不占用 MacBook$/)
+  assert.match(soon.candidates[0].score_reason, /^等空出 80 秒 .*不占用 Laptop$/)
   // The same machine is dropped once and stays dropped. There is no flapping in between
   const targets = Array.from({ length: 90 }, (_, i) => at(10 + i * 10).target_id)
   const turn = targets.findIndex(id => id !== 'render')
@@ -45,66 +45,66 @@ test('a strong machine that is about to be free beats idle ones, until waiting c
 })
 
 test('the owner’s machine gets dearer smoothly as memory runs out and hands work over before it hits the reserve', () => {
-  const at = free => cost(fleet([book({ ram_free_gb: free }), mini()]), build, 'book')
+  const at = free => cost(fleet([book({ ram_free_gb: free }), mini()]), build, 'laptop')
   const reserve = 64 * 0.35 + COMPUTE_WORKLOADS.cpu_build.ram
   const curve = []
   for (let free = 64; free >= reserve; free -= 0.4) curve.push(at(free).headroom_penalty_s)
   assert.equal(curve[0], at(43).headroom_penalty_s) // above 60 % free only the build itself counts
   for (let i = 1; i < curve.length; i++) assert.ok(curve[i] >= curve[i - 1] && curve[i] - curve[i - 1] < 20, `${i}: ${curve[i - 1]} → ${curve[i]}`)
   assert.equal(at(reserve).headroom_penalty_s - curve[0], 300)
-  assert.equal(pick(fleet([book(), mini()]), build), 'book')
-  assert.equal(pick(fleet([book({ ram_free_gb: 32 }), mini()]), build), 'mini')
+  assert.equal(pick(fleet([book(), mini()]), build), 'laptop')
+  assert.equal(pick(fleet([book({ ram_free_gb: 32 }), mini()]), build), 'studio')
   const full = recommendCompute(fleet([book({ ram_free_gb: 25 }), mini({ online: false })]), build)
-  assert.equal(full.excluded.find(n => n.id === 'book').reason, 'memory_reserve')
+  assert.equal(full.excluded.find(n => n.id === 'laptop').reason, 'memory_reserve')
   assert.equal(full.route_mode, 'direct_cli')
   // The same load on a machine nobody sits at costs nothing extra
-  assert.equal(cost(fleet([book(), mini({ ram_free_gb: 22 })]), build, 'mini').headroom_penalty_s, 0)
+  assert.equal(cost(fleet([book(), mini({ ram_free_gb: 22 })]), build, 'studio').headroom_penalty_s, 0)
 })
 
 test('busy cores slow a build down, so a loaded machine passes work on although memory is free', () => {
   const agents = Array.from({ length: 4 }, (_, i) => ({ pid: i + 1, name: 'node', workload: 'other', ram_gb: 1, vram_gb: null, cpu_pct: 380, elapsed_s: 60 }))
-  assert.equal(pick(fleet([book({ processes: agents }), mini()]), build), 'mini')
-  assert.equal(cost(fleet([book({ processes: agents }), mini()]), build, 'book').est_exec_s, 450) // never less than a fifth of the machine
+  assert.equal(pick(fleet([book({ processes: agents }), mini()]), build), 'studio')
+  assert.equal(cost(fleet([book({ processes: agents }), mini()]), build, 'laptop').est_exec_s, 450) // never less than a fifth of the machine
 })
 
 test('a machine that has to wait is priced as it will be then, and a short wait can beat starting at once', () => {
   const work = (workload, pid, ram_gb, cpu_pct, elapsed_s) => ({ pid, name: workload, workload, ram_gb, vram_gb: null, cpu_pct, elapsed_s })
   const ends = (host, workload, pid, progress) => [{ host, kind: 'fleet.progress', workload, pid, ts_ms: NOW, progress }]
-  // The render that holds 12 cores of the mini is over before the build starts, so the build gets all of them
-  const full = mini({ ram_free_gb: 15, memory_free_pct: 31, processes: [work('blender_3d', 5, 20, 1200, 270)] }, ends('mini', 'blender_3d', 5, 0.9))
-  const later = cost(fleet([book({ ram_free_gb: 27 }), full]), build, 'mini')
-  assert.deepEqual([later.wait_s, later.source, later.est_exec_s], [30, 'progress', 108])
-  assert.equal(pick(fleet([book({ ram_free_gb: 27 }), full]), build), 'mini')
+  // The render that holds cores of the studio box is over before the build starts, so the build gets all of them
+  const full = mini({ ram_free_gb: 15, memory_free_pct: 31, processes: [work('blender_3d', 5, 20, 1200, 270)] }, ends('studio', 'blender_3d', 5, 0.9))
+  const later = cost(fleet([book({ ram_free_gb: 27 }), full]), build, 'studio')
+  assert.deepEqual([later.wait_s, later.source, later.est_exec_s], [30, 'progress', 101])
+  assert.equal(pick(fleet([book({ ram_free_gb: 27 }), full]), build), 'studio')
   // Memory is free already, but a compiler holds most cores for three more seconds
-  const compiling = book({ ram_free_gb: 31, processes: [work('cpu_build', 9, 10, 1270, 297)] }, ends('book', 'cpu_build', 9, 0.99))
+  const compiling = book({ ram_free_gb: 31, processes: [work('cpu_build', 9, 10, 1270, 297)] }, ends('laptop', 'cpu_build', 9, 0.99))
   const soon = recommendCompute(fleet([compiling, mini({ online: false })]), build)
-  assert.equal(soon.target_id, 'book')
+  assert.equal(soon.target_id, 'laptop')
   assert.deepEqual([soon.candidates[0].wait_s, soon.candidates[0].est_exec_s], [3, 90])
   // So less free memory never makes a machine cheaper
-  const at = free => cost(fleet([book({ ram_free_gb: free, models: [{ name: 'm', state: 'idle_unload', size_gb: 20, unload_in_s: 20 }] }), mini()]), build, 'book').effective_eta_s
+  const at = free => cost(fleet([book({ ram_free_gb: free, models: [{ name: 'm', state: 'idle_unload', size_gb: 20, unload_in_s: 20 }] }), mini()]), build, 'laptop').effective_eta_s
   for (let free = 40; free > 8; free -= 0.4) assert.ok(at(free - 0.4) >= at(free), String(free))
   // Two releases are needed. The render is due first, but its end is the less certain one: 400 s and up to 160 more
   const both = unload_in_s => cost(fleet([book(), mini({
     ram_free_gb: 6, processes: [work('blender_3d', 5, 12, 100, 200)], models: [{ name: 'm', state: 'idle_unload', size_gb: 12, unload_in_s }],
-  }, [{ host: 'mini', kind: 'fleet.completed', workload: 'blender_3d', ts_ms: NOW - 1000, duration_s: 600 }])]), build, 'mini')
+  }, [{ host: 'studio', kind: 'fleet.completed', workload: 'blender_3d', ts_ms: NOW - 1000, duration_s: 600 }])]), build, 'studio')
   assert.deepEqual([both(450).wait_s, both(450).source, both(450).risk_s], [450, 'history', 110])
   for (let eta = 50; eta < 1700; eta += 50) assert.ok(both(eta + 50).effective_eta_s >= both(eta).effective_eta_s, String(eta))
 })
 
-test('the machine to spare is the MacBook, also when another one asks', () => {
-  const asked = fleet([book({ local: false, ssh: 'book' }), mini({ local: true, ssh: null }), tower({ online: false })])
-  assert.equal(pick(asked, render3d), 'mini')
-  assert.equal(cost(asked, render3d, 'mini').headroom_penalty_s, 0)
-  assert.ok(cost(asked, render3d, 'book').headroom_penalty_s > 0)
+test('the machine to spare is the primary workstation, also when another one asks', () => {
+  const asked = fleet([book({ local: false, ssh: 'sample-laptop' }), mini({ local: true, ssh: null }), tower({ online: false })])
+  assert.equal(pick(asked, render3d), 'studio')
+  assert.equal(cost(asked, render3d, 'studio').headroom_penalty_s, 0)
+  assert.ok(cost(asked, render3d, 'laptop').headroom_penalty_s > 0)
   // Without a MacBook it is the machine that asks
-  assert.ok(cost(fleet([mini({ local: true }), tower()]), render3d, 'mini').headroom_penalty_s > 0)
+  assert.ok(cost(fleet([mini({ local: true }), tower()]), render3d, 'studio').headroom_penalty_s > 0)
 })
 
 test('when the best machine is gone the plan names it, moves on and keeps a second way out', () => {
   for (const [over, reason] of [[{ online: false }, 'offline'], [{ locked: false, gpu: { total_gb: 12, free_gb: 3, utilization_pct: 90 } }, 'owner_gaming_or_active']]) {
     const advice = recommendCompute(fleet([book(), mini(), tower(over)]), render3d)
     assert.equal(advice.mode, 'relay')
-    assert.equal(advice.target_id, 'mini')
+    assert.equal(advice.target_id, 'studio')
     assert.deepEqual(advice.failover, { lost_id: 'render', lost_reason: reason, backup_id: advice.fallback_id, extra_s: advice.candidates[1].effective_eta_s - advice.candidates[0].effective_eta_s })
     assert.ok(advice.fallback_id && advice.fallback_id !== 'render')
   }
@@ -122,7 +122,7 @@ test('when the best machine is gone the plan names it, moves on and keeps a seco
 
 test('a report belongs to the job it is about: the pid decides, a finished job hands nothing on, CUDA needs no pid', () => {
   const pc = (workload, pid, tasks) => tower({
-    gpu: { name: 'RTX 4070', total_gb: 12, free_gb: 4, utilization_pct: 96 },
+    gpu: { name: 'Sample GPU 12GB', total_gb: 12, free_gb: 4, utilization_pct: 96 },
     processes: [{ pid, name: 'app.exe', workload, ram_gb: 4, vram_gb: 7, cpu_pct: 30, elapsed_s: 480, on_gpu: true }],
   }, tasks.map(([kind, over]) => ({ host: 'render', kind, workload: 'blender_3d', ts_ms: NOW - 1000, ...over }))).releases.map(r => [r.eta_s, r.source])
   const mine = ['fleet.progress', { pid: 77, progress: 0.5 }]
@@ -137,13 +137,13 @@ test('a report belongs to the job it is about: the pid decides, a finished job h
 test('a caller that knows how long its job takes gets an answer for that job', () => {
   // The PC is free in ten minutes. A short render goes elsewhere, a long one is done sooner by waiting
   const at = expected_run_s => recommendCompute(fleet([book(), mini(), rendering(600)]), { ...render3d, project_id: 'Orbit', expected_run_s })
-  assert.equal(at(60).target_id, 'mini')
+  assert.equal(at(60).target_id, 'studio')
   const long = at(7200)
   assert.deepEqual([long.target_id, long.mode, long.wait_s], ['render', 'wait', 600])
-  const here = long.candidates.find(c => c.id === 'book')
+  const here = long.candidates.find(c => c.id === 'laptop')
   assert.deepEqual([here.est_exec_s, here.exec_source, long.job.runs], [7200, 'estimate', 0])
   assert.throws(() => at(0), /invalid expected_run_s/)
-  // Colab offers an L4 for it, with 0.8 of the speed of an RTX 4070
+  // Colab offers an L4 for it, with 0.8 of the speed of the reference 12 GB discrete GPU
   assert.equal(cost(fleet([book()]), { workload: 'cuda_12g', expected_run_s: 900 }, 'colab').est_exec_s, 1125)
 })
 
@@ -159,15 +159,15 @@ test('finished runs teach the size of a job, not the speed of the machine they h
     assert.ok(Math.abs(c.est_exec_s / usual.candidates.find(u => u.id === c.id).est_exec_s - 5) < 0.05, c.id)
   }
   // A long job makes the wait for the fast machine worth more
-  assert.equal(pick(fleet([book(), mini(), rendering(300)]), render3d), 'mini')
-  assert.equal(pick(fleet([book({}, [ran('book', 1800)]), mini(), rendering(300)]), render3d), 'render')
+  assert.equal(pick(fleet([book(), mini(), rendering(300)]), render3d), 'studio')
+  assert.equal(pick(fleet([book({}, [ran('laptop', 1800)]), mini(), rendering(300)]), render3d), 'render')
 })
 
 test('a mirrored folder counts only for the projects it really contains, and its conflicts are named', async () => {
   const [mirror] = await mirrorsOf([session()])
-  assert.deepEqual(mirror, { ssh: 'mini', from: '~/Projects', to: '/srv/Projects', rules: session().ignore.paths, conflicts: [] })
+  assert.deepEqual(mirror, { ssh: 'studio-box', from: '~/Projects', to: '/srv/Projects', rules: session().ignore.paths, conflicts: [] })
   const target = mini({ mirrors: [mirror] })
-  const sync = (n, project_id, over = { projects: [] }) => cost(fleet([book(), n], over), { workload: 'cpu_build', project_id }, 'mini').sync
+  const sync = (n, project_id, over = { projects: [] }) => cost(fleet([book(), n], over), { workload: 'cpu_build', project_id }, 'studio').sync
   assert.equal(sync(target, 'Orbit'), 'mirrored')
   assert.equal(sync(target, 'Elsewhere'), 'unknown')
   // The folder of a worktree is not mirrored. It is copied, because the mirrored git data is shared by both machines
@@ -192,7 +192,7 @@ test('a mirrored folder counts only for the projects it really contains, and its
   for (const [paths, there] of [[['/Orb*'], false], [['/*', '!/Orb*/'], true], [['!/Orbit/', '/*'], false], [['*', '!Orbit'], true], [['Tide', 'Orbit.old'], true]]) {
     assert.equal(Boolean(await seen(paths)), there, paths.join(' '))
   }
-  assert.deepEqual(await mirrorsOf([session({ paused: true }), session({ beta: { protocol: 'ssh', host: 'mini', path: '/srv', connected: false } })]), [])
+  assert.deepEqual(await mirrorsOf([session({ paused: true }), session({ beta: { protocol: 'ssh', host: 'studio-box', path: '/srv', connected: false } })]), [])
 })
 
 test('perishable subscription surplus flips priority to expiring cloud quota and guarantees strict Pareto optimality', () => {
@@ -228,7 +228,7 @@ test('perishable subscription surplus flips priority to expiring cloud quota and
   assert.ok(scarce.quota_penalty_s > 80, String(scarce.quota_penalty_s))
   assert.equal(recommendCompute(withWindow(88, 240), review).target_id, 'render')
 
-  // 5. Expiring / abundant Colab monthly CCU beats secondary Mac mini on 3D bake when RTX 4070 is offline
+  // 5. Expiring / abundant Colab monthly CCU beats secondary Studio Box on 3D bake when discrete GPU box is offline
   const richColab = fleet([book(), mini(), tower({ online: false })], {
     pools: [{
       id: 'colab', online: true, cold_start_s: 90, balance_ccu: 280, safe_watermark: 50,

@@ -34,24 +34,41 @@ const SECRET_KEY_NAMES = new Set([
   'privatekey',
   'password',
   'passwd',
+  'dbpass',
   'synctoken',
+  'cookie',
+  'setcookie',
+  'credentials',
+  'credential',
+  'accesskey',
+  'awssecretaccesskey',
+  'sessionkey',
 ])
 
 // Text also carries environment assignments and serialized JSON. Match quoted values as a whole.
-const FIELD = String.raw`\b(?:[a-z][\w-]{0,62}[-_])?(?:(?:csrf|access|refresh|auth|sync|id|api)[_-]?token|api[_-]?key|token|authorization|password|passwd|(?:client[_-]?)?secret(?:[_-]?key)?)["']?\s*[:=]\s*`
+const FIELD = String.raw`\b(?:[a-z][\w-]{0,62}[-_])?(?:(?:csrf|access|refresh|auth|sync|id|api|session)[_-]?token|(?:api|access|session)[_-]?key|token|authorization|password|passwd|db[_-]?pass|credentials?|set-cookie|cookie|(?:client[_-]?|aws[_-]?)?secret(?:[_-]?(?:access[_-]?)?key)?)["']?\s*[:=]\s*`
 const RULES = [
   { type: 'secret', field: true, re: new RegExp(String.raw`(${FIELD}")(?!(?:\[REDACTED_SECRET\])")(?:(?:\\.|[^"\\\r\n])+)(?="|$)`, 'gim') },
   { type: 'secret', field: true, re: new RegExp(String.raw`(${FIELD}')(?!(?:\[REDACTED_SECRET\])')(?:\\.|[^'\\\r\n])+(?='|$)`, 'gim') },
   { type: 'secret', field: true, re: new RegExp(String.raw`(${FIELD})(?!\[REDACTED_SECRET\])(?:Bearer\s+|Basic\s+)?[^\s"',}\]]+`, 'gi') },
+  { type: 'secret', field: true, re: /(--(?:password|passwd|token|api-key|secret)\s+)(?!\[REDACTED_SECRET\])[^\s"']+/gi },
   { type: 'email', re: /(?<![\w.+%-])[\w.+%-]{1,64}@[\w-]+(?:\.[\w-]+)+\b/gi },
   { type: 'secret', re: /\bya29\.[\w.-]+/g },
   { type: 'secret', re: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/g },
   { type: 'secret', re: /\bsk-(?:proj-|ant-[a-z0-9_-]*-)?[A-Za-z0-9_-]{20,}\b/g },
   { type: 'secret', re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g },
   { type: 'secret', re: /\bgithub_pat_[A-Za-z0-9_]{22,}\b/g },
+  { type: 'secret', re: /\bnpm_[A-Za-z0-9]{20,}\b/g },
+  { type: 'secret', re: /\bglpat-[A-Za-z0-9_-]{16,}\b/g },
+  { type: 'secret', re: /\bhf_[A-Za-z0-9]{20,}\b/g },
+  { type: 'secret', re: /\b(?:xai|gsk)_[A-Za-z0-9_-]{20,}\b/g },
+  { type: 'secret', re: /\bGOCSPX-[A-Za-z0-9_-]{16,}\b/g },
+  { type: 'secret', re: /\b1\/\/0[0-9A-Za-z_-]{20,}\b/g },
   { type: 'secret', re: /\bAIza[0-9A-Za-z_-]{35}\b/g },
-  { type: 'secret', re: /\bAKIA[0-9A-Z]{16}\b/g },
+  { type: 'secret', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
   { type: 'secret', re: /\bxox[baprs]-[0-9A-Za-z-]{10,}\b/g },
+  { type: 'secret', re: /\bxapp-[0-9A-Za-z-]{16,}\b/g },
+  { type: 'secret', re: /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]{16,}/g },
   { type: 'secret', re: /\btskey-[A-Za-z0-9_-]{16,}\b/g },
   { type: 'secret', re: /\b(?:rk|pk|sk)_(?:live|test)_[0-9A-Za-z]{16,}\b/g },
   { type: 'secret', re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g },
@@ -126,6 +143,15 @@ export function redactEgressText(input) {
   return { text, total, counts }
 }
 
+/** Fold user home directories and Tailnet domains before text leaves the machine via shareable surfaces. */
+export function redactPrivatePaths(input) {
+  if (typeof input !== 'string' || input.length === 0) return input ?? ''
+  return input
+    .replace(/(?:\/Users\/|\/home\/)[^/\\\s"',}\])]+/g, '~')
+    .replace(/\b[A-Za-z]:\\Users\\[^\\/\s"',}\])]+/g, '~')
+    .replace(/\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+\.ts\.net\b/gi, '[TAILNET_HOST]')
+}
+
 /** Recursively redact secrets in JSON-compatible values (copy-on-write). Pure function. */
 export function redactEgressJson(value, privateValues = []) {
   const counts = {}
@@ -133,13 +159,24 @@ export function redactEgressJson(value, privateValues = []) {
 
   function walk(node, key, parent) {
     const isSecretKey = key != null && SECRET_KEY_NAMES.has(normalizeKey(key))
-    if (isSecretKey && typeof node === 'string' && node.trim().length > 0 && node !== REDACTED_SECRET) {
+    if (isSecretKey && node != null && node !== '' && node !== REDACTED_SECRET) {
+      if (typeof node === 'string' && node.trim().length === 0) return node
       counts.secret = (counts.secret ?? 0) + 1
       total += 1
       return REDACTED_SECRET
     }
     if (typeof node === 'string') {
       if (isMediaContext(key, parent, node) && isVerifiedBase64Image(node)) return node
+      if ((key === 'attrs_json' || key === 'raw_ref_json' || key === 'evidence_json') && (node.startsWith('{') || node.startsWith('['))) {
+        try {
+          const parsed = JSON.parse(node)
+          const beforeTotal = total
+          const nextParsed = walk(parsed, null, null)
+          return total > beforeTotal ? JSON.stringify(nextParsed) : node
+        } catch (err) {
+          void err
+        }
+      }
       let safe = node
       for (const secret of privateValues) {
         if (!secret || !safe.includes(secret)) continue
