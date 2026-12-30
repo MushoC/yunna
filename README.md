@@ -147,7 +147,21 @@ Want to add Cursor, OpenCode, or an internal agent? Yunna ships a pluggable `Col
 
 - **Node.js ≥ 24.0.0** (uses built-in `node:sqlite`; zero runtime npm dependencies; no Rust toolchain required unless building the optional macOS `.app` bundle).
 
-### Run from Source
+### Install with Your AI Agent (Copy-Paste Prompt)
+
+Paste this prompt directly into **Claude Code**, **Codex**, **Antigravity**, or any terminal-capable coding agent to install and launch Yunna safely:
+
+```text
+Install and launch Yunna (https://github.com/MushoC/yunna) locally for me as a read-only observability board:
+
+1. Check `node -v` first. Yunna requires Node.js >= 24 (built-in `node:sqlite`). If my Node version is older, stop and tell me how to upgrade before changing anything.
+2. Clone `https://github.com/MushoC/yunna.git` into `~/yunna` (if that directory already exists, ask me before touching it).
+3. Run `npm install && npm run build` inside `~/yunna`. Do not run with `sudo` and do not modify any of my other repositories or API keys.
+4. Start Yunna with `npm start` (loopback only, default `http://127.0.0.1:18900`) and report the live local URL from the startup log.
+5. After confirming the board is reachable, ask me whether I also want to register the optional read-only `yunna-recall-mcp` server or set up Tailscale Hub/Spoke sync (do not edit my MCP or Tailscale configs until I confirm).
+```
+
+### Run Manually from Source
 
 ```bash
 git clone https://github.com/MushoC/yunna.git
