@@ -44,6 +44,26 @@ CREATE INDEX IF NOT EXISTS idx_te_session_span ON trace_events(span_id, session_
 CREATE INDEX IF NOT EXISTS idx_te_uncosted ON trace_events(session_id) WHERE ${UNCOSTED_CALL};
 `
 
+export const IMMUTABLE_TRIGGERS_SQL = `
+CREATE TRIGGER IF NOT EXISTS te_immutable_update
+BEFORE UPDATE ON trace_events
+BEGIN
+  SELECT RAISE(ABORT, 'DESK_TRACE_IMMUTABLE: trace_events is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS te_immutable_delete
+BEFORE DELETE ON trace_events
+BEGIN
+  SELECT RAISE(ABORT, 'DESK_TRACE_IMMUTABLE: trace_events is append-only');
+END;
+`
+
+export const SOURCE_FILES_SQL = `
+CREATE TABLE IF NOT EXISTS source_files (
+  file_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path    TEXT NOT NULL UNIQUE
+) STRICT;
+`
 // Per-session model usage rollup (aggregated alongside usage_daily_rollup with identical dedup/reversal rules).
 const SESSION_MODEL_USAGE_SQL = `
 CREATE TABLE IF NOT EXISTS session_model_usage (
@@ -104,6 +124,8 @@ CREATE TABLE IF NOT EXISTS trace_events (
   raw_ref_json     TEXT,
   content_hash     TEXT,
   prev_hash        TEXT,
+  attrs_zst        BLOB,
+  raw_zst          BLOB,
   UNIQUE(origin_host, origin_seq)
 ) STRICT;
 
@@ -113,17 +135,8 @@ CREATE INDEX IF NOT EXISTS idx_te_session_ts    ON trace_events(session_id, ts_m
 CREATE INDEX IF NOT EXISTS idx_te_source_ts     ON trace_events(source_kind, source_app, ts_ms DESC);
 ${DESK_CORE_INDEX_SQL}
 ${TOPIC_RELATION_INDEX_SQL}
-CREATE TRIGGER IF NOT EXISTS te_immutable_update
-BEFORE UPDATE ON trace_events
-BEGIN
-  SELECT RAISE(ABORT, 'DESK_TRACE_IMMUTABLE: trace_events is append-only');
-END;
-
-CREATE TRIGGER IF NOT EXISTS te_immutable_delete
-BEFORE DELETE ON trace_events
-BEGIN
-  SELECT RAISE(ABORT, 'DESK_TRACE_IMMUTABLE: trace_events is append-only');
-END;
+${IMMUTABLE_TRIGGERS_SQL}
+${SOURCE_FILES_SQL}
 
 CREATE VIRTUAL TABLE IF NOT EXISTS trace_events_fts USING fts5(
   summary_text,
@@ -338,7 +351,7 @@ const INSERT_EVENT_TAIL = `INTO trace_events (
   kind, actor, provider, model, status,
   ts_ms, duration_ms, billing_source,
   tokens_in, tokens_out, tokens_cache_rd, tokens_cache_wr, tokens_reasoning, cost_usd,
-  summary_text, attrs_json, raw_ref_json, content_hash, prev_hash
+  summary_text, attrs_json, raw_ref_json, content_hash, prev_hash, attrs_zst, raw_zst
 ) VALUES (
   ?, ?, ?, ?, ?,
   ?, ?, ?, ?, ?,
@@ -346,8 +359,15 @@ const INSERT_EVENT_TAIL = `INTO trace_events (
   ?, ?, ?, ?, ?,
   ?, ?, ?,
   ?, ?, ?, ?, ?, ?,
-  ?, ?, ?, ?, ?
+  ?, ?, ?, ?, ?, ?, ?
 )`
+
+export function ensureCompressionColumns(db) {
+  db.exec(SOURCE_FILES_SQL)
+  const cols = new Set(db.prepare("SELECT name FROM pragma_table_info('trace_events')").all().map(r => r.name))
+  if (!cols.has('attrs_zst')) db.exec('ALTER TABLE trace_events ADD COLUMN attrs_zst BLOB;')
+  if (!cols.has('raw_zst')) db.exec('ALTER TABLE trace_events ADD COLUMN raw_zst BLOB;')
+}
 
 export {
   INSERT_EVENT_TAIL,

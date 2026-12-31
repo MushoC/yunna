@@ -52,7 +52,7 @@ function buildFtsMatchExpr(rawQuery) {
   return tokens.map(t => `"${t}"`).join(' AND ')
 }
 
-export function createHostDbQueries({ db = undefined, withClaudeOrigin = undefined } = {}) {
+export function createHostDbQueries({ db = undefined, withClaudeOrigin = undefined, hydrateEvent = r => r } = {}) {
   const qStmts = {
     lastSessionActivityBefore: db.prepare(`
       SELECT ts_ms FROM trace_events
@@ -129,7 +129,7 @@ export function createHostDbQueries({ db = undefined, withClaudeOrigin = undefin
     const expr = buildFtsMatchExpr(query)
     if (!expr) return []
     const capped = clampLimit(limit, DEFAULT_QUERY_LIMIT)
-    return toPlainRows(qStmts.searchFts.all(expr, capped)).map(withClaudeOrigin)
+    return toPlainRows(qStmts.searchFts.all(expr, capped)).map(r => withClaudeOrigin(hydrateEvent(r)))
   }
 
   function patchSessionDisplay({ sessionId = undefined, title = null, firstPreview = null, parentSessionId = null } = {}) {

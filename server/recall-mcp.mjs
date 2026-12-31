@@ -8,10 +8,13 @@
 // Invariant: Never imports openHostDb (which runs migrations and writes host identity).
 
 import fs from 'node:fs'
+import path from 'node:path'
+import zlib from 'node:zlib'
 import { DatabaseSync } from 'node:sqlite'
 import { buildRecallToolSpecs, TRANSCRIPT_MAX_CHARS, TRANSCRIPT_MIN_CHARS } from './contracts/recall-tools.mjs'
 import { redactEgressJson, redactEgressText, redactPrivatePaths } from './lib/egress-redact.mjs'
-import { resolveHostDbPath, resolveYunnaHome } from './lib/paths.mjs'
+import { resolveHostDbPath, resolveLedgerArchivesDir, resolveYunnaHome } from './lib/paths.mjs'
+import { hydrateTraceRow } from './lib/trace-zstd-codec.mjs'
 import { createFleet } from './fleet.mjs'
 import { buildSessionHandoff } from './projections/session-handoff.mjs'
 import { dispatchPlan } from './projections/dispatch-plan.mjs'
@@ -144,7 +147,22 @@ function sessionFileKey(sourcePath) {
 const inArchiveDir = sourcePath => typeof sourcePath === 'string' && /[\\/]archived_sessions[\\/]/.test(sourcePath)
 
 /** 在一条只读连接上备好四个工具共用的东西：全部会话行、主题父链、归档判定。调用结束连接就关，不跨调用缓存。 */
-function createReader(db, tables) {
+function createReader(db, tables, archivesDir = null) {
+  const hasSourceFiles = tables.has('source_files')
+  const hasAttrsZst = tables.has('trace_events')
+    && db.prepare("SELECT 1 FROM pragma_table_info('trace_events') WHERE name = 'attrs_zst'").get() !== undefined
+  const fileByIdCache = new Map()
+  const selectPathStmt = hasSourceFiles ? db.prepare('SELECT path FROM source_files WHERE file_id = ?') : null
+  function hydrate(row) {
+    if (!hasAttrsZst || !row) return row
+    return hydrateTraceRow(row, fid => {
+      if (fileByIdCache.has(fid)) return fileByIdCache.get(fid)
+      const p = selectPathStmt?.get(fid)?.path ?? null
+      if (p) fileByIdCache.set(fid, p)
+      return p
+    })
+  }
+
   const sessions = new Map()
   // 已删除会话按契约永久隐藏，不经召回暴露给外部 AI
   for (const row of db.prepare(`
@@ -351,7 +369,7 @@ function createReader(db, tables) {
     }
   }
 
-  return { db, sessions, rootOf, topicMembers, isArchived, isImported, resolvedSourcePath, describeSession, describeTopic, titleOf, previewOf }
+  return { db, sessions, rootOf, topicMembers, isArchived, isImported, resolvedSourcePath, describeSession, describeTopic, titleOf, previewOf, hydrate, hasAttrsZst, archivesDir }
 }
 
 function flags(item) {
@@ -455,10 +473,11 @@ function searchHistory(reader, args) {
   const batchSize = Math.max(limit * 10, 60)
 
   // 2. 全文索引（英文、数字按词命中），分批拉取并在字面校验后再收录（避免 foo-bar 误命中 foo bar）
+  const extraZstCol = reader.hasAttrsZst ? ', te.attrs_zst' : ''
   if (hits.size < limit) {
     try {
       const ftsStmt = db.prepare(`
-        SELECT te.session_id, te.ts_ms, te.kind, te.source_kind, te.summary_text, te.attrs_json
+        SELECT te.session_id, te.ts_ms, te.kind, te.source_kind, te.summary_text, te.attrs_json${extraZstCol}
         FROM trace_events_fts
         JOIN trace_events te ON te.seq = trace_events_fts.rowid
         JOIN sessions_view sv ON sv.session_id = te.session_id
@@ -469,7 +488,8 @@ function searchHistory(reader, args) {
       const ftsQuery = buildFtsQuery(args.query)
       for (let offset = 0; hits.size < limit && offset < SEARCH_MAX_SCAN_ROWS; offset += batchSize) {
         const rows = ftsStmt.all(ftsQuery, ...filterParams, batchSize, offset)
-        for (const row of rows) {
+        for (const rawRow of rows) {
+          const row = reader.hydrate(rawRow)
           const body = fullTextOfEvent(row)
           const bodyLower = body.toLowerCase()
           if (!lowered.every(term => bodyLower.includes(term))) continue
@@ -501,11 +521,51 @@ function searchHistory(reader, args) {
     const likeParams = terms.flatMap(term => { const p = likePattern(term); return [p, p, p] })
     for (let offset = 0; hits.size < limit && offset < SEARCH_MAX_SCAN_ROWS; offset += batchSize) {
       const rows = likeStmt.all(...likeParams, ...filterParams, batchSize, offset)
-      for (const row of rows) {
+      for (const rawRow of rows) {
+        const row = reader.hydrate(rawRow)
         add(sessions.get(row.session_id), row.ts_ms, fullTextOfEvent(row), 'message')
         if (hits.size >= limit) break
       }
       if (rows.length < batchSize) break
+    }
+  }
+
+  // 4. 2A 冷归档包补充检索（events-YYYY-MM.jsonl.zst）：按最新月份倒序只读流式匹配
+  if (includeArchived && hits.size < limit && reader.archivesDir) {
+    let files = []
+    try {
+      files = fs.readdirSync(reader.archivesDir)
+        .filter(name => /^events-\d{4}-\d{2}\.jsonl\.zst$/.test(name))
+        .sort()
+        .reverse()
+    } catch (err) {
+      if (err?.code !== 'ENOENT') {
+        console.warn(`[yunna-recall] archive dir scan skipped: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+    for (const fileName of files) {
+      if (hits.size >= limit) break
+      try {
+        const text = zlib.zstdDecompressSync(fs.readFileSync(path.join(reader.archivesDir, fileName))).toString('utf8')
+        const lines = text.split('\n')
+        for (let i = lines.length - 1; i >= 0 && hits.size < limit; i -= 1) {
+          const line = lines[i].trim()
+          if (!line) continue
+          const lineLower = line.toLowerCase()
+          if (!lowered.every(term => lineLower.includes(term))) continue
+          const ev = JSON.parse(line)
+          if (!ev || typeof ev.session_id !== 'string' || String(ev.kind || '').startsWith('gov.')) continue
+          const sRow = sessions.get(ev.session_id)
+          if (!sRow) continue
+          if (projectId && sRow.project_id !== projectId) continue
+          if (sourceApp && sRow.source_app !== sourceApp) continue
+          const body = fullTextOfEvent(ev)
+          if (!lowered.every(term => body.toLowerCase().includes(term))) continue
+          add(sRow, Number(ev.ts_ms) || sRow.last_ms, body, 'message')
+        }
+      } catch (err) {
+        console.warn(`[yunna-recall] cold archive read skipped (${fileName}): ${err instanceof Error ? err.message : String(err)}`)
+      }
     }
   }
 
@@ -629,10 +689,11 @@ function getSessionTranscript(reader, args) {
 
   // 排除 gov.* 监控事件，避免高频巡检占满扫描窗口把真实消息挤出去
   const totalEvents = Number(reader.db.prepare("SELECT COUNT(*) AS n FROM trace_events WHERE session_id = ? AND kind NOT LIKE 'gov.%'").get(sessionId)?.n ?? 0)
+  const zstSelect = reader.hasAttrsZst ? ', attrs_zst' : ''
   const scanned = reader.db.prepare(`
-    SELECT kind, ts_ms, summary_text, attrs_json FROM trace_events
+    SELECT kind, ts_ms, summary_text, attrs_json${zstSelect} FROM trace_events
     WHERE session_id = ? AND kind NOT LIKE 'gov.%' ORDER BY ts_ms ${tail ? 'DESC' : 'ASC'}, seq ${tail ? 'DESC' : 'ASC'} LIMIT ?
-  `).all(sessionId, TRANSCRIPT_SCAN_EVENTS)
+  `).all(sessionId, TRANSCRIPT_SCAN_EVENTS).map(r => reader.hydrate(r))
   if (tail) scanned.reverse()
 
   // 时间顺整理：连着的工具调用并成一行，同一条回复的重复记录只留一条
@@ -812,7 +873,8 @@ export function callRecallTool(name, args = {}, { dbPath = null, env = process.e
     inTx = true
     const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name))
     if (!tables.has('trace_events') || !tables.has('sessions_view')) return unavailable('host.db 是空库，还没有事件表')
-    const reader = tool.run === getHandoff ? { db } : createReader(db, tables)
+    const archivesDir = resolveLedgerArchivesDir({ yunnaHome: path.dirname(file) })
+    const reader = tool.run === getHandoff ? { db } : createReader(db, tables, archivesDir)
     const out = tool.run(reader, args && typeof args === 'object' ? args : {}, { now })
     return sanitizeMcpOutput(out)
   } catch (error) {

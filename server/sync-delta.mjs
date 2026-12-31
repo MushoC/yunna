@@ -270,12 +270,13 @@ export function createSyncDeltaEngine({
         break
       }
       const rows = stmts.pullByHostAfterSeq.all(hostKey, floorSeq, remaining + 1)
+      const hydrate = typeof hostDb.hydrateEvent === 'function' ? row => hostDb.hydrateEvent(row) : row => ({ ...row })
       if (rows.length > remaining) {
         hasMore = true
-        for (let i = 0; i < remaining; i += 1) collected.push({ ...rows[i] })
+        for (let i = 0; i < remaining; i += 1) collected.push(hydrate(rows[i]))
         break
       }
-      for (const row of rows) collected.push({ ...row })
+      for (const row of rows) collected.push(hydrate(row))
     }
 
     collected.sort((a, b) => {

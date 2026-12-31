@@ -1,11 +1,30 @@
 // A single-session read model shared by HTTP and read-only MCP. Never open transcripts or worktrees.
 import { HANDOFF_LIMITS } from '../contracts/api-contract.mjs'
 import { redactEgressJson, redactEgressText, redactPrivatePaths } from '../lib/egress-redact.mjs'
+import { hydrateTraceRow } from '../lib/trace-zstd-codec.mjs'
 
 const user = kind => kind === 'turn.user' || kind === 'chat.user'
 const date = ms => new Date(ms).toISOString().replace('T', ' ').slice(0, 16)
 const bound = (v, fallback, min, max) => v != null && v !== '' && Number.isFinite(Number(v))
   ? Math.max(min, Math.min(max, Math.trunc(Number(v)))) : fallback
+const NOISE_TEXT_RE = /^(?:Codex token_count|Kimi usage\.record|\[tool:)/
+
+function parseAttrs(raw) {
+  if (typeof raw !== 'string' || !raw) return {}
+  try {
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch (err) {
+    void err
+    return {}
+  }
+}
+
+function bodyOf(row, attrs = parseAttrs(row.attrs_json)) {
+  if (typeof attrs.content === 'string' && attrs.content.length > 0) return attrs.content
+  if (typeof attrs.summary === 'string' && attrs.summary.length > 0) return attrs.summary
+  return typeof row.summary_text === 'string' ? row.summary_text : ''
+}
 
 function clean(value) {
   if (typeof value !== 'string') return ''
@@ -63,33 +82,77 @@ export function buildSessionHandoff(db, sessionId, { limit = undefined, max_char
   if (!session) return null
   const recent = bound(limit, HANDOFF_LIMITS.recent, 1, HANDOFF_LIMITS.maxRecent)
   const budget = bound(max_chars, HANDOFF_LIMITS.max, HANDOFF_LIMITS.min, HANDOFF_LIMITS.max)
+  const hasAttrsZst = Boolean(db.prepare("SELECT 1 FROM pragma_table_info('trace_events') WHERE name = 'attrs_zst'").get())
+  const hasSourceFiles = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'source_files'").get())
+  const pathByIdStmt = hasSourceFiles ? db.prepare('SELECT path FROM source_files WHERE file_id = ?') : null
+  const pathCache = new Map()
+  const hydrate = row => {
+    if (!hasAttrsZst || !row) return row
+    return hydrateTraceRow(row, fid => {
+      if (pathCache.has(fid)) return pathCache.get(fid)
+      const p = pathByIdStmt?.get(fid)?.path ?? null
+      if (p) pathCache.set(fid, p)
+      return p
+    })
+  }
+  const zstCol = hasAttrsZst ? ', attrs_zst' : ''
   const attrs = "CASE WHEN json_valid(attrs_json) THEN attrs_json ELSE '{}' END"
-  const body = `CASE
-    WHEN json_type(${attrs}, '$.content') = 'text' AND json_extract(${attrs}, '$.content') <> '' THEN json_extract(${attrs}, '$.content')
-    WHEN json_type(${attrs}, '$.summary') = 'text' AND json_extract(${attrs}, '$.summary') <> '' THEN json_extract(${attrs}, '$.summary')
-    ELSE summary_text END`
   const from = "FROM trace_events WHERE session_id = ? AND kind NOT LIKE 'gov.%'"
   const newest = 'ORDER BY ts_ms DESC, seq DESC'
-  const first = db.prepare(`SELECT seq, ${body} AS text ${from} AND kind IN ('turn.user', 'chat.user')
-    AND trim(${body}) <> '' ORDER BY ts_ms, seq LIMIT 1`).get(sessionId)
-  const history = db.prepare(`SELECT kind, ts_ms, ${body} AS text ${from}
+
+  let first = null
+  for (const rawRow of db.prepare(`SELECT seq, summary_text, attrs_json${zstCol} ${from}
+    AND kind IN ('turn.user', 'chat.user') ORDER BY ts_ms, seq LIMIT 12`).all(sessionId)) {
+    const row = hydrate(rawRow)
+    const text = bodyOf(row)
+    if (text.trim()) {
+      first = { seq: row.seq, text }
+      break
+    }
+  }
+
+  const history = []
+  const historyScanLimit = Math.max((recent + 1) * 4, 32)
+  for (const rawRow of db.prepare(`SELECT seq, kind, ts_ms, summary_text, attrs_json${zstCol} ${from}
     AND kind IN ('turn.user','chat.user','turn.assistant','chat.assistant','llm.call','chat.compact','run.summary')
-    AND seq <> ? AND status NOT IN ('error','failed','aborted') AND trim(text) <> ''
-    AND text NOT LIKE 'Codex token_count%' AND text NOT LIKE 'Kimi usage.record%' AND text NOT LIKE '[tool:%'
-    ${newest} LIMIT ?`).all(sessionId, first?.seq ?? -1, recent + 1)
-  const failures = db.prepare(`SELECT kind, ts_ms, COALESCE(json_extract(${attrs}, '$.error_message'),
-    json_extract(${attrs}, '$.errorMessage'), summary_text, kind) AS text ${from}
+    AND seq <> ? AND status NOT IN ('error','failed','aborted')
+    ${newest} LIMIT ?`).all(sessionId, first?.seq ?? -1, historyScanLimit)) {
+    const row = hydrate(rawRow)
+    const text = bodyOf(row)
+    if (!text.trim() || NOISE_TEXT_RE.test(text)) continue
+    history.push({ kind: row.kind, ts_ms: row.ts_ms, text })
+    if (history.length >= recent + 1) break
+  }
+
+  const failures = db.prepare(`SELECT kind, ts_ms, summary_text, attrs_json${zstCol} ${from}
     AND (status IN ('error', 'failed', 'aborted') OR kind IN ('tool.error','tool.failed') OR
       (kind LIKE 'tool.%' AND (json_extract(${attrs}, '$.is_error') = 1 OR json_extract(${attrs}, '$.isError') = 1
-        OR CAST(json_extract(${attrs}, '$.exit_code') AS INTEGER) <> 0))) ${newest} LIMIT 3`).all(sessionId)
+        OR CAST(json_extract(${attrs}, '$.exit_code') AS INTEGER) <> 0))) ${newest} LIMIT 3`).all(sessionId).map(rawRow => {
+    const row = hydrate(rawRow)
+    const a = parseAttrs(row.attrs_json)
+    const errText = (typeof a.error_message === 'string' && a.error_message)
+      || (typeof a.errorMessage === 'string' && a.errorMessage)
+      || row.summary_text
+      || row.kind
+    return { kind: row.kind, ts_ms: row.ts_ms, text: errText }
+  })
+
   const latest = (key, expression) => db.prepare(`SELECT ${expression} AS hint ${from}
     AND instr(attrs_json, ?) > 0 AND typeof(hint) = 'text' AND trim(hint) <> '' ${newest} LIMIT 1`).get(sessionId, key)?.hint
   const branch = latest('"git_branch"', `json_extract(${attrs}, '$.git_branch')`)
   const tree = latest('"worktree', `COALESCE(json_extract(${attrs}, '$.worktree'), json_extract(${attrs}, '$.worktree_path'))`)
-  const tools = db.prepare(`SELECT COALESCE(json_extract(${attrs}, '$.tool_name'), json_extract(${attrs}, '$.toolName'),
-    json_extract(${attrs}, '$."gen_ai.tool.name"'), CASE WHEN kind = 'tool.call' THEN summary_text END) AS tool,
-    COALESCE(json_extract(${attrs}, '$.path'), json_extract(${attrs}, '$.file_path'), json_extract(${attrs}, '$.filePath')) AS path
-    ${from} AND kind LIKE 'tool.%' ${newest} LIMIT 8`).all(sessionId)
+
+  const tools = db.prepare(`SELECT kind, summary_text, attrs_json${zstCol}
+    ${from} AND kind LIKE 'tool.%' ${newest} LIMIT 8`).all(sessionId).map(rawRow => {
+    const row = hydrate(rawRow)
+    const a = parseAttrs(row.attrs_json)
+    const tool = a.tool_name ?? a.toolName ?? a['gen_ai.tool.name'] ?? (row.kind === 'tool.call' ? row.summary_text : null)
+    const path = a.path ?? a.file_path ?? a.filePath ?? null
+    return {
+      tool: typeof tool === 'string' && tool ? tool : null,
+      path: typeof path === 'string' && path ? path : null,
+    }
+  })
   let truncated = history.length > recent
   const shorten = (text, size) => {
     if (text.length > size) truncated = true

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import pkg from '../package.json' with { type: 'json' }
 import { queryCacheAnalytics } from './cache-analytics.mjs'
 import { ensureSyncToken, getConfigWarning, readConfig, readSettings, sanitizeConfigForClient, saveSettings, writeConfig } from './config.mjs'
-import { matchApiRoute } from './contracts/api-contract.mjs'
+import { matchApiRoute, RETENTION_MODES } from './contracts/api-contract.mjs'
 import { customNodes, providerFlags, providerSetup, setupCollectors } from './collectors/providers.mjs'
 import { ingestNormalized } from './collectors/normalizers-common.mjs'
 import { normalizeOtlpTracesPayload } from './collectors/otlp-normalizer.mjs'
@@ -21,6 +21,7 @@ import { createFleet, createStorageAudit, fleetForBoard } from './fleet.mjs'
 import { readFleetActivity } from './projections/fleet.mjs'
 import { createProjectResolver } from './lib/canonical-project.mjs'
 import { redactEgressJson } from './lib/egress-redact.mjs'
+import { resolveLedgerArchivesDir } from './lib/paths.mjs'
 import { randomSpanId, randomTraceId } from './lib/trace-ids.mjs'
 import { ulid } from './lib/ulid.mjs'
 import { buildBoardSummary, projectSessions } from './projections/board-summary.mjs'
@@ -196,9 +197,12 @@ export function createYunnaServer({
 
   function enrichEventsAttribution(rawRows) {
     if (!Array.isArray(rawRows) || rawRows.length === 0 || !hostDb?.db) return rawRows
+    const hydratedRows = typeof hostDb.hydrateEvent === 'function'
+      ? rawRows.map(r => hostDb.hydrateEvent(r))
+      : rawRows
     const sids = new Set()
     const tids = new Set()
-    for (const r of rawRows) {
+    for (const r of hydratedRows) {
       if (typeof r.session_id === 'string' && r.session_id && r.session_id !== 'default') sids.add(r.session_id)
       if (typeof r.trace_id === 'string' && r.trace_id) tids.add(r.trace_id)
     }
@@ -262,7 +266,7 @@ export function createYunnaServer({
       return cur
     }
 
-    return rawRows.map((r, idx) => {
+    return hydratedRows.map((r, idx) => {
       const sid = typeof r.session_id === 'string' && r.session_id && r.session_id !== 'default' ? r.session_id : null
       const sv = (sid ? bySession.get(sid) : null) ?? (r.trace_id ? byTrace.get(r.trace_id) : null) ?? null
       const rootSid = sid ? rootOf(sid) : (sv?.session_id ? rootOf(sv.session_id) : null)
@@ -301,8 +305,10 @@ export function createYunnaServer({
     })
   }
 
+  const hasAttrsZstCol = Boolean(hostDb.db.prepare("SELECT 1 FROM pragma_table_info('trace_events') WHERE name = 'attrs_zst'").get())
+  const eventColsSql = hasAttrsZstCol ? `${EVENT_COLUMNS}, attrs_zst` : EVENT_COLUMNS
   const newestSeq = hostDb.db.prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM trace_events')
-  const newestAfter = hostDb.db.prepare(`SELECT ${EVENT_COLUMNS} FROM trace_events WHERE seq > ? ORDER BY seq DESC LIMIT ${SSE_REPLAY_LIMIT}`)
+  const newestAfter = hostDb.db.prepare(`SELECT ${eventColsSql} FROM trace_events WHERE seq > ? ORDER BY seq DESC LIMIT ${SSE_REPLAY_LIMIT}`)
   const sseHub = createSseHub({
     latestId: () => newestSeq.get().seq,
     eventsAfter: seq => enrichEventsAttribution(newestAfter.all(seq).reverse()),
@@ -493,10 +499,55 @@ export function createYunnaServer({
             ...cur.api_proxy,
             ...(body.api_proxy && typeof body.api_proxy === 'object' ? body.api_proxy : {}),
           },
+          retention: {
+            ...cur.retention,
+            ...(body.retention && typeof body.retention === 'object' ? body.retention : {}),
+          },
         }
         const saved = await saveSettings(yunnaHome, next)
         if (onConfigUpdated) await onConfigUpdated(saved)
         return sendJson(res, 200, { ok: true, config: sanitizeConfigForClient(saved) }, cors)
+      }
+
+      if (routeId === 'ledger.status') {
+        const cfg = readConfig(yunnaHome, { cached: true, now })
+        const archivesDir = yunnaHome ? resolveLedgerArchivesDir({ yunnaHome }) : null
+        const status = hostDb.getLedgerStatus({
+          mode: cfg.retention?.mode || 'ledger_only',
+          hotDays: cfg.retention?.hot_days ?? 30,
+          archivesDir,
+          nowMs: now(),
+        })
+        return sendJson(res, 200, status, cors)
+      }
+
+      if (routeId === 'ledger.compact') {
+        const body = await readJsonBody(req, 64 * 1024)
+        const cur = yunnaHome ? await readSettings(yunnaHome) : null
+        const requestedMode = body.mode !== undefined ? body.mode : (cur?.retention?.mode || 'ledger_only')
+        if (!RETENTION_MODES.includes(requestedMode)) {
+          return sendJson(res, 400, { error: 'Invalid retention mode' }, cors)
+        }
+        const hotDays = body.hot_days !== undefined && Number.isFinite(Number(body.hot_days))
+          ? Math.min(3650, Math.max(7, Math.trunc(Number(body.hot_days))))
+          : (cur?.retention?.hot_days ?? 30)
+        if (yunnaHome && cur && body.persist_mode !== false && (body.mode !== undefined || body.hot_days !== undefined)) {
+          const saved = await saveSettings(yunnaHome, {
+            ...cur,
+            retention: { mode: requestedMode, hot_days: hotDays },
+          })
+          if (onConfigUpdated) await onConfigUpdated(saved)
+        }
+        const archivesDir = yunnaHome ? resolveLedgerArchivesDir({ yunnaHome }) : null
+        const report = hostDb.compactLedger({
+          mode: requestedMode,
+          hotDays,
+          archivesDir,
+          nowMs: now(),
+          vacuum: body.vacuum !== false,
+        })
+        summaries.clear()
+        return sendJson(res, 200, report, cors)
       }
 
       // 4. Collectors detection & rescan
@@ -734,7 +785,7 @@ export function createYunnaServer({
           }
         }
         const rows = hostDb.db.prepare(`
-          SELECT ${EVENT_COLUMNS} FROM trace_events
+          SELECT ${eventColsSql} FROM trace_events
           WHERE ${where.join(' AND ')}
           ORDER BY ts_ms DESC, seq DESC
           LIMIT ?

@@ -9,6 +9,7 @@ import { openHostDb } from './core-db/host-db.mjs'
 import { resolveHostDbPath, resolveYunnaHome } from './lib/paths.mjs'
 import { HOST_IDENTITY_KV_KEY, HOST_IDENTITY_KV_PLUGIN_ID, resolveDefaultHostId } from './core-db/host-identity.mjs'
 import { createPricingService } from './pricing/pricing-service.mjs'
+import { startRecallSocketServer } from './recall-socket.mjs'
 import { createYunnaServer } from './server.mjs'
 
 /**
@@ -207,12 +208,21 @@ export async function startYunnaStack({
 
   const latestCfg = readConfig(yunnaHome)
   const endpoint = await yunnaServer.listen()
+  const recallSocket = await startRecallSocketServer({
+    yunnaHome,
+    dbPath: resolvedDbPath,
+    hostId: resolvedHostId,
+    port: endpoint.port,
+    now: effectiveNow,
+    probeFleet: probes.probeFleet,
+  })
   await restartCollectors(latestCfg)
   restartSyncLoop(latestCfg)
 
   async function close() {
     if (syncTimer) { clearInterval(syncTimer); syncTimer = null }
     if (collectorManager) { await collectorManager.close(); collectorManager = null }
+    await recallSocket.close()
     pricingService.close()
     await yunnaServer.close()
     hostDb.close()
@@ -222,6 +232,7 @@ export async function startYunnaStack({
     yunnaHome,
     hostId: resolvedHostId,
     endpoint,
+    recallSocketPath: recallSocket.socketPath,
     role: latestCfg.sync?.role || 'standalone',
     syncToken: latestCfg.sync?.role === 'hub' ? latestCfg.sync.token : null,
     hostDb,

@@ -26,6 +26,8 @@ import {
   serializeJsonField,
 } from './event-codec.mjs'
 import { createHostDbQueries } from './host-db-queries.mjs'
+import { createLedgerMaintenance } from './ledger-maintenance.mjs'
+import { hydrateTraceRow, packTraceColumns } from '../lib/trace-zstd-codec.mjs'
 import {
   HOST_IDENTITY_KV_KEY,
   HOST_IDENTITY_KV_PLUGIN_ID,
@@ -37,6 +39,7 @@ import {
   CLAUDE_REQUEST,
   CLAUDE_USAGE_APPS,
   CLAUDE_USAGE_PREDICATE,
+  ensureCompressionColumns,
   HOST_DB_SCHEMA_VERSION,
   INDEX_DIET_SQL,
   INSERT_EVENT_TAIL,
@@ -91,6 +94,7 @@ export function openHostDb({
       )
     }
     db.exec(INDEX_DIET_SQL)
+    ensureCompressionColumns(db)
   } catch (error) {
     db.close()
     throw error
@@ -254,6 +258,43 @@ export function openHostDb({
     dataVersion: db.prepare('PRAGMA data_version'),
     clearUsageRollup: db.prepare('DELETE FROM usage_daily_rollup'),
     traceEventsBatchBySeq: db.prepare('SELECT * FROM trace_events WHERE seq > ? ORDER BY seq ASC LIMIT ?'),
+    insertSourceFile: db.prepare('INSERT OR IGNORE INTO source_files (path) VALUES (?)'),
+    selectSourceFileId: db.prepare('SELECT file_id FROM source_files WHERE path = ?'),
+    selectSourceFilePath: db.prepare('SELECT path FROM source_files WHERE file_id = ?'),
+  }
+
+  const pathToId = new Map()
+  const idToPath = new Map()
+
+  function internPath(filePath) {
+    if (typeof filePath !== 'string' || !filePath) return null
+    const cached = pathToId.get(filePath)
+    if (cached !== undefined) return cached
+    stmts.insertSourceFile.run(filePath)
+    const row = stmts.selectSourceFileId.get(filePath)
+    const fid = row ? Number(row.file_id) : null
+    if (fid && Number.isSafeInteger(fid)) {
+      pathToId.set(filePath, fid)
+      idToPath.set(fid, filePath)
+    }
+    return fid
+  }
+
+  function resolvePathById(fileId) {
+    if (!Number.isSafeInteger(fileId) || fileId <= 0) return null
+    const cached = idToPath.get(fileId)
+    if (cached !== undefined) return cached
+    const row = stmts.selectSourceFilePath.get(fileId)
+    const p = typeof row?.path === 'string' ? row.path : null
+    if (p) {
+      idToPath.set(fileId, p)
+      pathToId.set(p, fileId)
+    }
+    return p
+  }
+
+  function hydrateEvent(row) {
+    return hydrateTraceRow(row, resolvePathById)
   }
 
   const originSeqByHost = new Map()
@@ -462,7 +503,7 @@ export function openHostDb({
       const [head, previous] = stmts.claudeCallHeads.all(attrs.message_id, attrs.request_id)
       duplicate = Boolean(head && head.event_id !== ev.event_id)
       if (mode === 'live' && !duplicate && previous) {
-        projectUsage(stmts.previousCall.get(previous.seq), -1, true)
+        projectUsage(hydrateEvent(stmts.previousCall.get(previous.seq)), -1, true)
         stmts.removeEmptyUsage.run()
       }
     }
@@ -517,7 +558,14 @@ export function openHostDb({
 
   }
 
-  const queries = createHostDbQueries({ db, withClaudeOrigin })
+  const queries = createHostDbQueries({ db, withClaudeOrigin, hydrateEvent })
+  const ledgerMaintenance = createLedgerMaintenance({
+    db,
+    dbPath: resolvedPath,
+    withTransaction,
+    internPath,
+    resolvePathById,
+  })
 
   // 旧版先采了 SSH 镜像时，原机 Delta 会命中相同的 event_id。只在原生路径和内容
   // 都核实后记录来源；账本、哈希链和供同步使用的设备序号保持原样。
@@ -594,8 +642,10 @@ export function openHostDb({
           // 旧版查看端可能比原机先送达 SSH 副本。将其计作已处理，保留原件的入库机会。
           // 复核已存在的 Claude 事件也不执行 INSERT OR IGNORE，避免空耗本地自增序号。
           const claudeDelta = requireRemoteOrigin && ev.source_app === 'claude_cli'
-          const known = claudeDelta && stmts.eventById.get(ev.event_id)
+          const knownRaw = claudeDelta && stmts.eventById.get(ev.event_id)
+          const known = knownRaw ? hydrateEvent(knownRaw) : null
           const mirrored = claudeDelta && /ssh-/i.test(ev.attrs_json) && isClaudeSshMirror(parseJsonSafe(ev.attrs_json).source_path)
+          const packed = known || mirrored ? null : packTraceColumns(ev, internPath)
           const res = known || mirrored ? { changes: 0 } : insertStmt.run(
             ev.event_id,
             ev.trace_id,
@@ -626,10 +676,12 @@ export function openHostDb({
             ev.tokens_reasoning,
             ev.cost_usd,
             ev.summary_text,
-            ev.attrs_json,
-            ev.raw_ref_json,
+            packed.attrs_json,
+            packed.raw_ref_json,
             ev.content_hash,
             ev.prev_hash,
+            packed.attrs_zst,
+            packed.raw_zst,
           )
           if (res.changes === 1 && 'lastInsertRowid' in res) {
             const seq = Number(res.lastInsertRowid)
@@ -731,9 +783,10 @@ export function openHostDb({
     let lastSeq = 0
     while (true) {
       const batch = stmts.traceEventsBatchBySeq.all(lastSeq, step)
-      for (const ev of batch) {
-        lastSeq = Number(ev.seq)
-        projectInsertedEvent(ev, ev.seq, mode)
+      for (const rawEv of batch) {
+        const ev = hydrateEvent(rawEv)
+        lastSeq = Number(rawEv.seq)
+        projectInsertedEvent(ev, rawEv.seq, mode)
       }
       if (batch.length < step) return
     }
@@ -782,6 +835,8 @@ export function openHostDb({
     appendEventsBatch,
     applyDeltaBatch,
     insertTraceLinks,
+    hydrateEvent,
+    ...ledgerMaintenance,
     ...queries,
     close,
   }
