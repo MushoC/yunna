@@ -275,6 +275,7 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
 
     // 1. Control & Discovery routes
     const health = await fetchContractJson(coveredRoutes, 'health', `${hub.endpoint.url}${API_PATHS.health}`)
+    const presence = await fetchContractJson(coveredRoutes, 'presence', `${hub.endpoint.url}${API_PATHS.presence}`)
     const upgradeUrl = hub.endpoint.url + API_PATHS.upgrade
     const release = await fetchContractJson(coveredRoutes, 'upgrade.status', upgradeUrl)
     const installation = await fetchContractJson(coveredRoutes, 'upgrade.install', upgradeUrl, {
@@ -436,6 +437,13 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
     assert.equal(usage.totals.tokens_cache_rd, 10500)
     assert.ok(Math.abs(usage.totals.cache_hit_rate - 0.75) < 1e-9)
 
+    const ledgerStatus = await fetchContractJson(coveredRoutes, 'ledger.status', `${hub.endpoint.url}${API_PATHS.ledgerStatus}`)
+    const ledgerCompact = await fetchContractJson(coveredRoutes, 'ledger.compact', `${hub.endpoint.url}${API_PATHS.ledgerCompact}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'ledger_only', hot_days: 30, vacuum: false }),
+    })
+
     // Assert 100% route contract coverage
     const uncovered = API_ROUTES.map(r => r.id).filter(id => !coveredRoutes.has(id))
     assert.deepEqual(uncovered, [], `Uncovered routes in API_ROUTES: ${uncovered.join(', ')}`)
@@ -508,6 +516,9 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
         },
         board_and_events: {
           health_service: health.service,
+          presence_mood: presence.mood,
+          ledger_mode: ledgerStatus.mode,
+          ledger_pruned: ledgerCompact.pruned_events,
           config_host: cfgGet.host_id,
           config_updated: cfgPut.config.onboarding_completed,
           sessions_count: sessions.sessions.length,

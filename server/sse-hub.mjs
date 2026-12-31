@@ -7,7 +7,12 @@
 //   4. Backpressure: clients whose backlog from earlier ticks exceeds maxClientBufferBytes are disconnected and recover via Last-Event-ID.
 
 import crypto from 'node:crypto'
-import { SSE_TRACE_EVENT_NAME } from './contracts/api-contract.mjs'
+import {
+  SSE_CONNECTED_EVENT_NAME,
+  SSE_HEARTBEAT_EVENT_NAME,
+  SSE_RESYNC_EVENT_NAME,
+  SSE_TRACE_EVENT_NAME,
+} from './contracts/api-contract.mjs'
 import { redactEgressJson } from './lib/egress-redact.mjs'
 
 export const DEFAULT_SSE_HEARTBEAT_MS = 25_000 // 存活心跳周期（ms），避开代理空闲断链同时低唤醒
@@ -124,6 +129,8 @@ export function createSseHub({
   const streamId = crypto.randomUUID()
   let seq = 0 // 已推到哪一条
   let heartbeatTimer = null
+  let lastBeatMonoNs = process.hrtime.bigint()
+  let heartbeatsSent = 0
   let publishedTotal = 0
   let droppedWrites = 0
   let droppedSlowClients = 0
@@ -203,10 +210,25 @@ export function createSseHub({
 
   function ensureHeartbeat() {
     if (heartbeatTimer || clients.size === 0) return
+    lastBeatMonoNs = process.hrtime.bigint()
     heartbeatTimer = setInterval(() => {
-      const pingFrame = `: ping ${now()}\n\n`
+      const nowMonoNs = process.hrtime.bigint()
+      const monoElapsedMs = Number((nowMonoNs - lastBeatMonoNs) / 1_000_000n)
+      lastBeatMonoNs = nowMonoNs
+      const ts = now()
+      heartbeatsSent += 1
+      const controlPayload = `: ping ${ts}\n` + formatSseFrame({
+        id: null,
+        event: SSE_HEARTBEAT_EVENT_NAME,
+        data: {
+          stream_id: streamId,
+          ts_ms: ts,
+          latest_id: seq,
+          mono_elapsed_ms: monoElapsedMs,
+        },
+      })
       for (const entry of clients.values()) {
-        safeWrite(entry, pingFrame)
+        safeWrite(entry, controlPayload)
       }
       if (clients.size === 0) stopHeartbeat()
     }, heartbeatMs)
@@ -233,7 +255,7 @@ export function createSseHub({
   /** 告诉客户端 lastId 之后有它收不到的事件，该重新拉快照。 */
   function requireResync(entry, lastId) {
     resyncsSent += 1
-    safeWrite(entry, formatSseFrame({ event: 'resync.required', data: { last_id: lastId, latest_id: seq } }))
+    safeWrite(entry, formatSseFrame({ event: SSE_RESYNC_EVENT_NAME, data: { last_id: lastId, latest_id: seq } }))
   }
 
   /** 库里有新事件：推给连着的客户端；没人连着只挪游标。 */
@@ -306,7 +328,7 @@ export function createSseHub({
     // 控制帧不带 id 行：告知重连间隔与 client_id，不推进客户端游标
     safeWrite(entry, `retry: ${retryMs}\n`)
     safeWrite(entry, formatSseFrame({
-      event: 'connected',
+      event: SSE_CONNECTED_EVENT_NAME,
       data: {
         stream_id: streamId,
         client_id: clientId,
@@ -338,6 +360,7 @@ export function createSseHub({
       last_id: seq,
       heartbeat_active: Boolean(heartbeatTimer),
       heartbeat_ms: heartbeatMs,
+      heartbeats_sent: heartbeatsSent,
       published_total: publishedTotal,
       dropped_writes: droppedWrites,
       dropped_slow_clients: droppedSlowClients,

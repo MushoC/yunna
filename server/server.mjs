@@ -25,6 +25,7 @@ import { resolveLedgerArchivesDir } from './lib/paths.mjs'
 import { randomSpanId, randomTraceId } from './lib/trace-ids.mjs'
 import { ulid } from './lib/ulid.mjs'
 import { buildBoardSummary, projectSessions } from './projections/board-summary.mjs'
+import { buildPresenceSnapshot, refreshAgentProcesses } from './projections/liveness.mjs'
 import { readStorageActivity } from './projections/storage-audit.mjs'
 import { buildSessionHandoff } from './projections/session-handoff.mjs'
 import { projectSessionFlow } from './projections/session-flow.mjs'
@@ -163,11 +164,13 @@ export function createYunnaServer({
   onConfigUpdated = null,
   onTriggerRescan = null,
   onTriggerSyncNow = null,
+  onLocalEventsCommitted = null,
   getSyncState = null,
   now = () => Date.now(),
   probeTailscale = opts => probeTailscaleStatus(opts),
   probeFleet = undefined,
   probeStorage = undefined,
+  probeProcesses = null,
   upgradeService = createUpgrade(),
 } = {}) {
   const startedAtMs = now()
@@ -313,9 +316,13 @@ export function createYunnaServer({
     latestId: () => newestSeq.get().seq,
     eventsAfter: seq => enrichEventsAttribution(newestAfter.all(seq).reverse()),
   })
-  const onEventsCommitted = sseHub.announce
+  const onEventsCommitted = (events = undefined) => {
+    sseHub.announce()
+    if (typeof onLocalEventsCommitted === 'function') onLocalEventsCommitted(events)
+  }
 
-  const syncEngine = createSyncDeltaEngine({ hostDb, onEventsCommitted })
+  // Incoming remote delta sync broadcasts locally over SSE without re-triggering outbound spoke push loops.
+  const syncEngine = createSyncDeltaEngine({ hostDb, onEventsCommitted: sseHub.announce })
 
   function isSyncAuthorized(req) {
     const cfg = readConfig(yunnaHome, { cached: true, now })
@@ -454,6 +461,18 @@ export function createYunnaServer({
           sse: sseHub.stats(),
           config_warning: getConfigWarning(yunnaHome, { publicOnly: true }),
         }, cors)
+      }
+
+      // 1b. Sanitized ambient presence snapshot (Tauri menu bar tray & desktop companions)
+      if (routeId === 'presence') {
+        const nowMs = now()
+        await refreshAgentProcesses({ nowMs, probeFn: probeProcesses })
+        const sessions = projectSessions(hostDb, pricingService, resolveProject, { limit: 120, nowMs })
+        return sendJson(res, 200, buildPresenceSnapshot({
+          hostId: hostDb.hostId,
+          sessions,
+          nowMs,
+        }), cors)
       }
 
       // 2. SSE live stream
@@ -620,6 +639,7 @@ export function createYunnaServer({
       // 6. Board summary
       if (routeId === 'board.summary') {
         const windowHours = parseIntParam(url, 'window_hours', 168, { min: 1, max: 24 * 90 })
+        await refreshAgentProcesses({ nowMs: now(), probeFn: probeProcesses })
         return sendJson(res, 200, reuseSummary(`board:${windowHours}`,
           () => buildBoardSummary(hostDb, pricingService, resolveProject, { windowHours, nowMs: now() })), cors)
       }

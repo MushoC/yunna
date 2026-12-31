@@ -23,6 +23,7 @@ import { createYunnaServer } from './server.mjs'
  *   hubMode?: boolean,
  *   homeDir?: string,
  *   watch?: boolean,
+ *   realtimeSync?: boolean,
  *   networkPricing?: boolean,
  *   distDir?: string,
  *   extraCollectors?: any[],
@@ -35,6 +36,7 @@ import { createYunnaServer } from './server.mjs'
  *     upgradeService?: { check: () => Promise<object>, upgrade: (opts: object) => Promise<object> },
  *     probeFleet?: (opts?: object) => Promise<object>,
  *     probeStorage?: (opts: object, signal: AbortSignal) => Promise<object>,
+ *     probeProcesses?: (() => Promise<string>) | null,
  *   },
  * }} [opts]
  */
@@ -48,6 +50,7 @@ export async function startYunnaStack({
   hubMode = false,
   homeDir = os.homedir(),
   watch = true,
+  realtimeSync = watch,
   networkPricing = true,
   distDir = undefined,
   extraCollectors = [],
@@ -91,7 +94,10 @@ export async function startYunnaStack({
   const collectorRegistry = createCollectorRegistry([...createBuiltinCollectors(), ...extraCollectors])
 
   let syncTimer = null
+  let syncDebounceTimer = null
+  let hubWatchAbort = null
   let syncInFlight = null
+  let syncPendingFollowup = false
   let syncState = {
     last_sync_ms: null,
     last_sync_ok: null,
@@ -100,6 +106,24 @@ export async function startYunnaStack({
   }
 
   let collectorManager = null
+
+  function scheduleRealtimeSpokeSync(delayMs = 250) {
+    if (!realtimeSync) return
+    const currentCfg = readConfig(yunnaHome, { cached: true, now: effectiveNow })
+    if (currentCfg.sync?.role !== 'spoke' || !currentCfg.sync?.hub_url) return
+    if (syncDebounceTimer) return
+    syncDebounceTimer = setTimeout(() => {
+      syncDebounceTimer = null
+      if (syncInFlight) {
+        syncPendingFollowup = true
+        return
+      }
+      void runSyncOnce().catch(err => {
+        console.warn(`[yunna] realtime spoke sync failed: ${err instanceof Error ? err.message : String(err)}`)
+      })
+    }, delayMs)
+    syncDebounceTimer.unref?.()
+  }
 
   const yunnaServer = createYunnaServer({
     hostDb,
@@ -119,11 +143,13 @@ export async function startYunnaStack({
       if (collectorManager) await collectorManager.bootstrap()
     },
     onTriggerSyncNow: async () => runSyncOnce(),
+    onLocalEventsCommitted: () => scheduleRealtimeSpokeSync(250),
     getSyncState: () => syncState,
     now: effectiveNow,
     probeTailscale: effectiveProbeTailscale,
     probeFleet: probes.probeFleet,
     probeStorage: probes.probeStorage,
+    probeProcesses: probes.probeProcesses ?? null,
     upgradeService: probes.upgradeService,
   })
 
@@ -179,13 +205,86 @@ export async function startYunnaStack({
         throw err
       } finally {
         syncInFlight = null
+        if (syncPendingFollowup) {
+          syncPendingFollowup = false
+          scheduleRealtimeSpokeSync(120)
+        }
       }
     })()
     return syncInFlight
   }
 
+  function stopHubWatcher() {
+    if (hubWatchAbort) {
+      hubWatchAbort.abort()
+      hubWatchAbort = null
+    }
+  }
+
+  function startHubStreamWatcher(currentCfg) {
+    stopHubWatcher()
+    if (!realtimeSync || currentCfg.sync?.role !== 'spoke' || !currentCfg.sync?.hub_url) return
+    const ac = new AbortController()
+    hubWatchAbort = ac
+    const hubBase = String(currentCfg.sync.hub_url).replace(/\/+$/, '')
+    const headers = currentCfg.sync.token ? { Authorization: `Bearer ${currentCfg.sync.token}` } : {}
+    ;(async () => {
+      let lastHubLatestId = null
+      let backoffMs = 1_000
+      while (!ac.signal.aborted) {
+        try {
+          const res = await fetch(`${hubBase}/api/v1/stream?views=all`, { headers, signal: ac.signal })
+          if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
+          backoffMs = 1_000
+          const reader = res.body.getReader()
+          const decoder = new TextDecoder()
+          let buf = ''
+          while (!ac.signal.aborted) {
+            const { value, done } = await reader.read()
+            if (done) break
+            buf += decoder.decode(value, { stream: true })
+            const frames = buf.split('\n\n')
+            buf = frames.pop() ?? ''
+            for (const block of frames) {
+              const evLine = block.split('\n').find(l => l.startsWith('event:'))
+              const dataLine = block.split('\n').find(l => l.startsWith('data:'))
+              if (!evLine || !dataLine) continue
+              const evName = evLine.slice(6).trim()
+              if (evName === 'trace_event') {
+                const parsed = JSON.parse(dataLine.slice(5).trim())
+                // Ignore echoes of our own spoke events
+                if (parsed?.origin_host && parsed.origin_host !== resolvedHostId) {
+                  scheduleRealtimeSpokeSync(80)
+                }
+              } else if (evName === 'connected' || evName === 'heartbeat') {
+                const parsed = JSON.parse(dataLine.slice(5).trim())
+                if (Number.isFinite(parsed?.latest_id)) {
+                  if (lastHubLatestId !== null && parsed.latest_id > lastHubLatestId) {
+                    scheduleRealtimeSpokeSync(120)
+                  }
+                  lastHubLatestId = parsed.latest_id
+                }
+              }
+            }
+          }
+        } catch (err) {
+          if (ac.signal.aborted) break
+          void err
+        }
+        await new Promise(resolve => {
+          const t = setTimeout(resolve, backoffMs)
+          t.unref?.()
+          ac.signal.addEventListener('abort', () => { clearTimeout(t); resolve(undefined) }, { once: true })
+        })
+        backoffMs = Math.min(30_000, backoffMs * 2)
+      }
+    })()
+  }
+
   function restartSyncLoop(currentCfg) {
     if (syncTimer) { clearInterval(syncTimer); syncTimer = null }
+    if (syncDebounceTimer) { clearTimeout(syncDebounceTimer); syncDebounceTimer = null }
+    startHubStreamWatcher(currentCfg)
     if (currentCfg.sync?.role === 'spoke' && currentCfg.sync?.hub_url) {
       const interval = Math.max(5_000, Number(currentCfg.sync.interval_ms) || 30_000)
       const newest = hostDb.db.prepare('SELECT MAX(seq) AS seq FROM trace_events')
@@ -220,6 +319,8 @@ export async function startYunnaStack({
   restartSyncLoop(latestCfg)
 
   async function close() {
+    stopHubWatcher()
+    if (syncDebounceTimer) { clearTimeout(syncDebounceTimer); syncDebounceTimer = null }
     if (syncTimer) { clearInterval(syncTimer); syncTimer = null }
     if (collectorManager) { await collectorManager.close(); collectorManager = null }
     await recallSocket.close()

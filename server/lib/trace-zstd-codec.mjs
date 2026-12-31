@@ -152,10 +152,9 @@ function restoreTokens(text, resolvePathById) {
 /**
  * Hydrate a database row back to its full lossless `attrs_json` and `raw_ref_json`, stripping internal BLOB columns.
  * Safe to call on rows that have no compressed columns or already-hydrated rows.
- * @template {Record<string, any> | null | undefined} T
- * @param {T} row
+ * @param {Record<string, any> | null | undefined} row
  * @param {(fileId: number) => string | null} resolvePathById
- * @returns {T}
+ * @returns {any}
  */
 export function hydrateTraceRow(row, resolvePathById) {
   if (!row || typeof row !== 'object') return row

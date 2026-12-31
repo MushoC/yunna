@@ -3,6 +3,13 @@
 
 import { AGY_DUPLICATE_STEP_SQL, queryCacheAnalytics, queryUncostedUsage } from '../cache-analytics.mjs'
 import { PLACEHOLDER_PREVIEW_RE } from '../topic-candidates.mjs'
+import {
+  buildTeleportCommand,
+  deriveSessionCausalLiveness,
+  getCachedAgentProcesses,
+  pickDominantCausalState,
+  queryLivenessSignals,
+} from './liveness.mjs'
 
 const ACTIVE_WINDOW_MS = 5 * 60_000
 
@@ -122,6 +129,11 @@ export function projectSessions(
   const sessionIds = rawRows.map(r => r.session_id)
   const usageBatch = querySessionModelUsageMap(hostDb, sessionIds)
   const uncosted = pricingService?.priceUsage ? queryUncostedUsage(hostDb) : new Map()
+  const recentIdsForLiveness = rawRows
+    .filter(r => Number(r.last_ms) >= nowMs - 24 * 3_600_000 && r.state !== 'archived' && r.state !== 'closed')
+    .map(r => r.session_id)
+  const { lastEvents, cacheBusts } = queryLivenessSignals(hostDb, recentIdsForLiveness, nowMs)
+  const processSnapshot = getCachedAgentProcesses()
 
   const projected = []
   for (const r of rawRows) {
@@ -172,6 +184,26 @@ export function projectSessions(
     const gitBranch = !board && typeof hostDb.getSessionGitBranch === 'function'
       ? hostDb.getSessionGitBranch(r.session_id)
       : null
+    const projectForSession = board ? checkoutName(resolvedProject, r.project_id, r.cwd) : resolvedProject
+    const { causal_state: causalState, freshness_phi: freshnessPhi } = deriveSessionCausalLiveness({
+      sessionState: derivedState === 'archived' ? 'archived' : r.state,
+      sourceApp: r.source_app,
+      originHost: r.origin_host ?? hostDb.hostId,
+      localHostId: hostDb.hostId,
+      lastEventMs: r.last_ms,
+      lastEvent: lastEvents.get(r.session_id) ?? null,
+      processSnapshot,
+      nowMs,
+    })
+    const cacheBust = cacheBusts.get(r.session_id) ?? null
+    const teleportCmd = buildTeleportCommand({
+      sessionId: r.session_id,
+      sourceApp: r.source_app,
+      originHost: r.origin_host ?? hostDb.hostId,
+      localHostId: hostDb.hostId,
+      projectId: projectForSession,
+      cwd: r.cwd ?? null,
+    })
 
     projected.push({
       session_id: r.session_id,
@@ -180,12 +212,16 @@ export function projectSessions(
       manually_linked: manualLinks.has(r.session_id) && manualLinks.get(r.session_id) !== null,
       origin_host: r.origin_host ?? hostDb.hostId,
       source_app: r.source_app ?? 'unknown',
-      project_id: board ? checkoutName(resolvedProject, r.project_id, r.cwd) : resolvedProject,
+      project_id: projectForSession,
       cwd: r.cwd ?? null,
       git_branch: gitBranch,
       title: r.title || (PLACEHOLDER_PREVIEW_RE.test(r.first_preview ?? '') ? '' : r.first_preview) || '',
       first_preview: r.first_preview ?? null,
       state: derivedState,
+      causal_state: causalState,
+      freshness_phi: freshnessPhi,
+      cache_bust: cacheBust,
+      teleport_cmd: teleportCmd,
       first_event_ms: r.started_ms,
       last_event_ms: r.last_ms,
       event_count: r.event_count ?? 0,
@@ -309,12 +345,26 @@ export function buildBoardSummary(
   const topics = [...topicMap.values()]
     .map(t => {
       const totalIn = t.tokens_in + t.tokens_cache_rd + t.tokens_cache_wr
+      const orderedSlices = t.sessions
+        .slice()
+        .sort((a, b) => (a.first_event_ms || 0) - (b.first_event_ms || 0))
+      const latestSlice = t.sessions.reduce((best, cur) => (!best || (cur.last_event_ms || 0) >= (best.last_event_ms || 0) ? cur : best), null)
+      const topicCausalState = pickDominantCausalState(t.sessions.map(s => s.causal_state))
+      const minPhi = t.sessions.reduce((m, s) => Math.min(m, Number.isFinite(s.freshness_phi) ? s.freshness_phi : 10), 10)
+      const latestCacheBust = t.sessions
+        .map(s => s.cache_bust)
+        .filter(Boolean)
+        .sort((a, b) => b.ts_ms - a.ts_ms)[0] ?? null
       return {
         topic_id: t.topic_id,
         title: t.title,
         project_id: t.project_id,
         cwd: t.cwd,
         state: t.state,
+        causal_state: topicCausalState,
+        freshness_phi: minPhi,
+        cache_bust: latestCacheBust,
+        teleport_cmd: latestSlice?.teleport_cmd ?? '',
         session_count: t.sessions.length,
         cross_device: t.hosts.size > 1,
         cross_tool: t.tools.size > 1,
@@ -331,9 +381,7 @@ export function buildBoardSummary(
         cache_hit_rate: totalIn > 0 && (t.tokens_cache_rd > 0 || t.tokens_cache_wr > 0)
           ? t.tokens_cache_rd / totalIn
           : null,
-        slices: t.sessions
-          .slice()
-          .sort((a, b) => (a.first_event_ms || 0) - (b.first_event_ms || 0))
+        slices: orderedSlices
           .map(s => ({
             session_id: s.session_id,
             parent_session_id: s.parent_session_id,
@@ -342,6 +390,10 @@ export function buildBoardSummary(
             source_app: s.source_app,
             origin_host: s.origin_host,
             state: s.state,
+            causal_state: s.causal_state,
+            freshness_phi: s.freshness_phi,
+            cache_bust: s.cache_bust,
+            teleport_cmd: s.teleport_cmd,
             first_event_ms: s.first_event_ms,
             last_event_ms: s.last_event_ms,
             tokens_in: s.tokens_in,

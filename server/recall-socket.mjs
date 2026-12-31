@@ -63,7 +63,8 @@ export async function startRecallSocketServer({
     sockets.add(socket)
     socket.on('close', () => sockets.delete(socket))
     socket.on('error', err => {
-      if (err?.code !== 'EPIPE' && err?.code !== 'ECONNRESET') {
+      const code = err && 'code' in err ? err.code : undefined
+      if (code !== 'EPIPE' && code !== 'ECONNRESET') {
         console.warn(`[yunna-recall-sock] client socket error: ${err.message}`)
       }
     })

@@ -171,7 +171,7 @@ export function createLedgerMaintenance({
     archivesDir = null,
     nowMs = Date.now(),
   } = {}) {
-    const validMode = RETENTION_MODES.includes(mode) ? mode : 'ledger_only'
+    const validMode = mode === 'cold_archive' ? 'cold_archive' : 'ledger_only'
     const clampedDays = Math.min(3650, Math.max(7, Math.trunc(Number(hotDays) || 30)))
     const cutoffMs = nowMs - clampedDays * DAY_MS
     const counts = stmts.totals.get(cutoffMs) ?? { total_events: 0, prunable_events: 0, source_files_count: 0 }
@@ -200,7 +200,7 @@ export function createLedgerMaintenance({
     nowMs = Date.now(),
     vacuum = true,
   } = {}) {
-    if (!RETENTION_MODES.includes(mode)) {
+    if (mode !== 'ledger_only' && mode !== 'cold_archive') {
       fail('YUNNA_RETENTION_INVALID', `不支持的账本保留模式：${mode}`)
     }
     const clampedDays = Math.min(3650, Math.max(7, Math.trunc(Number(hotDays) || 30)))
