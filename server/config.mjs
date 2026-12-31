@@ -29,6 +29,10 @@ export function defaultConfig() {
     api_proxy: {
       enabled: false, // strictly opt-in, skipped by default
     },
+    retention: {
+      mode: 'ledger_only', // 'ledger_only' (2B, Owner default) | 'cold_archive' (2A)
+      hot_days: 30,
+    },
   }
 }
 
@@ -48,6 +52,12 @@ function mergeWithDefaults(raw) {
     api_proxy: {
       ...base.api_proxy,
       ...(raw?.api_proxy && typeof raw.api_proxy === 'object' ? raw.api_proxy : {}),
+    },
+    retention: {
+      mode: raw?.retention?.mode === 'cold_archive' ? 'cold_archive' : 'ledger_only',
+      hot_days: Number.isFinite(Number(raw?.retention?.hot_days))
+        ? Math.min(3650, Math.max(7, Math.trunc(Number(raw.retention.hot_days))))
+        : base.retention.hot_days,
     },
   }
 }
@@ -182,6 +192,12 @@ export function sanitizeConfigForClient(cfg) {
     },
     api_proxy: {
       enabled: Boolean(cfg.api_proxy?.enabled),
+    },
+    retention: {
+      mode: cfg.retention?.mode === 'cold_archive' ? 'cold_archive' : 'ledger_only',
+      hot_days: Number.isFinite(Number(cfg.retention?.hot_days))
+        ? Math.min(3650, Math.max(7, Math.trunc(Number(cfg.retention.hot_days))))
+        : 30,
     },
   }
 }

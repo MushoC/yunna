@@ -23,12 +23,22 @@ function expect(cond, routeId, reason) {
 }
 
 export const SSE_TRACE_EVENT_NAME = 'trace_event'
+export const SSE_HEARTBEAT_EVENT_NAME = 'heartbeat'
+export const SSE_RESYNC_EVENT_NAME = 'resync.required'
+export const SSE_CONNECTED_EVENT_NAME = 'connected'
+
+export const RETENTION_MODES = Object.freeze(['ledger_only', 'cold_archive'])
+export const CAUSAL_STATES = Object.freeze(['running', 'awaiting_owner', 'long_compute', 'interrupted', 'idle'])
+export const PRESENCE_MOODS = Object.freeze(['idle', 'focused', 'awaiting', 'heavy_compute', 'alert'])
 
 export const API_PATHS = Object.freeze({
   health: '/api/v1/health',
+  presence: '/api/v1/presence',
   upgrade: '/api/v1/upgrade',
   stream: '/api/v1/stream',
   config: '/api/v1/config',
+  ledgerStatus: '/api/v1/ledger/status',
+  ledgerCompact: '/api/v1/ledger/compact',
   collectorsDetect: '/api/v1/collectors/detect',
   collectorsRescan: '/api/v1/collectors/rescan',
   tailscaleStatus: '/api/v1/tailscale/status',
@@ -108,6 +118,63 @@ export const API_ROUTES = Object.freeze([
     auth: 'public',
     validateResponse(d) {
       expect(isRecord(d) && d.ok === true && d.service === 'yunna' && typeof d.host_id === 'string' && typeof d.events_count === 'number', 'health', 'expected { ok:true, service:"yunna", host_id, events_count }')
+    },
+  },
+  {
+    id: 'presence',
+    methods: ['GET'],
+    path: API_PATHS.presence,
+    auth: 'local_or_hub',
+    validateResponse(d) {
+      expect(
+        isRecord(d)
+          && d.ok === true
+          && typeof d.host_id === 'string'
+          && Number.isFinite(d.observed_ms)
+          && [d.active_agents, d.awaiting_owner, d.long_compute, d.interrupted, d.cache_bust_sessions]
+            .every(n => Number.isSafeInteger(n) && n >= 0)
+          && (d.primary_compute_target === null || typeof d.primary_compute_target === 'string')
+          && PRESENCE_MOODS.includes(d.mood),
+        'presence',
+        'expected sanitized live presence counts and mood'
+      )
+    },
+  },
+  {
+    id: 'ledger.status',
+    methods: ['GET'],
+    path: API_PATHS.ledgerStatus,
+    auth: 'local_or_hub',
+    validateResponse(d) {
+      expect(
+        isRecord(d)
+          && d.ok === true
+          && RETENTION_MODES.includes(d.mode)
+          && Number.isSafeInteger(d.hot_days) && d.hot_days >= 7
+          && [d.db_bytes, d.wal_bytes, d.total_events, d.hot_events, d.prunable_events, d.source_files_count, d.cold_archives_count, d.cold_archives_bytes]
+            .every(n => Number.isSafeInteger(n) && n >= 0),
+        'ledger.status',
+        'expected retention mode and byte/row metrics'
+      )
+    },
+  },
+  {
+    id: 'ledger.compact',
+    methods: ['POST'],
+    path: API_PATHS.ledgerCompact,
+    auth: 'loopback',
+    validateResponse(d) {
+      expect(
+        isRecord(d)
+          && d.ok === true
+          && RETENTION_MODES.includes(d.mode)
+          && Number.isSafeInteger(d.hot_days) && d.hot_days >= 7
+          && [d.before_bytes, d.after_bytes, d.pruned_events, d.archived_events, d.compressed_rows]
+            .every(n => Number.isSafeInteger(n) && n >= 0)
+          && Array.isArray(d.archive_files) && d.archive_files.every(f => typeof f === 'string'),
+        'ledger.compact',
+        'expected compaction report with before/after bytes and counts'
+      )
     },
   },
   {

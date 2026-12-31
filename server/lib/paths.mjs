@@ -58,3 +58,49 @@ export function resolveHostDbPath({
     ? path.win32.join(base, 'host.db')
     : path.join(base, 'host.db')
 }
+
+/**
+ * Resolve the local IPC socket / named pipe path for single-daemon Recall MCP proxying.
+ * Note: Unix domain sockets have a ~104-byte path limit on macOS; falls back to `/tmp` hash if yunnaHome is too long.
+ * @param {{ yunnaHome?: string | null, platform?: NodeJS.Platform, env?: NodeJS.ProcessEnv, homeDir?: string }} [opts]
+ * @returns {string}
+ */
+export function resolveRecallSocketPath({
+  yunnaHome = null,
+  platform = process.platform,
+  env = process.env,
+  homeDir = os.homedir(),
+} = {}) {
+  const base = (typeof yunnaHome === 'string' && yunnaHome.trim()) || resolveYunnaHome({ platform, env, homeDir })
+  if (platform === 'win32') {
+    let hash = 2166136261
+    for (let i = 0; i < base.length; i += 1) {
+      hash ^= base.charCodeAt(i)
+      hash = Math.imul(hash, 16777619)
+    }
+    return `\\\\.\\pipe\\yunna-recall-${(hash >>> 0).toString(16)}`
+  }
+  const candidate = path.join(base, 'recall.sock')
+  if (Buffer.byteLength(candidate, 'utf8') <= 96) return candidate
+  let hash = 2166136261
+  for (let i = 0; i < base.length; i += 1) {
+    hash ^= base.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return path.join('/tmp', `yunna-recall-${(hash >>> 0).toString(16)}.sock`)
+}
+
+/**
+ * Resolve the monthly compressed cold-archive directory (`<yunnaHome>/archives`).
+ * @param {{ yunnaHome?: string | null, platform?: NodeJS.Platform, env?: NodeJS.ProcessEnv, homeDir?: string }} [opts]
+ * @returns {string}
+ */
+export function resolveLedgerArchivesDir({
+  yunnaHome = null,
+  platform = process.platform,
+  env = process.env,
+  homeDir = os.homedir(),
+} = {}) {
+  const base = (typeof yunnaHome === 'string' && yunnaHome.trim()) || resolveYunnaHome({ platform, env, homeDir })
+  return platform === 'win32' ? path.win32.join(base, 'archives') : path.join(base, 'archives')
+}

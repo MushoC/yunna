@@ -1,10 +1,24 @@
 export declare const SSE_TRACE_EVENT_NAME: 'trace_event'
+export declare const SSE_HEARTBEAT_EVENT_NAME: 'heartbeat'
+export declare const SSE_RESYNC_EVENT_NAME: 'resync.required'
+export declare const SSE_CONNECTED_EVENT_NAME: 'connected'
+
+export type RetentionMode = 'ledger_only' | 'cold_archive'
+export type CausalState = 'running' | 'awaiting_owner' | 'long_compute' | 'interrupted' | 'idle'
+export type PresenceMood = 'idle' | 'focused' | 'awaiting' | 'heavy_compute' | 'alert'
+
+export declare const RETENTION_MODES: readonly RetentionMode[]
+export declare const CAUSAL_STATES: readonly CausalState[]
+export declare const PRESENCE_MOODS: readonly PresenceMood[]
 
 export declare const API_PATHS: Readonly<{
   health: '/api/v1/health'
+  presence: '/api/v1/presence'
   upgrade: '/api/v1/upgrade'
   stream: '/api/v1/stream'
   config: '/api/v1/config'
+  ledgerStatus: '/api/v1/ledger/status'
+  ledgerCompact: '/api/v1/ledger/compact'
   collectorsDetect: '/api/v1/collectors/detect'
   collectorsRescan: '/api/v1/collectors/rescan'
   tailscaleStatus: '/api/v1/tailscale/status'
