@@ -9,6 +9,7 @@ import {
   Settings,
   SlidersHorizontal,
   Sun,
+  Terminal,
 } from 'lucide-react'
 import { useI18n } from './lib/i18n'
 import { useDismiss } from './lib/use-dismiss'
@@ -17,6 +18,7 @@ import { EventStreamPage } from './components/EventStreamPage'
 import { OnboardingWizard } from './components/OnboardingWizard'
 import { SettingsPage } from './components/SettingsPage'
 import { SyncDevicesPage } from './components/SyncDevicesPage'
+import { TeleportHud } from './components/TeleportHud'
 import type { EventFocus } from './components/ProjectFlow'
 import { UsageCachePage } from './components/UsageCachePage'
 import brandIconUrl from './assets/brand-icon.png'
@@ -114,6 +116,7 @@ export function App() {
   const [ready, setReady] = useState(false)
   const [fleetRevision, setFleetRevision] = useState(0)
   const [showWizard, setShowWizard] = useState(false)
+  const [hudOpen, setHudOpen] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('hud') === '1')
   const [liveEvents, setLiveEvents] = useState<TraceEventRow[]>([])
   const [liveConnected, setLiveConnected] = useState(false)
   const [hostId, setHostId] = useState<string>('local')
@@ -168,12 +171,33 @@ export function App() {
   useEffect(() => {
     if (!ready) return
     const batch = batchTraceEvents(setLiveEvents)
-    const unsub = subscribeLiveStream(batch.push, setLiveConnected)
+    const unsub = subscribeLiveStream(batch.push, setLiveConnected, {
+      watchdogMs: 35_000,
+      onResync: () => void loadBoard(true),
+    })
     return () => {
       unsub()
       batch.close()
     }
-  }, [ready])
+  }, [ready, loadBoard])
+
+  // Global ⌥Y / ⌘⇧Y Teleport HUD hotkey with strict IME composition guard
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return
+      const isOptY = e.altKey && !e.metaKey && !e.ctrlKey && e.code === 'KeyY'
+      const isCmdShiftY = (e.metaKey || e.ctrlKey) && e.shiftKey && e.code === 'KeyY'
+      if (isOptY || isCmdShiftY) {
+        e.preventDefault()
+        setHudOpen(open => {
+          if (!open) void loadBoard(true)
+          return !open
+        })
+      }
+    }
+    window.addEventListener('keydown', onGlobalKey)
+    return () => window.removeEventListener('keydown', onGlobalKey)
+  }, [loadBoard])
 
   // New steps move the board along, twice a minute at most and only while it is open
   const newest = liveEvents[0]?.event_id
@@ -252,6 +276,18 @@ export function App() {
             </button>
           </div>
           <button
+            type="button"
+            onClick={() => { void loadBoard(true); setHudOpen(true) }}
+            title={`${t.hud.title} (⌥Y)`}
+            className="flex lg:w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Terminal className="h-3.5 w-3.5 text-primary" />
+              <span className="hidden lg:inline">{t.hud.openTrigger}</span>
+            </span>
+            <kbd className="hidden rounded border border-border bg-background/70 px-1 py-0.5 font-mono text-10 lg:inline">⌥Y</kbd>
+          </button>
+          <button
             onClick={() => void loadConfig(true)} title={t.nav.sources}
             className="flex lg:w-full items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground hover:bg-secondary/60 hover:text-foreground"
           >
@@ -320,6 +356,13 @@ export function App() {
           onClose={() => { setShowWizard(false); setReady(true) }}
         />
       )}
+
+      <TeleportHud
+        open={hudOpen}
+        topics={board?.topics ?? []}
+        onClose={() => setHudOpen(false)}
+        onOpenEvents={showEvents}
+      />
     </div>
   )
 }

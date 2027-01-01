@@ -220,7 +220,7 @@ export const SyncDevicesPage = memo(function SyncDevicesPage({ onBoardRefresh }:
                   value={hubUrl}
                   onChange={e => setHubUrl(e.target.value)}
                   placeholder="http://100.x.y.z:18900"
-                  className="w-full rounded-md border border-border bg-background px-3 py-1.5 font-mono text-12 text-foreground focus:border-primary focus:outline-none"
+                  className="w-full rounded-md border border-border bg-background px-3 py-1.5 font-mono text-12 text-foreground focus:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 />
               </div>
               <div>
@@ -234,7 +234,7 @@ export const SyncDevicesPage = memo(function SyncDevicesPage({ onBoardRefresh }:
                       ? t.sync.tokenSavedPlaceholder
                       : t.sync.tokenPastePlaceholder
                   }
-                  className="w-full rounded-md border border-border bg-background px-3 py-1.5 font-mono text-12 text-foreground focus:border-primary focus:outline-none"
+                  className="w-full rounded-md border border-border bg-background px-3 py-1.5 font-mono text-12 text-foreground focus:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 />
               </div>
             </div>

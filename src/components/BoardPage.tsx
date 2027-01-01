@@ -15,6 +15,7 @@ import { displayProject, useI18n, type Locale, type Messages } from '../lib/i18n
 import { yunnaApi, type BoardSummary, type BoardTopic, type FleetProject, type FleetSnapshot, type TopicCandidate, type TopicSlice, type TraceEventRow, type Workload } from '../lib/stream-client'
 import { HandoffButton } from './HandoffButton'
 import { FleetPanel } from './FleetPanel'
+import { CacheBustBadge, CausalLamp, LedgerRetentionBar, TeleportButton } from './LivenessControls'
 import { filterTopics, projectIndex, resolveScope, UNASSIGNED, type Scope } from '../lib/topic-filters'
 import { TopicFilters } from './TopicFilters'
 import { ProjectFlow, type EventFocus } from './ProjectFlow'
@@ -182,7 +183,9 @@ export const BoardPage = memo(function BoardPage({
       )}
 
       <FleetPanel fleet={fleet} workload={workload} onChange={setWorkload}
-        loading={fleetLoading} failed={fleetFailed} />
+        loading={fleetLoading} failed={fleetFailed} projectName={project} />
+
+      <LedgerRetentionBar variant="compact" onCompacted={onRefresh} />
 
       <div className="board-pulse">
         <div className="min-w-0">
@@ -254,7 +257,7 @@ export const BoardPage = memo(function BoardPage({
       </div>
 
       <TopicHistory board={board} onRefresh={onRefresh} fleet={fleet} onProject={setProject}
-        geek={geek} onGeek={onGeek} onShowEvents={onShowEvents} />
+        geek={geek} onGeek={onGeek} onShowEvents={onShowEvents} pulseKey={liveEvents[0]?.event_id ?? null} />
     </div>
   )
 }, (before, after) => !before.shown && !after.shown)
@@ -271,9 +274,9 @@ function ProjectBadges({ info }: { info?: FleetProject }) {
 }
 
 const TopicHistory = memo(function TopicHistory({
-  board, onRefresh, fleet, onProject, geek, onGeek, onShowEvents,
+  board, onRefresh, fleet, onProject, geek, onGeek, onShowEvents, pulseKey,
 }: Pick<BoardPageProps, 'board' | 'onRefresh' | 'geek' | 'onGeek' | 'onShowEvents'> & {
-  fleet: FleetSnapshot | null; onProject: (name: string | null) => void
+  fleet: FleetSnapshot | null; onProject: (name: string | null) => void; pulseKey: string | null
 }) {
   const { lang, t } = useI18n()
   const projects = fleet?.projects
@@ -381,7 +384,7 @@ const TopicHistory = memo(function TopicHistory({
       </div>
       <TopicFilters index={index} scope={current} onScope={pickScope} search={search} onSearch={setSearch} />
       {board && <ProjectFlow board={board} topics={filteredTopics} search={search} fleet={fleet} index={index} scope={current} onScope={pickScope}
-        geek={geek} onGeek={onGeek} onTopic={setSelectedTopicId} onShowEvents={onShowEvents} />}
+        geek={geek} onGeek={onGeek} onTopic={setSelectedTopicId} onShowEvents={onShowEvents} pulseKey={pulseKey} />}
 
       {/* A7 Master-Detail Dual-Pane Workspace */}
       {filteredTopics.length === 0 ? (
@@ -427,8 +430,11 @@ const TopicHistory = memo(function TopicHistory({
                             }`}
                           >
                             <div className="flex items-start justify-between gap-2">
-                              <span className="min-w-0 truncate text-13 font-medium text-foreground">
-                                {titleOf(topic.title, topic.tools[0], 64, lang, t)}
+                              <span className="inline-flex min-w-0 items-center gap-2">
+                                <CausalLamp state={topic.causal_state} phi={topic.freshness_phi} />
+                                <span className="min-w-0 truncate text-13 font-medium text-foreground">
+                                  {titleOf(topic.title, topic.tools[0], 64, lang, t)}
+                                </span>
                               </span>
                               <span className="shrink-0 font-mono text-10 text-muted-foreground">
                                 {formatRelativeTime(topic.last_event_ms, lang)}
@@ -441,7 +447,7 @@ const TopicHistory = memo(function TopicHistory({
                                   <span
                                     key={tl}
                                     title={formatToolLabel(tl, lang)}
-                                    className="inline-block h-2 w-2 rounded-full"
+                                    className="inline-block h-2 w-2 rounded-[2px]"
                                     style={{ backgroundColor: routeColorVar(tl) }}
                                   />
                                 ))}
@@ -449,6 +455,7 @@ const TopicHistory = memo(function TopicHistory({
                               <span>{t.board.segments(topic.session_count)}</span>
                               {topic.cross_device && <span className="text-info">· {t.board.crossDevice}</span>}
                               {topic.cross_tool && <span className="text-primary">· {t.board.multiTool}</span>}
+                              <CacheBustBadge bust={topic.cache_bust} />
                               <span className="ml-auto font-mono">{formatPercent(topic.cache_hit_rate)}</span>
                             </div>
 
@@ -519,6 +526,7 @@ const TopicHistory = memo(function TopicHistory({
                 <div className="topic-heading flex min-w-0 flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-[1_1_240px]">
                     <div className="flex min-w-0 flex-wrap items-center gap-2 text-11 text-muted-foreground">
+                      <CausalLamp state={selectedTopic.causal_state} phi={selectedTopic.freshness_phi} showLabel />
                       <span className="inline-flex items-center gap-1 rounded bg-secondary px-2 py-0.5 font-medium text-foreground">
                         <FolderGit2 className="h-3 w-3" /> {displayProject(selectedTopic.project_id, lang)}
                       </span>
@@ -527,17 +535,19 @@ const TopicHistory = memo(function TopicHistory({
                         <Laptop className="h-3 w-3 shrink-0" /> <span className="truncate">{singleLine(selectedTopic.hosts.join(' / '), 90)}</span>
                       </span>
                       {selectedTopic.cross_device && (
-                        <span className="rounded-full bg-info/15 px-2 py-0.5 font-medium text-info">{t.board.crossDevice}</span>
+                        <span className="rounded bg-info/15 px-2 py-0.5 font-medium text-info">{t.board.crossDevice}</span>
                       )}
                       {selectedTopic.cross_tool && (
-                        <span className="rounded-full bg-primary/15 px-2 py-0.5 font-medium text-primary">{t.board.multiToolRelay}</span>
+                        <span className="rounded bg-primary/15 px-2 py-0.5 font-medium text-primary">{t.board.multiToolRelay}</span>
                       )}
+                      <CacheBustBadge bust={selectedTopic.cache_bust} />
                     </div>
                     <h2 className="topic-title mt-2 min-w-0 text-14 font-semibold leading-snug text-foreground">
                       {titleOf(selectedTopic.title, selectedTopic.tools[0], 240, lang, t)}
                     </h2>
                   </div>
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <TeleportButton cmd={selectedTopic.teleport_cmd} />
                     {selectedTopic.tools.map(tl => (
                       <VendorBadge key={tl} sourceApp={tl} />
                     ))}
@@ -564,25 +574,28 @@ const TopicHistory = memo(function TopicHistory({
                   <span>{t.board.slicesTitle(selectedTopic.slices.length)}</span>
                 </div>
 
-                <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                <div className="max-h-72 divide-y divide-border/60 overflow-y-auto pr-1">
                   {selectedTopic.slices.map((slice, idx) => {
                     const cands = candidatesBySession[slice.session_id]
                     return (
-                      <div key={`${slice.session_id}-${idx}`} className="rounded-lg border border-border/70 bg-background/50 p-3 text-12">
+                      <div key={`${slice.session_id}-${idx}`} className="py-2.5 text-12 first:pt-1 last:pb-1">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <CausalLamp state={slice.causal_state} phi={slice.freshness_phi} />
                             <span className="font-mono text-11 text-muted-foreground">#{idx + 1}</span>
                             <VendorBadge sourceApp={slice.source_app} compact />
                             <span className="font-mono text-11 text-muted-foreground">{slice.origin_host}</span>
                             <span className="font-mono text-11 text-muted-foreground">
                               {formatClock(slice.first_event_ms)}–{formatClock(slice.last_event_ms)}
                             </span>
+                            <CacheBustBadge bust={slice.cache_bust} />
                           </div>
 
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-1.5">
                             <span className="font-mono text-11 text-muted-foreground">
                               {t.board.hit} {formatPercent(slice.cache_hit_rate)}
                             </span>
+                            <TeleportButton cmd={slice.teleport_cmd} compact />
                             <HandoffButton sessionId={slice.session_id} />
                             {slice.manually_linked ? (
                               <button

@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ChevronDown, ChevronRight, FolderGit2, Info, RefreshCw, Sparkles } from 'lucide-react'
+import { AlertTriangle, ChevronDown, ChevronRight, DatabaseZap, FolderGit2, Info, RefreshCw } from 'lucide-react'
 import { formatPercent, formatTokens, formatUsd } from '../lib/format'
 import { displayProject, useI18n } from '../lib/i18n'
 import { yunnaApi, type CacheBucketMetrics, type UsageCacheResponse } from '../lib/stream-client'
@@ -336,7 +336,7 @@ export const UsageCachePage = memo(function UsageCachePage() {
 
         <div className="rounded-lg border border-border bg-card px-4 py-3.5">
           <div className="flex items-center gap-1.5 text-12 font-medium text-ok">
-            <Sparkles className="h-3.5 w-3.5" />
+            <DatabaseZap className="h-3.5 w-3.5" />
             <span>{t.usage.cacheHit}</span>
           </div>
           <div className="mt-1.5 flex flex-wrap items-baseline gap-2.5 font-mono tabular-nums">
@@ -360,7 +360,7 @@ export const UsageCachePage = memo(function UsageCachePage() {
               {ins.kind === 'warn' ? (
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-quota-warn" />
               ) : ins.kind === 'savings' ? (
-                <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-ok" />
+                <DatabaseZap className="mt-0.5 h-4 w-4 shrink-0 text-ok" />
               ) : (
                 <Info className="mt-0.5 h-4 w-4 shrink-0 text-info" />
               )}

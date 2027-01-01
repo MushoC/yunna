@@ -118,6 +118,7 @@ function Review({ audit }: { audit: StorageAudit }) {
         {tabs.map(([key, label], i) => <button key={key} role="tab" type="button" aria-selected={tab === key}
           tabIndex={tab === key ? 0 : -1} id={`audit-${key}`} aria-controls="audit-list" onClick={() => setTab(key)}
           onKeyDown={e => {
+            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
             const next = e.key === 'ArrowRight' ? (i + 1) % 3 : e.key === 'ArrowLeft' ? (i + 2) % 3
               : e.key === 'Home' ? 0 : e.key === 'End' ? 2 : -1
             if (next < 0) return

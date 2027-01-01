@@ -11,6 +11,45 @@ export declare const RETENTION_MODES: readonly RetentionMode[]
 export declare const CAUSAL_STATES: readonly CausalState[]
 export declare const PRESENCE_MOODS: readonly PresenceMood[]
 
+export interface PresenceSnapshot {
+  ok: true
+  host_id: string
+  observed_ms: number
+  active_agents: number
+  awaiting_owner: number
+  long_compute: number
+  interrupted: number
+  cache_bust_sessions: number
+  primary_compute_target: string | null
+  mood: PresenceMood
+}
+
+export interface LedgerStatusResponse {
+  ok: true
+  mode: RetentionMode
+  hot_days: number
+  db_bytes: number
+  wal_bytes: number
+  total_events: number
+  hot_events: number
+  prunable_events: number
+  source_files_count: number
+  cold_archives_count: number
+  cold_archives_bytes: number
+}
+
+export interface LedgerCompactResponse {
+  ok: true
+  mode: RetentionMode
+  hot_days: number
+  before_bytes: number
+  after_bytes: number
+  pruned_events: number
+  archived_events: number
+  compressed_rows: number
+  archive_files: string[]
+}
+
 export declare const API_PATHS: Readonly<{
   health: '/api/v1/health'
   presence: '/api/v1/presence'

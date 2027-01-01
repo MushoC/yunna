@@ -1,8 +1,8 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Box, Check, ChevronDown, Clock3, Copy, CornerDownRight,
-  Cpu, Film, HardDrive, LoaderCircle, Video, Zap, Cloud, CodeXml, Earth, GitBranch, Images,
-  Laptop, Paintbrush, ScanSearch, Server, Terminal, Triangle,
+  ArrowUpRight, Box, Check, ChevronDown, Clock3, Cloud, CodeXml, Copy, CornerDownRight,
+  Cpu, Earth, Film, GitBranch, HardDrive, Images, Laptop, LoaderCircle, Paintbrush,
+  ScanSearch, Server, Terminal, Triangle, Video, X, Zap,
 } from 'lucide-react'
 import { useDismiss } from '../lib/use-dismiss'
 import { displayProviderLabel, useI18n, type Locale, type Messages } from '../lib/i18n'
@@ -32,6 +32,20 @@ function nameOf(node: Node, lang: Locale) {
 
 export function isPoolBusy(pool: CloudPool) {
   return (pool.active_sessions ?? 0) > 0 || (pool.burn_rate_ccu_per_hour ?? 0) > 0
+}
+
+function isProviderWorkbay(node: Provider): boolean {
+  if (!('kind' in node)) return true // CloudPool ('colab' | 'flow')
+  return node.kind === 'sandbox' || node.kind === 'custom'
+}
+
+function isProviderBusy(node: Provider): boolean {
+  if (!('kind' in node)) return isPoolBusy(node) || Boolean(node.jobs?.some(j => j.state === 'running'))
+  if (node.kind === 'sandbox') {
+    return Boolean(node.limited) || (node.activity?.cloud_agents ?? 0) > 0 || (node.activity?.cloud_threads ?? 0) > 0
+      || Boolean(node.jobs?.some(j => j.state === 'running'))
+  }
+  return node.status === 'busy' || Boolean(node.jobs?.some(j => j.state === 'running'))
 }
 
 function cloudState(pool: CloudPool, t: Messages) {
@@ -88,52 +102,456 @@ function StationIcon({ kind }: { kind: string }) {
   )
 }
 
-function Station({ node, primary, backup, open, onSelect }: {
-  node: FleetDevice; primary: boolean; backup: boolean; open: boolean; onSelect: () => void
+interface MeshPoint {
+  xPct: number
+  yPct: number
+  svgX: number
+  svgY: number
+}
+
+function computeTrianglePositions(devices: FleetDevice[]): MeshPoint[] {
+  const n = devices.length
+  if (n === 0) return []
+  if (n === 1) return [{ xPct: 50, yPct: 50, svgX: 180, svgY: 114 }]
+  if (n === 2) {
+    return [
+      { xPct: 27, yPct: 54, svgX: 97, svgY: 123 },
+      { xPct: 73, yPct: 54, svgX: 263, svgY: 123 },
+    ]
+  }
+  if (n === 3) {
+    return [
+      { xPct: 50, yPct: 22, svgX: 180, svgY: 50 },
+      { xPct: 20, yPct: 76, svgX: 72, svgY: 173 },
+      { xPct: 80, yPct: 76, svgX: 288, svgY: 173 },
+    ]
+  }
+  return devices.map((_, idx) => {
+    const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / n
+    const xPct = 50 + Math.cos(angle) * 33
+    const yPct = 51 + Math.sin(angle) * 31
+    return {
+      xPct,
+      yPct,
+      svgX: (xPct / 100) * 360,
+      svgY: (yPct / 100) * 228,
+    }
+  })
+}
+
+function orderDevicesForMesh(raw: FleetDevice[]): FleetDevice[] {
+  if (raw.length < 3) return raw
+  // Place always-on Hub / Mac mini at the apex, active laptop bottom-left, GPU workstation bottom-right.
+  const apexScore = (d: FleetDevice) => (d.role === 'mac_mini' ? 0 : d.role === 'mac' ? 1 : d.role === 'macbook' ? 2 : 3)
+  const sorted = raw.slice().sort((a, b) => apexScore(a) - apexScore(b))
+  if (sorted.length === 3) {
+    const apex = sorted[0]
+    const rest = sorted.slice(1).sort((a, b) => (a.role === 'macbook' ? -1 : b.role === 'macbook' ? 1 : 0))
+    return [apex, rest[0], rest[1]]
+  }
+  return sorted
+}
+
+function deviceQuickSpec(node: FleetDevice, t: Messages): string {
+  if (!node.online) return t.fleet.states.offline
+  if (node.gpu && node.gpu.free_gb != null) {
+    return `VRAM ${Math.round(node.gpu.free_gb)}G`
+  }
+  if (node.ram_free_gb != null) {
+    return `${t.flow.ram} ${Math.round(node.ram_free_gb)}G`
+  }
+  return t.fleet.states[node.state]
+}
+
+function TriangleMesh({
+  devices,
+  route,
+  leftBayIds,
+  rightBayIds,
+  expanded,
+  onSelect,
+}: {
+  devices: FleetDevice[]
+  route: FleetSnapshot['recommendation']
+  leftBayIds: Set<string>
+  rightBayIds: Set<string>
+  expanded: string | null
+  onSelect: (id: string) => void
 }) {
   const { lang, t } = useI18n()
-  const state = t.fleet.states[node.state]
-  const tone = !node.online || node.state === 'unknown' ? 'muted' : node.state === 'idle' ? 'free'
-    : node.state === 'active' ? 'light' : node.state === 'releasing' ? 'soon' : 'busy'
-  const label = nameOf(node, lang)
+  const pts = useMemo(() => computeTrianglePositions(devices), [devices])
+  const originIdx = Math.max(0, devices.findIndex(d => d.local))
+  const targetDeviceIdx = devices.findIndex(d => d.id === route.target_id)
+  const backupDeviceIdx = devices.findIndex(d => d.id === route.fallback_id)
+  const targetSide = route.target_id
+    ? (leftBayIds.has(route.target_id) ? 'left' : rightBayIds.has(route.target_id) ? 'right' : null)
+    : null
+  const backupSide = route.fallback_id
+    ? (leftBayIds.has(route.fallback_id) ? 'left' : rightBayIds.has(route.fallback_id) ? 'right' : null)
+    : null
+
+  const originPt = pts[originIdx] ?? { svgX: 180, svgY: 114 }
+  const crossPath = (from: { svgX: number; svgY: number }, side: 'left' | 'right', yTarget: number) => {
+    const endX = side === 'left' ? 6 : 354
+    const ctrlX = side === 'left' ? Math.min(from.svgX - 28, 72) : Math.max(from.svgX + 28, 288)
+    return `M ${from.svgX} ${from.svgY} Q ${ctrlX} ${yTarget} ${endX} ${yTarget}`
+  }
+
   return (
-    <button type="button" className="fleet-station" data-node={node.id} data-tone={tone}
-      data-route={primary ? 'primary' : backup ? 'backup' : undefined}
-      aria-label={t.fleet.stationAria(label, state, open)}
-      aria-expanded={open} onClick={onSelect}>
-      <span className="station-orbit">
-        <StationIcon kind={node.role} />
-        <span className="station-lamp" />
-      </span>
-      <span className="station-name" title={node.label}>
-        <span className="truncate">{label}</span>
-        <ChevronDown size={12} className={open ? 'rotate-180' : ''} />
-      </span>
-      <span className="station-state">{state}</span>
-    </button>
+    <div className="star-mesh-stage">
+      <div className="star-col-head">
+        <span className="star-col-title"><Laptop size={14} />{t.starRing.centerMeshTitle}</span>
+        <span className="star-col-sub">{t.starRing.centerMeshSub}</span>
+      </div>
+
+      <div className="star-triangle-canvas">
+        <svg className="star-triangle-svg" viewBox="0 0 360 228" preserveAspectRatio="none" aria-hidden="true" fill="none">
+          {/* Concentric orbital guide rings */}
+          <ellipse cx="180" cy="126" rx="134" ry="82" className="star-orbit-ring" />
+          <ellipse cx="180" cy="126" rx="76" ry="48" className="star-orbit-ring star-orbit-inner" />
+
+          {/* Structural device mesh edges */}
+          {pts.length >= 2 && pts.map((p, i) => {
+            const next = pts[(i + 1) % pts.length]
+            if (pts.length === 2 && i === 1) return null
+            const midX = (p.svgX + next.svgX) / 2
+            const midY = (p.svgY + next.svgY) / 2
+            const edgeLabel = i === 0 ? t.starRing.edgeSync : i === 1 ? t.starRing.edgeRelay : t.starRing.edgeCompute
+            return (
+              <g key={`edge-${i}`}>
+                <line x1={p.svgX} y1={p.svgY} x2={next.svgX} y2={next.svgY} className="star-mesh-edge" />
+                {pts.length === 3 && (
+                  <text x={midX} y={midY + (i === 1 ? 14 : -5)} textAnchor="middle" className="star-edge-label">
+                    {edgeLabel}
+                  </text>
+                )}
+              </g>
+            )
+          })}
+
+          {/* Active primary dispatch beam (intra-triangle or cross-tier into Left/Right Cloud Workbay) */}
+          {targetDeviceIdx >= 0 && targetDeviceIdx !== originIdx && pts[targetDeviceIdx] && (
+            <>
+              <line
+                x1={originPt.svgX}
+                y1={originPt.svgY}
+                x2={pts[targetDeviceIdx].svgX}
+                y2={pts[targetDeviceIdx].svgY}
+                className="track-primary"
+              />
+              <line
+                x1={originPt.svgX}
+                y1={originPt.svgY}
+                x2={pts[targetDeviceIdx].svgX}
+                y2={pts[targetDeviceIdx].svgY}
+                className="track-signal"
+              />
+            </>
+          )}
+          {targetSide && (
+            <>
+              <path d={crossPath(originPt, targetSide, 78)} className="track-primary" />
+              <path d={crossPath(originPt, targetSide, 78)} className="track-signal" />
+            </>
+          )}
+
+          {/* Backup relay beam */}
+          {backupDeviceIdx >= 0 && pts[backupDeviceIdx] && (
+            <line
+              x1={(targetDeviceIdx >= 0 && pts[targetDeviceIdx] ? pts[targetDeviceIdx] : originPt).svgX}
+              y1={(targetDeviceIdx >= 0 && pts[targetDeviceIdx] ? pts[targetDeviceIdx] : originPt).svgY}
+              x2={pts[backupDeviceIdx].svgX}
+              y2={pts[backupDeviceIdx].svgY}
+              className="track-backup"
+            />
+          )}
+          {backupSide && (
+            <path
+              d={crossPath(targetDeviceIdx >= 0 && pts[targetDeviceIdx] ? pts[targetDeviceIdx] : originPt, backupSide, 152)}
+              className="track-backup"
+            />
+          )}
+        </svg>
+
+        {devices.map((node, idx) => {
+          const pt = pts[idx] ?? { xPct: 50, yPct: 50 }
+          const primary = node.id === route.target_id
+          const backup = node.id === route.fallback_id
+          const open = node.id === expanded
+          const state = t.fleet.states[node.state]
+          const tone = !node.online || node.state === 'unknown' ? 'muted' : node.state === 'idle' ? 'free'
+            : node.state === 'active' ? 'light' : node.state === 'releasing' ? 'soon' : 'busy'
+          const label = nameOf(node, lang)
+          return (
+            <button
+              key={node.id}
+              type="button"
+              className="fleet-station star-vertex"
+              style={{ left: `${pt.xPct}%`, top: `${pt.yPct}%` }}
+              data-node={node.id}
+              data-tone={tone}
+              data-route={primary ? 'primary' : backup ? 'backup' : undefined}
+              aria-label={t.fleet.stationAria(label, state, open)}
+              aria-expanded={open}
+              onClick={() => onSelect(node.id)}
+            >
+              <span className="station-orbit">
+                <StationIcon kind={node.role} />
+                <span className="station-lamp" />
+              </span>
+              <span className="station-name" title={node.label}>
+                <span className="truncate">{label}</span>
+                <ChevronDown size={11} className={open ? 'rotate-180' : ''} />
+              </span>
+              <span className="station-state">{state} · {deviceQuickSpec(node, t)}</span>
+            </button>
+          )
+        })}
+      </div>
+    </div>
   )
 }
 
-function Tracks({ nodes, route }: { nodes: Node[]; route: FleetSnapshot['recommendation'] }) {
-  const position = (idx: number) => (idx + 0.5) * 1000 / nodes.length
-  const origin = Math.max(0, nodes.findIndex(n => 'local' in n && n.local))
-  const target = nodes.findIndex(n => n.id === route.target_id)
-  const backup = nodes.findIndex(n => n.id === route.fallback_id)
-  const segment = (a: number, b: number, y: number) => {
-    const x1 = position(a), x2 = position(b)
-    const curve = Math.sign(x2 - x1) * Math.min(65, Math.abs(x2 - x1) / 3)
-    if (Math.abs(a - b) <= 1) return `M ${x1} 60 C ${x1 + curve} 60 ${x2 - curve} 60 ${x2} 60`
-    return `M ${x1} 60 C ${x1 + curve} 60 ${x1 + curve * .5} ${y} ${x1 + curve * 1.6} ${y} H ${x2 - curve * 1.6} C ${x2 - curve * .5} ${y} ${x2 - curve} 60 ${x2} 60`
+function buildDispatchTemplates(
+  node: Provider,
+  workload: Workload,
+  projectName: string | null | undefined,
+  lang: Locale,
+): { agentPrompt: string; cliCmd: string } {
+  const proj = projectName && projectName.trim() ? projectName.trim() : 'current-workspace'
+  const jobLabel = formatWorkload(workload, lang)
+
+  if (node.id === 'colab') {
+    return {
+      agentPrompt: lang === 'en'
+        ? `Dispatch "${jobLabel}" for project "${proj}" onto Google Colab via yunna-agy-bridge / colab-operator: 1) run preflight CCU balance & active runtime check; 2) execute the job on L4/A100; 3) verify output and immediately disconnect/teardown the Colab VM in postflight.`
+        : `请把项目「${proj}」的「${jobLabel}」任务派发到 Google Colab 执行（走 yunna-agy-bridge / colab-operator）：1）前置核验 CCU 余额与当前活跃会话；2）挂载合适 GPU 跑完任务并取回产物；3）后置必须断开并释放 Colab 实例，确认回到 0 燃烧。`,
+      cliCmd: `colab run --project ${JSON.stringify(proj)} --workload ${workload}`,
+    }
   }
+  if (node.id === 'flow') {
+    return {
+      agentPrompt: lang === 'en'
+        ? `Prepare "${jobLabel}" for project "${proj}" in Google Flow: check live credit balance first, stage prompts/ingredients in checkpoint mode, and pause for confirmation before spending credits.`
+        : `请为项目「${proj}」在 Google Flow 准备「${jobLabel}」制作：先核验当前 Credits 水位，按 checkpoint 模式备齐分镜与参数，扣点生成前停下等我确认。`,
+      cliCmd: `gflow get-credits && gflow list-projects`,
+    }
+  }
+  if (node.id === 'claude_cloud') {
+    return {
+      agentPrompt: lang === 'en'
+        ? `Delegate "${jobLabel}" for "${proj}" to a parallel Claude Cloud / remote session: keep local tree clean, verify read-only context first, and return a concise diff summary.`
+        : `请将项目「${proj}」的「${jobLabel}」任务分派至 Claude Cloud 并行执行：先只读核对分支状态，完成后带回验证结果与精简摘要。`,
+      cliCmd: `claude --teleport`,
+    }
+  }
+  if (node.id === 'codex_cloud') {
+    return {
+      agentPrompt: lang === 'en'
+        ? `Run "${jobLabel}" for "${proj}" in Codex Cloud sandbox: verify tests and constraints before returning the patch report.`
+        : `请把项目「${proj}」的「${jobLabel}」提交到 Codex Cloud 沙盒并行跑完测试与审查，完成后汇报核验结论。`,
+      cliCmd: `codex exec --full-auto ${JSON.stringify(`Run ${jobLabel} verification for ${proj}`)}`,
+    }
+  }
+  const label = displayProviderLabel(node.id, node.label, lang)
+  return {
+    agentPrompt: lang === 'en'
+      ? `Dispatch "${jobLabel}" for "${proj}" to ${label}, verifying quota before launch and confirming clean release afterward.`
+      : `请将项目「${proj}」的「${jobLabel}」派发至 ${label} 执行，前置核对额度并在结束后确认释放资源。`,
+    cliCmd: `# ${label} (${workload}) — ${proj}`,
+  }
+}
+
+function workbayQuotaBadge(node: Provider, t: Messages): string {
+  if (!('kind' in node)) {
+    const val = node.balance_ccu ?? node.balance_credits
+    if (val != null) return `${val.toLocaleString()} ${node.id === 'colab' ? 'CCU' : 'Cr'}`
+    return cloudState(node, t)
+  }
+  if (node.kind === 'sandbox') {
+    const win = node.rolling?.windows?.[0]
+    if (win) return `${win.used_percent}%`
+    if (node.rolling?.calls_5h != null) return `5h · ${node.rolling.calls_5h}`
+  }
+  return serviceState(node, t)
+}
+
+function workbaySlotText(node: Provider, busy: boolean, lang: Locale, t: Messages): string {
+  const runningJob = node.jobs?.find(j => j.state === 'running')
+  if (runningJob) {
+    const jobText = formatWorkload(runningJob.workload, lang)
+    return runningJob.project_id ? `${runningJob.project_id} · ${jobText}` : jobText
+  }
+  if (!('kind' in node) && busy) {
+    const hw = node.active_hardware?.[0]
+    const rate = node.burn_rate_ccu_per_hour
+    if (hw && rate) return `${hw} · ${rate} CCU/h`
+    if (hw) return t.fleet.cloudStates.occupiedWith(hw)
+    return t.starRing.activeSlot
+  }
+  if ('kind' in node && node.kind === 'sandbox' && busy) {
+    const agents = node.activity?.cloud_agents ?? node.activity?.cloud_threads
+    if (agents) return `${t.fleet.service.cloudAgents} ×${agents}`
+    if (node.limited) return t.fleet.service.windowFull
+    return t.starRing.activeSlot
+  }
+  return t.starRing.idleZeroBurn
+}
+
+function WorkbayCard({
+  node,
+  primary,
+  backup,
+  detailOpen,
+  dispatchOpen,
+  onToggleDetail,
+  onToggleDispatch,
+}: {
+  node: Provider
+  primary: boolean
+  backup: boolean
+  detailOpen: boolean
+  dispatchOpen: boolean
+  onToggleDetail: () => void
+  onToggleDispatch: () => void
+}) {
+  const { lang, t } = useI18n()
+  const busy = isProviderBusy(node)
+  const service = 'kind' in node ? node : null
+  const name = service
+    ? displayProviderLabel(node.id, node.label, lang)
+    : node.id === 'colab' ? 'Google Colab' : 'Google Flow'
+  const Icon = service?.kind === 'sandbox'
+    ? (node.id === 'codex_cloud' ? Terminal : CodeXml)
+    : Server
+
   return (
-    <svg className="fleet-tracks" viewBox="0 0 1000 120" preserveAspectRatio="none" aria-hidden="true" fill="none">
-      <path d={`M ${position(0)} 60 H ${position(nodes.length - 1)}`} stroke="currentColor" strokeWidth="2" />
-      {target >= 0 && origin !== target && <>
-        <path d={segment(origin, target, 9)} className="track-primary" />
-        <path d={segment(origin, target, 9)} className="track-signal" />
-      </>}
-      {target >= 0 && backup >= 0 && <path d={segment(target, backup, 109)} className="track-backup" />}
-    </svg>
+    <div
+      className="workbay-card"
+      data-node={node.id}
+      data-online={node.online || busy}
+      data-busy={busy || undefined}
+      data-route={primary ? 'primary' : backup ? 'backup' : undefined}
+    >
+      <div className="workbay-head">
+        <span className="service-icon">
+          {service ? <Icon size={17} /> : <StationIcon kind={node.id} />}
+          <i />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="workbay-name truncate" title={name}>{name}</span>
+            <span className="workbay-quota">{workbayQuotaBadge(node, t)}</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="workbay-slot" data-active={busy}>
+        <span className="workbay-slot-dot" aria-hidden="true" />
+        <span className="truncate">{workbaySlotText(node, busy, lang, t)}</span>
+      </div>
+
+      <div className="workbay-actions">
+        <button
+          type="button"
+          className="workbay-btn"
+          data-node={node.id}
+          aria-expanded={detailOpen}
+          onClick={onToggleDetail}
+        >
+          <span>{t.starRing.detailBtn}</span>
+          <ChevronDown size={12} className={detailOpen ? 'rotate-180' : ''} />
+        </button>
+        <button
+          type="button"
+          className="workbay-btn workbay-dispatch-trigger"
+          aria-expanded={dispatchOpen}
+          onClick={onToggleDispatch}
+        >
+          <span>{busy ? `+ ${t.starRing.appendBtn}` : `+ ${t.starRing.dispatchBtn}`}</span>
+          <ArrowUpRight size={12} />
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function DispatchGuideBar({
+  node,
+  workload,
+  projectName,
+  onClose,
+}: {
+  node: Provider
+  workload: Workload
+  projectName: string | null | undefined
+  onClose: () => void
+}) {
+  const { lang, t } = useI18n()
+  const [copiedKind, setCopiedKind] = useState<'agent' | 'cli' | null>(null)
+  const name = 'kind' in node
+    ? displayProviderLabel(node.id, node.label, lang)
+    : node.id === 'colab' ? 'Google Colab' : 'Google Flow'
+  const jobLabel = formatWorkload(workload, lang)
+  const { agentPrompt, cliCmd } = useMemo(
+    () => buildDispatchTemplates(node, workload, projectName, lang),
+    [node, workload, projectName, lang],
+  )
+
+  useEffect(() => {
+    if (!copiedKind) return
+    const id = window.setTimeout(() => setCopiedKind(null), 2200)
+    return () => window.clearTimeout(id)
+  }, [copiedKind])
+
+  const copyText = async (kind: 'agent' | 'cli', value: string) => {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopiedKind(kind)
+    } catch (err) {
+      void err
+    }
+  }
+
+  return (
+    <div className="star-dispatch-bar" role="region" aria-label={t.starRing.dispatchBarTitle(name, jobLabel)}>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2 text-12 font-semibold text-foreground">
+          <span>{t.starRing.dispatchBarTitle(name, jobLabel)}</span>
+          <span className="star-dispatch-guardrail">{t.starRing.dispatchGuardrail}</span>
+        </div>
+        <code className="mt-1 block truncate font-mono text-11 text-muted-foreground" title={cliCmd}>
+          {cliCmd}
+        </code>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="star-dispatch-copy star-dispatch-primary"
+          onClick={() => void copyText('agent', agentPrompt)}
+        >
+          {copiedKind === 'agent' ? <Check size={13} /> : <Copy size={13} />}
+          <span>{copiedKind === 'agent' ? t.common.copied : t.starRing.copyAgentPrompt}</span>
+        </button>
+        <button
+          type="button"
+          className="star-dispatch-copy"
+          onClick={() => void copyText('cli', cliCmd)}
+        >
+          {copiedKind === 'cli' ? <Check size={13} /> : <Terminal size={13} />}
+          <span>{copiedKind === 'cli' ? t.common.copied : t.starRing.copyDirectCli}</span>
+        </button>
+        <button
+          type="button"
+          aria-label={t.common.close}
+          className="rounded p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
+          onClick={onClose}
+        >
+          <X size={14} />
+        </button>
+      </div>
+    </div>
   )
 }
 
@@ -161,16 +579,16 @@ function Decision({ fleet, nodes }: { fleet: FleetSnapshot; nodes: Node[] }) {
       })()
     : ''
   return (
-    <div className="fleet-choice" aria-live="polite">
-      <div className="fleet-target">
+    <div className="star-decision-inline" aria-live="polite">
+      <span className="star-decision-target">
         {target ? <>{route.mode === 'wait' ? t.fleet.decision.wait : route.mode === 'relay' ? t.fleet.decision.relay : t.fleet.decision.primary} <strong>{name}</strong></> : t.fleet.decision.hold}
-      </div>
-      <div className="fleet-time"><Clock3 size={14} />{timing}</div>
-      <div className="fleet-backup">
-        <CornerDownRight size={15} />
+      </span>
+      <span className="star-decision-chip"><Clock3 size={13} />{timing}</span>
+      <span className="star-decision-backup">
+        <CornerDownRight size={13} />
         {backup ? t.fleet.decision.backupRelay(nameOf(backup, lang), second?.accelerator ?? '', second?.source === 'cloud' ? second.wait_s : null) : t.fleet.decision.backupNone}
-      </div>
-      {whyText && <p className="fleet-why" title={lead?.score_reason}>{whyText}</p>}
+      </span>
+      {whyText && <span className="star-decision-why truncate" title={lead?.score_reason}>{whyText}</span>}
     </div>
   )
 }
@@ -402,59 +820,76 @@ function ServiceDetail({ node, fleet }: { node: FleetService; fleet: FleetSnapsh
   </>
 }
 
-function ServiceLayer({ layer, nodes, route, expanded, onSelect, domains }: {
-  layer: 'cloud' | 'studio'; nodes: Provider[]; route: FleetSnapshot['recommendation']
-  expanded: string | null; onSelect: (id: string) => void; domains: string[]
+function EcosystemShelf({
+  items,
+  domains,
+  expanded,
+  onSelect,
+}: {
+  items: FleetService[]
+  domains: string[]
+  expanded: string | null
+  onSelect: (id: string) => void
 }) {
   const { lang, t } = useI18n()
-  const cloud = layer === 'cloud'
-  const endpoint = (n: Provider): n is FleetService => 'kind' in n && (n.kind === 'port' || n.kind === 'egress')
-  const ports = nodes.filter(endpoint)
-  const extra = cloud ? [...new Set(domains)].filter(d => !ports.some(n => n.domains?.includes(d))) : []
-  const tools = nodes.filter(n => !ports.some(p => p.id === n.id))
-  const trigger = (n: Provider) => {
-    const busy = 'kind' in n
-      ? (n.kind === 'sandbox' ? Boolean(n.limited) : n.status === 'busy')
-      : isPoolBusy(n)
-    return {
-      'aria-expanded': n.id === expanded,
-      'data-node': n.id,
-      'data-online': n.online || busy,
-      'data-tone': busy ? 'busy' : undefined,
-      onClick: () => onSelect(n.id),
-    }
-  }
+  const ports = items.filter(n => n.kind === 'port' || n.kind === 'egress')
+  const services = items.filter(n => n.kind !== 'port' && n.kind !== 'egress')
+  const extraDomains = [...new Set(domains)].filter(d => !ports.some(n => n.domains?.includes(d)))
+  if (!services.length && !ports.length && !extraDomains.length) return null
+
   return (
-    <div className="service-layer">
-      <h3 className="tier-name">{cloud ? <Cloud size={16} /> : <Paintbrush size={15} />}{cloud ? t.fleet.cloudTier : t.fleet.studioTier}</h3>
-      <div className="min-w-0">
-        {tools.length > 0 && <div className="service-nodes">
-          {tools.map(n => {
-            const primary = n.id === route.target_id, backup = n.id === route.fallback_id
-            const service = 'kind' in n ? n : null
-            const Icon = n.id === 'drive' ? Triangle : n.id === 'tripo' ? Box : service?.kind === 'sandbox'
-              ? n.id === 'codex_cloud' ? Terminal : CodeXml
-              : service?.kind === 'images' ? Images : cloud ? Server : Paintbrush
-            const name = service ? displayProviderLabel(n.id, n.label, lang) : n.id === 'colab' ? 'Google Colab' : 'Google Flow'
-            return (
-              <button key={n.id} className="service-node" {...trigger(n)} title={name}
-                data-route={primary ? 'primary' : backup ? 'backup' : undefined}>
-                <span className="service-icon">{service ? <Icon size={18} /> : <StationIcon kind={n.id} />}<i /></span>
-                <span className="min-w-0">
-                  <span className="service-name truncate">{name}</span>
-                  <span className="service-state truncate">{primary ? t.fleet.service.primaryPrefix : backup ? t.fleet.service.backupPrefix : ''}{serviceState(n, t)}</span>
-                </span>
-              </button>
-            )
-          })}
-        </div>}
-        {(ports.length > 0 || extra.length > 0) && <div className="port-strip">
-          {ports.map(n => <button key={n.id} className="port-node" {...trigger(n)} title={n.label + ' · ' + serviceState(n, t)}>
-            {n.kind === 'port' ? <GitBranch size={12} /> : <Earth size={12} />}{n.label}
-            {!!n.domains?.length && <span className="project-domain truncate">{n.domains[0]}{n.domains.length > 1 && ' +' + (n.domains.length - 1)}</span>}
-          </button>)}
-          {extra.map(domain => <span key={domain} className="project-domain"><Earth size={12} /><span className="truncate">{domain}</span></span>)}
-        </div>}
+    <div className="star-ecosystem-shelf">
+      <span className="star-shelf-label">{t.starRing.ecosystemShelf}</span>
+      <div className="star-shelf-items">
+        {services.map(n => {
+          const Icon = n.id === 'drive' ? Triangle : n.id === 'tripo' ? Box : n.kind === 'images' ? Images : Paintbrush
+          const name = displayProviderLabel(n.id, n.label, lang)
+          return (
+            <button
+              key={n.id}
+              type="button"
+              className="star-shelf-chip"
+              data-node={n.id}
+              data-online={n.online}
+              aria-expanded={n.id === expanded}
+              onClick={() => onSelect(n.id)}
+              title={`${name} · ${serviceState(n, t)}`}
+            >
+              <Icon size={13} />
+              <span className="font-medium text-foreground">{name}</span>
+              <span className="text-muted-foreground">{serviceState(n, t)}</span>
+            </button>
+          )
+        })}
+
+        {ports.map(n => (
+          <button
+            key={n.id}
+            type="button"
+            className="star-shelf-chip"
+            data-node={n.id}
+            data-online={n.online}
+            aria-expanded={n.id === expanded}
+            onClick={() => onSelect(n.id)}
+            title={`${n.label} · ${serviceState(n, t)}`}
+          >
+            {n.kind === 'port' ? <GitBranch size={12} /> : <Earth size={12} />}
+            <span>{n.label}</span>
+            <span className="text-muted-foreground">{serviceState(n, t)}</span>
+            {Boolean(n.domains?.length) && (
+              <span className="project-domain truncate">
+                {n.domains?.[0]}{n.domains && n.domains.length > 1 ? ` +${n.domains.length - 1}` : ''}
+              </span>
+            )}
+          </button>
+        ))}
+
+        {extraDomains.map(domain => (
+          <span key={domain} className="project-domain">
+            <Earth size={12} />
+            <span className="truncate">{domain}</span>
+          </span>
+        ))}
       </div>
     </div>
   )
@@ -477,7 +912,7 @@ function NodeDetail({ node, fleet }: { node: Node; fleet: FleetSnapshot }) {
             : <Stat label={t.fleet.deviceDetail.desktop} value={node.locked == null ? '—' : node.locked ? t.fleet.deviceDetail.locked : t.fleet.deviceDetail.unlocked} />}
           {node.gpu && <>
             <Stat label={node.gpu.name} value={node.gpu.utilization_pct == null ? '—' : `${node.gpu.utilization_pct}%`} />
-            <Stat label={t.fleet.deviceDetail.vramFree} value={`${gb(node.gpu.free_gb)} / ${gb(node.gpu.total_gb)}`} />
+            <Stat label={node.gpu.free_gb != null ? t.fleet.deviceDetail.vramFree : 'VRAM'} value={`${gb(node.gpu.free_gb)} / ${gb(node.gpu.total_gb)}`} />
           </>}
           {node.disks.map(d => <Stat key={d.mount} label={t.fleet.deviceDetail.mountFree(d.mount)} value={`${gb(d.free_gb)} / ${gb(d.total_gb)}`} />)}
         </section>
@@ -503,78 +938,214 @@ function NodeDetail({ node, fleet }: { node: Node; fleet: FleetSnapshot }) {
   )
 }
 
-export const FleetPanel = memo(function FleetPanel({ fleet, workload, onChange, loading, failed }: {
-  fleet: FleetSnapshot | null; workload: Workload; onChange: (job: Workload) => void; loading: boolean; failed: boolean
+export const FleetPanel = memo(function FleetPanel({
+  fleet,
+  workload,
+  onChange,
+  loading,
+  failed,
+  projectName = null,
+}: {
+  fleet: FleetSnapshot | null
+  workload: Workload
+  onChange: (job: Workload) => void
+  loading: boolean
+  failed: boolean
+  projectName?: string | null
 }) {
   const { lang, t } = useI18n()
   const [expanded, setExpanded] = useState<string | null>(null)
+  const [dispatchNodeId, setDispatchNodeId] = useState<string | null>(null)
   const [auditOpen, setAuditOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   useDismiss(root, expanded != null, '.fleet-popover, [data-node]', () => setExpanded(null))
-  const toggle = (id: string) => setExpanded(cur => cur === id ? null : id)
-  const rank: Record<string, number> = { macbook: 1, mac_mini: 2, windows: 4 }
-  const devices = fleet?.devices.slice().sort((a, b) => (rank[a.role] ?? 3) - (rank[b.role] ?? 3)) ?? []
-  const providers: Provider[] = fleet ? [...fleet.pools, ...fleet.services] : []
-  const nodes = [...devices, ...providers]
-  const detail = (items: Node[]) => {
-    const node = items.find(n => n.id === expanded)
-    return node && fleet && <div className="fleet-popover" role="region" aria-label={t.fleet.detailAria(nameOf(node, lang))}>
-      <NodeDetail key={node.id} node={node} fleet={fleet} />
-    </div>
-  }
+
+  const toggleDetail = (id: string) => setExpanded(cur => cur === id ? null : id)
+  const toggleDispatch = (id: string) => setDispatchNodeId(cur => cur === id ? null : id)
+
+  const devices = useMemo(() => orderDevicesForMesh(fleet?.devices ?? []), [fleet?.devices])
+  const providers: Provider[] = useMemo(() => (fleet ? [...fleet.pools, ...fleet.services] : []), [fleet])
+  const nodes: Node[] = useMemo(() => [...devices, ...providers], [devices, providers])
+
+  const { leftBays, rightBays, shelfServices } = useMemo((): {
+    leftBays: Provider[]
+    rightBays: Provider[]
+    shelfServices: FleetService[]
+  } => {
+    if (!fleet) return { leftBays: [], rightBays: [], shelfServices: [] }
+    const cloudSet = new Set(fleet.layers.cloud)
+    const studioSet = new Set(fleet.layers.studio)
+    const left: Provider[] = []
+    const right: Provider[] = []
+    const shelf: FleetService[] = []
+
+    for (const p of providers) {
+      if (isProviderWorkbay(p)) {
+        if (studioSet.has(p.id) || p.id === 'flow' || p.id === 'codex_cloud') {
+          right.push(p)
+        } else if (cloudSet.has(p.id) || !studioSet.has(p.id)) {
+          left.push(p)
+        }
+      } else if ('kind' in p) {
+        shelf.push(p)
+      }
+    }
+    return { leftBays: left, rightBays: right, shelfServices: shelf }
+  }, [fleet, providers])
+
+  const leftBayIds = useMemo(() => new Set(leftBays.map(b => b.id)), [leftBays])
+  const rightBayIds = useMemo(() => new Set(rightBays.map(b => b.id)), [rightBays])
+
+  const expandedNode = nodes.find(n => n.id === expanded) ?? null
+  const dispatchNode = providers.find(p => p.id === dispatchNodeId) ?? null
   const job = jobIcons.find(([id]) => id === workload) ?? jobIcons[0]
   const Icon = job[1]
+
   return (
-    <section className="fleet-panel" aria-label={t.fleet.aria} aria-busy={loading}>
-      <div ref={root}>
-        <div className="fleet-tier" data-layer="personal">
-          <div className="fleet-main">
-            <div className="fleet-dispatch">
-              <h3 className="tier-name"><Laptop size={16} />{t.fleet.personal}</h3>
-              <SelectPopover
-                ariaLabel={t.fleet.workloadAria}
-                className="fleet-job"
-                value={workload}
-                icon={<Icon size={15} />}
-                options={jobIcons.map(([id]) => ({ value: id, label: formatWorkload(id, lang) }))}
-                onChange={val => {
-                  const next = jobIcons.find(([id]) => id === val)
-                  if (next) {
-                    setExpanded(null)
-                    onChange(next[0])
-                  }
-                }}
-              />
-              {failed ? <span role="alert">{t.fleet.probeFailed}</span> : !fleet || fleet.recommendation.workload !== workload
-                ? <span className="flex items-center gap-2 text-13 text-muted-foreground"><LoaderCircle size={15} className="animate-spin" />{t.fleet.probing}</span>
-                : <Decision fleet={fleet} nodes={nodes} />}
-            </div>
-            {fleet && !failed && devices.length > 0 && <div className="fleet-map">
-              <Tracks nodes={devices} route={fleet.recommendation} />
-              {devices.map(n => (
-                <Station key={n.id} node={n} primary={n.id === fleet.recommendation.target_id}
-                  backup={n.id === fleet.recommendation.fallback_id} open={n.id === expanded}
-                  onSelect={() => toggle(n.id)} />
-              ))}
-            </div>}
-            {fleet && <span className="fleet-observed">
-              {fleet.project_error && `${t.fleet.scanIncomplete} · `}{fleet.config_error && `${t.fleet.configError} · `}{fleet.cache_error && `${t.fleet.ledgerError} · `}
+    <section className="fleet-panel star-ring-panel" aria-label={t.fleet.aria} aria-busy={loading}>
+      <div ref={root} className="fleet-tier">
+        {/* Top Decision & Workload Control Bar */}
+        <div className="star-top-bar">
+          <SelectPopover
+            ariaLabel={t.fleet.workloadAria}
+            className="fleet-job"
+            value={workload}
+            icon={<Icon size={15} />}
+            options={jobIcons.map(([id]) => ({ value: id, label: formatWorkload(id, lang) }))}
+            onChange={val => {
+              const next = jobIcons.find(([id]) => id === val)
+              if (next) {
+                setExpanded(null)
+                onChange(next[0])
+              }
+            }}
+          />
+
+          <div className="min-w-0 flex-1">
+            {failed ? (
+              <span role="alert" className="text-13 text-destructive">{t.fleet.probeFailed}</span>
+            ) : !fleet || fleet.recommendation.workload !== workload ? (
+              <span className="inline-flex items-center gap-2 text-13 text-muted-foreground">
+                <LoaderCircle size={15} className="animate-spin" />{t.fleet.probing}
+              </span>
+            ) : (
+              <Decision fleet={fleet} nodes={nodes} />
+            )}
+          </div>
+
+          {fleet && (
+            <span className="star-observed">
+              {fleet.project_error && `${t.fleet.scanIncomplete} · `}
+              {fleet.config_error && `${t.fleet.configError} · `}
+              {fleet.cache_error && `${t.fleet.ledgerError} · `}
               {loading ? t.fleet.updating : formatClock(fleet.observed_ms)}
-            </span>}
-          </div>
-          {!failed && detail(devices)}
+            </span>
+          )}
         </div>
-        {fleet && !failed && (['cloud', 'studio'] as const).map(layer => {
-          const items = providers.filter(n => fleet.layers[layer].includes(n.id))
-          return items.length > 0 && <div key={layer} className="fleet-tier" data-layer={layer}>
-            <ServiceLayer layer={layer} nodes={items} route={fleet.recommendation} expanded={expanded} onSelect={toggle} domains={fleet.projects.flatMap(p => p.domains)} />
-            {detail(items)}
+
+        {/* R3-B Concentric Star-Ring Stage: Left Cloud Bays | Center Device Triangle | Right Studio Bays */}
+        {fleet && !failed && (
+          <div className="star-ring-grid">
+            {/* Left Column: Cloud Compute Workbays */}
+            <div className="star-workbay-col" data-layer="cloud">
+              <div className="star-col-head">
+                <span className="star-col-title"><Cloud size={14} />{t.starRing.leftBayTitle}</span>
+                <span className="star-col-sub">{t.starRing.leftBaySub}</span>
+              </div>
+              <div className="star-workbay-list">
+                {leftBays.map(bay => (
+                  <WorkbayCard
+                    key={bay.id}
+                    node={bay}
+                    primary={bay.id === fleet.recommendation.target_id}
+                    backup={bay.id === fleet.recommendation.fallback_id}
+                    detailOpen={bay.id === expanded}
+                    dispatchOpen={bay.id === dispatchNodeId}
+                    onToggleDetail={() => toggleDetail(bay.id)}
+                    onToggleDispatch={() => toggleDispatch(bay.id)}
+                  />
+                ))}
+              </div>
+            </div>
+
+            {/* Center Column: 2D Triangular Personal Device Mesh */}
+            <TriangleMesh
+              devices={devices}
+              route={fleet.recommendation}
+              leftBayIds={leftBayIds}
+              rightBayIds={rightBayIds}
+              expanded={expanded}
+              onSelect={toggleDetail}
+            />
+
+            {/* Right Column: Studio & Parallel Agent Workbays */}
+            <div className="star-workbay-col" data-layer="studio">
+              <div className="star-col-head">
+                <span className="star-col-title"><Paintbrush size={14} />{t.starRing.rightBayTitle}</span>
+                <span className="star-col-sub">{t.starRing.rightBaySub}</span>
+              </div>
+              <div className="star-workbay-list">
+                {rightBays.map(bay => (
+                  <WorkbayCard
+                    key={bay.id}
+                    node={bay}
+                    primary={bay.id === fleet.recommendation.target_id}
+                    backup={bay.id === fleet.recommendation.fallback_id}
+                    detailOpen={bay.id === expanded}
+                    dispatchOpen={bay.id === dispatchNodeId}
+                    onToggleDetail={() => toggleDetail(bay.id)}
+                    onToggleDispatch={() => toggleDispatch(bay.id)}
+                  />
+                ))}
+              </div>
+            </div>
           </div>
-        })}
+        )}
+
+        {/* Inline 1-Click Cloud Dispatch Guide Bar */}
+        {fleet && !failed && dispatchNode && (
+          <DispatchGuideBar
+            node={dispatchNode}
+            workload={workload}
+            projectName={projectName}
+            onClose={() => setDispatchNodeId(null)}
+          />
+        )}
+
+        {/* Ecosystem & Egress Shelf (Drive, Tripo, Nano Banana, GitHub, Egress Domains) */}
+        {fleet && !failed && (
+          <EcosystemShelf
+            items={shelfServices}
+            domains={fleet.projects.flatMap(p => p.domains)}
+            expanded={expanded}
+            onSelect={toggleDetail}
+          />
+        )}
+
+        {/* Node Detail Popover */}
+        {!failed && expandedNode && fleet && (
+          <div className="fleet-popover" role="region" aria-label={t.fleet.detailAria(nameOf(expandedNode, lang))}>
+            <NodeDetail key={expandedNode.id} node={expandedNode} fleet={fleet} />
+          </div>
+        )}
       </div>
-      {fleet && <PromptRow key={fleet.observed_ms} prompt={fleet.cleanup_prompt} bytes={fleet.reclaim_bytes} complete={fleet.inventory_complete} onAudit={() => setAuditOpen(true)} />}
-      {auditOpen && <StorageAuditModal devices={devices.filter(d => d.os === 'macos' && d.online)
-        .map(d => ({ id: d.id, name: nameOf(d, lang), local: d.local }))} onClose={() => setAuditOpen(false)} />}
+
+      {fleet && (
+        <PromptRow
+          key={fleet.observed_ms}
+          prompt={fleet.cleanup_prompt}
+          bytes={fleet.reclaim_bytes}
+          complete={fleet.inventory_complete}
+          onAudit={() => setAuditOpen(true)}
+        />
+      )}
+      {auditOpen && (
+        <StorageAuditModal
+          devices={devices.filter(d => d.os === 'macos' && d.online)
+            .map(d => ({ id: d.id, name: nameOf(d, lang), local: d.local }))}
+          onClose={() => setAuditOpen(false)}
+        />
+      )}
     </section>
   )
 })

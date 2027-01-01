@@ -88,6 +88,7 @@ export function OnboardingWizard({ setup, onCompleted, onClose }: OnboardingWiza
     <dialog ref={modal} aria-labelledby="setup-title" className="setup-dialog"
       onClick={event => { if (event.target === modal.current) onClose() }}
       onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
         if (event.key === 'Escape' && modal.current?.querySelector('[role=listbox]')) event.preventDefault()
       }}
       onCancel={event => { event.preventDefault(); onClose() }}>

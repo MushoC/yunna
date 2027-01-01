@@ -495,7 +495,7 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
             }}
             aria-label={t.events.searchAria}
             placeholder={t.events.searchPlaceholder}
-            className="w-full rounded-md border border-border bg-background py-1.5 pl-8 pr-8 text-12 text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+            className="w-full rounded-md border border-border bg-background py-1.5 pl-8 pr-8 text-12 text-foreground placeholder:text-muted-foreground focus:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
           {searchResults !== null && (
             <button
@@ -681,13 +681,15 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
                       </button>
                     )}
 
-                    <div className="space-y-1.5">
+                    <div className="divide-y divide-border/60 border-t border-border/60">
                       {visibleSteps.map((step, idx) => (
                         <DetailedStepCard
                           key={step.event_id}
                           ev={step}
                           stepNumber={hiddenCount + idx + 1}
                           totalSteps={group.steps.length}
+                          groupPrimaryModel={group.primaryModel}
+                          groupPrimaryHost={group.hosts.length === 1 ? group.hosts[0] : null}
                           open={expandedStepId === step.event_id}
                           onToggle={setExpandedStepId}
                         />
@@ -714,12 +716,16 @@ const DetailedStepCard = memo(function DetailedStepCard({
   ev,
   stepNumber,
   totalSteps,
+  groupPrimaryModel = null,
+  groupPrimaryHost = null,
   open,
   onToggle,
 }: {
   ev: TraceEventRow
   stepNumber: number
   totalSteps: number
+  groupPrimaryModel?: string | null
+  groupPrimaryHost?: string | null
   open: boolean
   onToggle: (id: string | null) => void
 }) {
@@ -729,6 +735,8 @@ const DetailedStepCard = memo(function DetailedStepCard({
   const detail = useMemo(() => humanizeStepDetail(ev, attrs, lang, t, true), [ev, attrs, lang, t])
   const model = ev.model || ev.session_model
   const vendor = inferVendorLabel(ev.provider, model, ev.source_app, lang)
+  const showStepModel = Boolean(model && model !== groupPrimaryModel)
+  const showStepHost = Boolean(ev.origin_host && ev.origin_host !== groupPrimaryHost)
   const cost = (typeof ev.cost_usd === 'number' && ev.cost_usd > 0) ? ev.cost_usd : (ev.est_cost_usd ?? null)
   const isSub = ev.billing_source !== 'api'
   const hasUsage = Boolean(ev.tokens_in || ev.tokens_out || ev.tokens_cache_rd || ev.tokens_cache_wr || ev.duration_ms || cost)
@@ -744,12 +752,12 @@ const DetailedStepCard = memo(function DetailedStepCard({
           : 'text-muted-foreground'
 
   return (
-    <div className={`rounded-lg border transition-colors ${open ? 'border-primary/60 bg-card' : 'border-border/70 bg-card/65 hover:bg-card'}`}>
+    <div className={`transition-colors ${open ? 'bg-card/85' : 'hover:bg-card/55'}`}>
       <button
         type="button"
         aria-expanded={open}
         onClick={() => onToggle(open ? null : ev.event_id)}
-        className="flex w-full min-w-0 flex-col gap-1 px-3 py-2 text-left text-12"
+        className="flex w-full min-w-0 flex-col gap-1 px-2 py-2.5 text-left text-12"
       >
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
@@ -769,11 +777,13 @@ const DetailedStepCard = memo(function DetailedStepCard({
             )}
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2 font-mono text-11 tabular-nums text-muted-foreground">
-            <span>{vendor}</span>
-            {model && <span className="text-foreground/90">{singleLine(model, 36)}</span>}
-            {ev.origin_host && <span className="rounded bg-secondary px-1.5 py-0.5 text-10">{ev.origin_host}</span>}
-          </div>
+          {(showStepModel || showStepHost) && (
+            <div className="flex shrink-0 flex-wrap items-center gap-2 font-mono text-11 tabular-nums text-muted-foreground">
+              {showStepModel && <span>{vendor}</span>}
+              {showStepModel && model && <span className="text-foreground/90">{singleLine(model, 36)}</span>}
+              {showStepHost && ev.origin_host && <span className="rounded bg-secondary px-1.5 py-0.5 text-10">{ev.origin_host}</span>}
+            </div>
+          )}
         </div>
 
         <div className="min-w-0 truncate pl-5 text-12 text-foreground" title={detail}>

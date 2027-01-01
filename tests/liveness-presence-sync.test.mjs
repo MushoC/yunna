@@ -18,6 +18,7 @@ import {
   queryLivenessSignals,
 } from '../server/projections/liveness.mjs'
 import { createSseHub } from '../server/sse-hub.mjs'
+import { subscribeLiveStream } from '../src/lib/stream-client.ts'
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
@@ -316,4 +317,72 @@ test('realtimeSync relays Spoke writes to Hub and Hub writes back to Spoke witho
     spoke.hostDb.db.prepare("SELECT session_id FROM sessions_view WHERE session_id = 'sess-rt-hub'").get(),
     'Hub write must trigger Spoke pull via reverse SSE stream watcher',
   )
+})
+
+test('stream-client watchdog reconnects zombie SSE connections and triggers onResync on resync.required', () => {
+  const sources = []
+  class WatchdogEventSource {
+    constructor(url) {
+      this.url = url
+      this.closed = false
+      this.listeners = new Map()
+      this.onopen = null
+      this.onerror = null
+      sources.push(this)
+    }
+    addEventListener(name, fn) { this.listeners.set(name, fn) }
+    close() { this.closed = true }
+    emit(name, data, lastEventId = '') { this.listeners.get(name)?.({ data, lastEventId }) }
+  }
+  const timers = new Map()
+  let nextId = 1
+  const fakeWin = {
+    setTimeout(fn, ms) {
+      const id = nextId++
+      timers.set(id, { fn, ms })
+      return id
+    },
+    clearTimeout(id) { timers.delete(id) },
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const saved = { EventSource: globalThis.EventSource, window: globalThis.window }
+  globalThis.EventSource = WatchdogEventSource
+  globalThis.window = fakeWin
+  try {
+    const states = []
+    let resyncCount = 0
+    const unsub = subscribeLiveStream(() => {}, ok => states.push(ok), {
+      watchdogMs: 10_000,
+      onResync: () => { resyncCount += 1 },
+    })
+    assert.equal(sources.length, 1)
+    sources[0].onopen()
+    assert.deepEqual(states, [true])
+    assert.equal(timers.size, 1, 'watchdog timer armed on open')
+
+    // Server emits resync.required -> client invokes onResync
+    sources[0].emit('resync.required', JSON.stringify({ last_id: 5, latest_id: 300 }))
+    assert.equal(resyncCount, 1)
+
+    // Simulate watchdog timeout firing (35s silence / half-open TCP)
+    const [wdId, wdTimer] = [...timers.entries()][0]
+    timers.delete(wdId)
+    wdTimer.fn()
+    assert.equal(sources[0].closed, true, 'zombie EventSource closed by watchdog')
+    assert.deepEqual(states, [true, false])
+    assert.equal(timers.size, 1, 'reconnect timer scheduled')
+
+    // Fire reconnect timer -> opens fresh EventSource
+    const [rcId, rcTimer] = [...timers.entries()][0]
+    timers.delete(rcId)
+    rcTimer.fn()
+    assert.equal(sources.length, 2)
+
+    unsub()
+    assert.equal(timers.size, 0, 'all timers cleared on unmount')
+  } finally {
+    globalThis.EventSource = saved.EventSource
+    globalThis.window = saved.window
+  }
 })

@@ -3,8 +3,18 @@
 
 import {
   API_PATHS,
+  SSE_CONNECTED_EVENT_NAME,
+  SSE_HEARTBEAT_EVENT_NAME,
+  SSE_RESYNC_EVENT_NAME,
   SSE_TRACE_EVENT_NAME,
-  type StorageAudit, type StorageTotals,
+  type CausalState,
+  type LedgerCompactResponse,
+  type LedgerStatusResponse,
+  type PresenceMood,
+  type PresenceSnapshot,
+  type RetentionMode,
+  type StorageAudit,
+  type StorageTotals,
   assertRouteResponse,
   isRecord,
   isTraceEventEnvelope,
@@ -13,6 +23,15 @@ import {
   sessionTopicLinkPath,
 } from '../../server/contracts/api-contract.mjs'
 import type { Locale } from './locale.ts'
+
+export type {
+  CausalState,
+  LedgerCompactResponse,
+  LedgerStatusResponse,
+  PresenceMood,
+  PresenceSnapshot,
+  RetentionMode,
+}
 
 export type PageId = 'board' | 'events' | 'usage' | 'sync' | 'settings'
 
@@ -80,6 +99,10 @@ export interface YunnaConfigResponse {
     api_proxy: {
       enabled: boolean
     }
+    retention?: {
+      mode: RetentionMode
+      hot_days: number
+    }
   }
   collectors: CollectorInfo[]
 }
@@ -92,6 +115,13 @@ export interface WaveformBucket {
   by_tool: Record<string, number>
 }
 
+export interface CacheBustInfo {
+  prev_hit_rate: number
+  curr_hit_rate: number
+  drop_pp: number
+  ts_ms: number
+}
+
 export interface TopicSlice {
   session_id: string
   parent_session_id: string | null
@@ -100,6 +130,10 @@ export interface TopicSlice {
   source_app: string
   origin_host: string
   state: 'active' | 'idle' | 'error' | 'archived'
+  causal_state?: CausalState
+  freshness_phi?: number
+  cache_bust?: CacheBustInfo | null
+  teleport_cmd?: string
   first_event_ms: number
   last_event_ms: number
   tokens_in?: number
@@ -118,6 +152,10 @@ export interface BoardTopic {
   project_id: string | null
   cwd: string | null
   state: 'active' | 'idle' | 'error' | 'archived'
+  causal_state?: CausalState
+  freshness_phi?: number
+  cache_bust?: CacheBustInfo | null
+  teleport_cmd?: string
   session_count: number
   cross_device: boolean
   cross_tool: boolean
@@ -477,6 +515,13 @@ function isTraceEventRow(value: unknown): value is TraceEventRow {
 }
 
 export const yunnaApi = {
+  getPresence: () => apiJson<PresenceSnapshot>('presence', API_PATHS.presence),
+  getLedgerStatus: () => apiJson<LedgerStatusResponse>('ledger.status', API_PATHS.ledgerStatus),
+  compactLedger: (body: { mode?: RetentionMode; hot_days?: number; persist_mode?: boolean; vacuum?: boolean } = {}) =>
+    apiJson<LedgerCompactResponse>('ledger.compact', API_PATHS.ledgerCompact, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   getRelease: () => apiJson<ReleaseStatus>('upgrade.status', API_PATHS.upgrade),
   installRelease: (version: string) => apiJson<{ ok: boolean; code: string }>('upgrade.install', API_PATHS.upgrade, {
     method: 'POST', body: JSON.stringify({ version }),
@@ -599,29 +644,89 @@ export function batchTraceEvents(publish: (rows: TraceEventRow[]) => void) {
   }
 }
 
+export interface LiveStreamOptions {
+  watchdogMs?: number
+  onResync?: () => void
+}
+
 export function subscribeLiveStream(
   onTraceEvent: (ev: TraceEventRow) => void,
   onStateChange?: (connected: boolean) => void,
+  options?: LiveStreamOptions,
 ): () => void {
   let closed = false
   let es: EventSource | null = null
   let retryTimer: number | null = null
+  let watchdogTimer: number | null = null
+  let retryDelayMs = 3000
+  let lastFrameMs = Date.now()
+  let isConnected = false
   // 出错后会新建 EventSource，浏览器自带的 Last-Event-ID 随之丢失：自己记住游标，重连时让服务端补发断线窗口
   let lastEventId = ''
 
+  const watchdogMs = options ? Math.max(5_000, options.watchdogMs ?? 35_000) : 0
+
+  const clearWatchdog = () => {
+    if (watchdogTimer !== null) {
+      window.clearTimeout(watchdogTimer)
+      watchdogTimer = null
+    }
+  }
+
+  const clearRetry = () => {
+    if (retryTimer !== null) {
+      window.clearTimeout(retryTimer)
+      retryTimer = null
+    }
+  }
+
+  const scheduleReconnect = (delayMs: number) => {
+    if (closed) return
+    clearWatchdog()
+    clearRetry()
+    retryTimer = window.setTimeout(connect, delayMs)
+  }
+
+  const armWatchdog = () => {
+    lastFrameMs = Date.now()
+    if (!watchdogMs || closed) return
+    clearWatchdog()
+    watchdogTimer = window.setTimeout(() => {
+      watchdogTimer = null
+      if (closed) return
+      isConnected = false
+      onStateChange?.(false)
+      es?.close()
+      scheduleReconnect(Math.min(15_000, retryDelayMs))
+      retryDelayMs = Math.min(15_000, Math.round(retryDelayMs * 1.8))
+    }, watchdogMs)
+  }
+
   const connect = () => {
     if (closed) return
+    clearRetry()
+    clearWatchdog()
     const resume = lastEventId ? `&last_event_id=${encodeURIComponent(lastEventId)}` : ''
     es = new EventSource(`${API_PATHS.stream}?views=all${resume}`)
-    es.onopen = () => onStateChange?.(true)
+    es.onopen = () => {
+      isConnected = true
+      retryDelayMs = options ? 1200 : 3000
+      armWatchdog()
+      onStateChange?.(true)
+    }
     es.onerror = () => {
+      isConnected = false
+      clearWatchdog()
       onStateChange?.(false)
       es?.close()
       if (!closed) {
-        retryTimer = window.setTimeout(connect, 3000)
+        const delayMs = options ? retryDelayMs : 3000
+        if (options) retryDelayMs = Math.min(15_000, Math.round(retryDelayMs * 1.8))
+        retryTimer = window.setTimeout(connect, delayMs)
       }
     }
     es.addEventListener(SSE_TRACE_EVENT_NAME, (msg: MessageEvent) => {
+      armWatchdog()
       if (msg.lastEventId) lastEventId = msg.lastEventId
       try {
         const parsed: unknown = JSON.parse(String(msg.data))
@@ -631,12 +736,54 @@ export function subscribeLiveStream(
         console.warn('[yunna-sse] ignored malformed frame', parseErr)
       }
     })
+    if (options) {
+      es.addEventListener(SSE_CONNECTED_EVENT_NAME, () => {
+        armWatchdog()
+      })
+      es.addEventListener(SSE_HEARTBEAT_EVENT_NAME, () => {
+        armWatchdog()
+      })
+      es.addEventListener(SSE_RESYNC_EVENT_NAME, () => {
+        armWatchdog()
+        options.onResync?.()
+      })
+    }
+  }
+
+  const handleWake = () => {
+    if (closed) return
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    const stale = watchdogMs > 0 && Date.now() - lastFrameMs > watchdogMs
+    if (!isConnected || stale) {
+      es?.close()
+      retryDelayMs = 1000
+      connect()
+      options?.onResync?.()
+    }
+  }
+
+  if (options) {
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', handleWake)
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('online', handleWake)
+    }
   }
 
   connect()
   return () => {
     closed = true
-    if (retryTimer !== null) window.clearTimeout(retryTimer)
+    clearWatchdog()
+    clearRetry()
+    if (options) {
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', handleWake)
+      }
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('online', handleWake)
+      }
+    }
     es?.close()
   }
 }

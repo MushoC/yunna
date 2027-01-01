@@ -10,8 +10,10 @@ import { UNASSIGNED, type ProjectIndex, type Scope } from '../lib/topic-filters'
 import { isPoolBusy } from './FleetPanel'
 import { HandoffButton } from './HandoffButton'
 import { LedgerPair } from './VendorMark'
+import { WaterCanvas } from './WaterCanvas'
 
 export interface EventFocus { session_id: string; title: string; until_ms: number | null } // null: up to now
+export type FlowZoomTier = 'macro' | 'mid' | 'micro'
 
 const NO_TIMELINE: SessionTimeline = { segments: {}, flow: {} }
 const paint = (color: string): CSSProperties & Record<'--tool', string> => ({ '--tool': color })
@@ -71,15 +73,30 @@ interface ProjectFlowProps {
   onGeek: (on: boolean) => void
   onTopic: (topicId: string) => void
   onShowEvents: (focus: EventFocus) => void
+  pulseKey?: string | number | null
 }
 
-export const ProjectFlow = memo(function ProjectFlow({ board, topics, search, fleet, index, scope, onScope, geek, onGeek, onTopic, onShowEvents }: ProjectFlowProps) {
+export const ProjectFlow = memo(function ProjectFlow({ board, topics, search, fleet, index, scope, onScope, geek, onGeek, onTopic, onShowEvents, pulseKey = null }: ProjectFlowProps) {
   const { lang, t } = useI18n()
   const [now, setNow] = useState(Date.now)
   const [body, setBody] = useState(0)
   const [pages, setPages] = useState(1)
   const [allRows, setAllRows] = useState(false)
+  const [macroMode, setMacroMode] = useState(false)
   const [picked, setPicked] = useState<{ id: string; until_ms: number | null } | null>(null)
+  const zoomTier: FlowZoomTier = geek ? 'micro' : macroMode ? 'macro' : 'mid'
+  const selectZoomTier = (tier: FlowZoomTier) => {
+    if (tier === 'micro') {
+      setMacroMode(false)
+      if (!geek) onGeek(true)
+    } else if (tier === 'macro') {
+      setMacroMode(true)
+      if (geek) onGeek(false)
+    } else {
+      setMacroMode(false)
+      if (geek) onGeek(false)
+    }
+  }
   const card = useRef<HTMLElement>(null)
   const plot = useRef<HTMLDivElement>(null)
   const followNow = useRef(true)
@@ -151,7 +168,7 @@ export const ProjectFlow = memo(function ProjectFlow({ board, topics, search, fl
     if (task.topic) onTopic(task.topic)
   }
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.nativeEvent.isComposing || !order.length) return
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || !order.length) return
     const at = order.findIndex(c => c.task.id === reachable?.task.id)
     const next = e.key === 'ArrowRight' ? Math.min(order.length - 1, at + 1) : e.key === 'ArrowLeft' ? Math.max(0, at - 1)
       : e.key === 'Home' ? 0 : e.key === 'End' ? order.length - 1 : null
@@ -165,8 +182,32 @@ export const ProjectFlow = memo(function ProjectFlow({ board, topics, search, fl
   const tools = [...new Map([...flow.capsules].sort((a, b) => Number(!a.task.topic) - Number(!b.task.topic))
     .map(c => [c.task.topic ? c.task.tool : t.flow.computeJob, c.task.color]))]
   const scopeLabel = scope.project ? displayProject(index.options.get(scope.project)?.name, lang) : t.flow.allProjects
+  const isDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+  const horizonBands = useMemo(() => {
+    if (zoomTier !== 'macro') return []
+    const BINS = 48
+    const spanMs = Math.max(1, now - sinceMs)
+    return lanes.map(lane => {
+      const bins = new Float64Array(BINS)
+      let totalTasks = 0
+      for (const row of lane.rows) {
+        for (const task of row.tasks) {
+          totalTasks += 1
+          for (const run of task.runs) {
+            const s = Math.max(0, Math.min(BINS - 1, Math.floor(((run.start_ms - sinceMs) / spanMs) * BINS)))
+            const e = Math.max(s, Math.min(BINS - 1, Math.floor(((run.end_ms - sinceMs) / spanMs) * BINS)))
+            for (let b = s; b <= e; b += 1) bins[b] += 1
+          }
+        }
+      }
+      let peak = 1
+      for (let b = 0; b < BINS; b += 1) if (bins[b] > peak) peak = bins[b]
+      return { lane, bins: Array.from(bins), peak, totalTasks }
+    })
+  }, [zoomTier, lanes, sinceMs, now])
+
   return (
-    <section ref={card} className="flow-card" data-geek={geek} data-stacked={stacked} aria-label={t.flow.title}>
+    <section ref={card} className="flow-card" data-geek={geek} data-zoom={zoomTier} data-stacked={stacked} aria-label={t.flow.title}>
       <header className="flow-head">
         <h2>{t.flow.title}</h2>
         <span className="truncate">{scopeLabel}</span>
@@ -177,10 +218,60 @@ export const ProjectFlow = memo(function ProjectFlow({ board, topics, search, fl
           <span><svg width="12" height="12"><path d="M6 0L4 4L8 7L6 12" /></svg>{t.flow.idleGap}</span>
           <span><svg width="12" height="12"><path d="M6 1V11" /></svg>{t.flow.compaction}</span>
         </span>}
-        <GeekSwitch on={geek} onChange={onGeek} />
+        <div className="flow-zoom-switch" role="group" aria-label={t.zoom.aria}>
+          {([
+            ['macro', t.zoom.macro],
+            ['mid', t.zoom.mid],
+            ['micro', t.zoom.micro],
+          ] as const).map(([tierId, tierLabel]) => (
+            <button
+              key={tierId}
+              type="button"
+              aria-pressed={zoomTier === tierId}
+              onClick={() => selectZoomTier(tierId)}
+            >
+              {tierLabel}
+            </button>
+          ))}
+        </div>
       </header>
 
+      {zoomTier === 'macro' ? (
+        <div className="flow-horizon-list" title={t.zoom.macroHint}>
+          {horizonBands.map(({ lane, bins, peak, totalTasks }) => {
+            const laneLabel = lane.id === CLOUD ? t.flow.cloud : lane.label
+            const midCut = Math.max(1, peak * 0.5)
+            return (
+              <button
+                key={lane.id}
+                type="button"
+                className="flow-horizon-row"
+                onClick={() => selectZoomTier('mid')}
+              >
+                <span className="flow-horizon-label">
+                  <i className="flow-dot" data-online={lane.device?.online} data-taken={lane.device?.state === 'owner_gaming_or_active'} />
+                  <strong className="truncate">{laneLabel}</strong>
+                  <small className="font-mono text-10 text-muted-foreground">{totalTasks}</small>
+                </span>
+                <span className="flow-horizon-strip" aria-hidden="true">
+                  {bins.map((val, idx) => {
+                    const basePct = Math.min(100, (Math.min(val, midCut) / midCut) * 100)
+                    const overPct = val > midCut ? Math.min(100, ((val - midCut) / midCut) * 100) : 0
+                    return (
+                      <span key={idx} className="flow-horizon-bin">
+                        {basePct > 0 && <i className="horizon-band-1" style={{ height: `${Math.max(16, basePct)}%` }} />}
+                        {overPct > 0 && <i className="horizon-band-2" style={{ height: `${Math.max(16, overPct)}%` }} />}
+                      </span>
+                    )
+                  })}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      ) : (
       <div className="flow-body" style={sized(flow.height, left)}>
+        <WaterCanvas pulseKey={pulseKey ?? picked?.id ?? null} dark={isDark} />
         {flow.bands.map(({ lane, y, height, rows, hidden }) => {
           const laneLabel = lane.id === CLOUD ? t.flow.cloud : lane.label
           return (
@@ -231,6 +322,7 @@ export const ProjectFlow = memo(function ProjectFlow({ board, topics, search, fl
           setPages(p => p * 2)
         }}><ChevronLeft size={13} />{t.flow.older(older)}</button>}
       </div>
+      )}
 
       {clouds.length > 0 && !scope.host && <div className="flow-cloud">
         <strong>{!flow.bands.some(b => b.lane.id === CLOUD) && t.flow.cloud}</strong>

@@ -2,6 +2,7 @@ import { memo } from 'react'
 import { Check, Globe, Moon, SlidersHorizontal, Sun } from 'lucide-react'
 import { useI18n, type Locale } from '../lib/i18n'
 import { GeekSwitch } from './ProjectFlow'
+import { LedgerRetentionBar } from './LivenessControls'
 
 interface SettingsPageProps {
   dark: boolean
@@ -118,6 +119,9 @@ export const SettingsPage = memo(function SettingsPage({
         </div>
         <GeekSwitch on={geek} onChange={onGeek} label={t.settings.geekLabel} />
       </section>
+
+      {/* 2B / 2A Ledger Retention & Zstd Compaction */}
+      <LedgerRetentionBar variant="card" />
 
       {/* Sources & Instance Info */}
       <section className="rounded-lg border border-border bg-card p-5 space-y-4">

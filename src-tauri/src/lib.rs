@@ -241,10 +241,42 @@ fn ensure_daemon(app: &AppHandle, port: u16) -> Option<Child> {
 }
 
 pub fn format_tray_summaries(health_ok: bool, port: u16, fleet: Option<&Value>, board: Option<&Value>) -> (String, String, String) {
-    let status = if health_ok {
-        format!("● Yunna 在线 · 127.0.0.1:{port}")
-    } else {
+    format_tray_summaries_with_presence(health_ok, port, fleet, board, None)
+}
+
+pub fn format_tray_summaries_with_presence(
+    health_ok: bool,
+    port: u16,
+    fleet: Option<&Value>,
+    board: Option<&Value>,
+    presence: Option<&Value>,
+) -> (String, String, String) {
+    let status = if !health_ok {
         format!("○ Yunna 未就绪 · 127.0.0.1:{port}")
+    } else if let Some(p) = presence {
+        let running = p.get("active_agents").and_then(Value::as_u64).unwrap_or(0);
+        let awaiting = p.get("awaiting_owner").and_then(Value::as_u64).unwrap_or(0);
+        let long_c = p.get("long_compute").and_then(Value::as_u64).unwrap_or(0);
+        let interrupted = p.get("interrupted").and_then(Value::as_u64).unwrap_or(0);
+        if interrupted > 0 {
+            format!("⚠ Yunna · {interrupted} 异常中断 · {running} 执行中")
+        } else if running > 0 || awaiting > 0 || long_c > 0 {
+            let mut parts = Vec::new();
+            if running > 0 {
+                parts.push(format!("{running} 执行中"));
+            }
+            if long_c > 0 {
+                parts.push(format!("{long_c} 长任务"));
+            }
+            if awaiting > 0 {
+                parts.push(format!("{awaiting} 等拍板"));
+            }
+            format!("● Yunna 在线 · {}", parts.join(" · "))
+        } else {
+            format!("● Yunna 在线 · 127.0.0.1:{port}")
+        }
+    } else {
+        format!("● Yunna 在线 · 127.0.0.1:{port}")
     };
 
     let compute = fleet
@@ -316,9 +348,10 @@ fn spawn_tray_poller(
             seen = *seq;
             drop(seq);
             let ok = is_yunna_healthy(port);
+            let presence = ok.then(|| loopback_get_json(port, "/api/v1/presence", 1200)).flatten();
             let board = ok.then(|| loopback_get_json(port, "/api/v1/board/summary?window_hours=24", 2000)).flatten();
             let paint = |fleet: Option<&Value>| {
-                let (s, c, u) = format_tray_summaries(ok, port, fleet, board.as_ref());
+                let (s, c, u) = format_tray_summaries_with_presence(ok, port, fleet, board.as_ref(), presence.as_ref());
                 let _ = status_item.set_text(s);
                 let _ = compute_item.set_text(c);
                 let _ = usage_item.set_text(u);
@@ -421,6 +454,7 @@ fn hang_tray(app: &App, port: u16, wake: Arc<(Mutex<u64>, Condvar)>) -> tauri::R
         .item(&usage_item)
         .separator()
         .text("show", "打开主看板")
+        .text("teleport", "打开瞬移舱 (⌥Y)")
         .text("refresh", "立即刷新状态")
         .text("browser", "在浏览器中打开")
         .separator()
@@ -435,6 +469,7 @@ fn hang_tray(app: &App, port: u16, wake: Arc<(Mutex<u64>, Condvar)>) -> tauri::R
         .show_menu_on_left_click(true)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "show" => show_main(app),
+            "teleport" => open_in_browser(format!("http://127.0.0.1:{port}/?hud=1")),
             "refresh" => app.state::<Shell>().nudge_refresh(),
             "browser" => open_in_browser(format!("http://127.0.0.1:{port}/")),
             "quit" => app.exit(0),
@@ -524,5 +559,15 @@ mod tests {
         assert_eq!(s, "● Yunna 在线 · 127.0.0.1:18900");
         assert_eq!(c, "算力首选：RenderBox");
         assert_eq!(u, "近 24h：订阅折算 $42.50 · 128.4M Token");
+
+        let presence = json!({
+            "active_agents": 2,
+            "awaiting_owner": 1,
+            "long_compute": 0,
+            "interrupted": 0,
+            "mood": "focused"
+        });
+        let (sp, _, _) = format_tray_summaries_with_presence(true, 18900, Some(&fleet), Some(&board), Some(&presence));
+        assert_eq!(sp, "● Yunna 在线 · 2 执行中 · 1 等拍板");
     }
 }
