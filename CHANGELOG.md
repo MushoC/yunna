@@ -2,6 +2,14 @@
 
 All notable changes to Yunna are listed here.
 
+## [0.3.0] - 2026-12-31
+
+### What's New
+- **Path-interned Zstd ledger & dual retention modes (`2B` / `2A`)**: Schema v5 packs step attributes and raw payloads with Node.js built-in Zstd + a deduplicated `source_files` dictionary while permanently preserving all token/spend rows, daily & session rollups, topic anchors, and sync watermarks. Switch between `2B` (`ledger_only`, default) and `2A` (`cold_archive`, exporting `>30d` non-billing step rows to monthly `.jsonl.zst` bundles searchable via Recall MCP).
+- **Single-daemon Recall MCP socket proxy**: `yunna-recall-mcp` proxies JSON-RPC over the local daemon's `recall.sock` / Named Pipe so multiple MCP clients share one SQLite and fleet cache, falling back transparently to read-only direct access when offline.
+- **Concentric Star-Ring Fleet (`R3-B`) & 3-Tier Project Flow (`R2-A`)**: 2D triangular personal device mesh flanked by cloud compute and studio workbays with explicit 0-burn standby slots and inline dispatch prompts/CLIs; 3-tier semantic zoom (`Horizon` density, `Transit` capsules with toggleable damped shallow-water ripples, and `Steps` context ridges/compaction cliffs); de-boxed master-detail attribution.
+- **5-state causal liveness, Teleport HUD & live menu-bar presence**: Causal session lamps (`running`, `awaiting_owner`, `long_compute`, `interrupted`, `idle`) with $\varphi$-accrual hollowing, prompt cache-bust badges (`>40pp` drop), `⌥Y` / `⌘⇧Y` Teleport HUD with IME guards, named SSE heartbeats, sub-second event-driven Hub/Spoke delta sync, and live Tauri tray counts via `/api/v1/presence`.
+
 ## [0.2.2] - 2026-12-30
 
 ### Bug Fixes
