@@ -14,6 +14,7 @@ const AWAITING_WINDOW_MS = 20 * 60_000
 const INTERRUPTED_MIN_ORPHAN_MS = 45_000
 const INTERRUPTED_MAX_MS = 30 * 60_000
 const CACHE_BUST_LOOKBACK_MS = 6 * 3_600_000
+const SIGNAL_CHUNK_SIZE = 400
 
 const AGENT_APP_TO_FAMILY = Object.freeze({
   claude_code: 'claude',
@@ -28,12 +29,12 @@ const AGENT_APP_TO_FAMILY = Object.freeze({
 })
 
 const PROCESS_PATTERNS = [
-  { family: 'claude', re: /(?:^|[\\/\s])claude(?:\s|$)/i },
-  { family: 'codex', re: /(?:^|[\\/\s])codex(?:\s|$)/i },
-  { family: 'antigravity', re: /antigravity|language_server_macos|agy(?:\s|$)/i },
-  { family: 'gemini', re: /(?:^|[\\/\s])gemini(?:\s|$)/i },
-  { family: 'kimi', re: /(?:^|[\\/\s])kimi(?:\s|$)/i },
-  { family: 'pi', re: /(?:^|[\\/\s])pi(?:\s|$)/i },
+  { family: 'claude', re: /(?:^|[\\/\s"])claude(?:\.exe)?(?:["\s]|$)/i },
+  { family: 'codex', re: /(?:^|[\\/\s"])codex(?:\.exe)?(?:["\s]|$)/i },
+  { family: 'antigravity', re: /antigravity|language_server_(?:macos|windows|linux)|(?:^|[\\/\s"])agy(?:\.exe)?(?:["\s]|$)/i },
+  { family: 'gemini', re: /(?:^|[\\/\s"])gemini(?:\.exe)?(?:["\s]|$)/i },
+  { family: 'kimi', re: /(?:^|[\\/\s"])kimi(?:\.exe)?(?:["\s]|$)/i },
+  { family: 'pi', re: /(?:^|[\\/\s"])pi(?:\.exe)?(?:["\s]|$)/i },
 ]
 
 let cachedProcessSnapshot = {
@@ -94,8 +95,8 @@ export async function refreshAgentProcesses({ nowMs = Date.now(), force = false,
           })
       cachedProcessSnapshot = parsePsOutputForAgents(stdout, nowMs)
     } catch (err) {
-      if (err?.code !== 'ENOENT') {
-        // Keep ready=false on restricted sandboxes so we never falsely mark sessions as crashed.
+      const code = err && 'code' in err ? err.code : undefined
+      if (code !== 'ENOENT') {
         cachedProcessSnapshot = {
           ready: false,
           sampled_ms: nowMs,
@@ -124,16 +125,43 @@ export function computeFreshnessPhi(ageMs, expectedIntervalMs = 45_000) {
 }
 
 /**
- * Shell-quote a single argument safely using POSIX single-quoting (zero interpolation).
+ * Shell-quote a literal POSIX argument safely; expands leading `~/` via `"$HOME"/...` so bash/zsh resolves home directories.
  */
-function shellQuote(arg) {
+function shellQuoteLiteral(arg) {
   const clean = String(arg ?? '').replace(/[\r\n\0]/g, '')
   if (/^[A-Za-z0-9_./:@=-]+$/.test(clean)) return clean
   return `'${clean.replace(/'/g, "'\\''")}'`
 }
 
+function shellQuotePath(rawPath) {
+  const clean = String(rawPath ?? '').replace(/[\r\n\0]/g, '')
+  if (clean === '~') return '"$HOME"'
+  if (clean.startsWith('~/')) {
+    const sub = clean.slice(2)
+    return sub ? `"$HOME"/${shellQuoteLiteral(sub)}` : '"$HOME"'
+  }
+  return shellQuoteLiteral(clean)
+}
+
+function stripCollectorSessionNamespace(sessionId, family) {
+  const raw = String(sessionId ?? '').trim()
+  const prefix = `${family}:`
+  const unprefixed = raw.toLowerCase().startsWith(prefix) ? raw.slice(prefix.length) : raw
+  return unprefixed.replace(/[^A-Za-z0-9_.-]/g, '')
+}
+
+function sanitizePublicHostLabel(host) {
+  if (typeof host !== 'string' || !host.trim()) return null
+  // Strip private Tailnet / domain suffixes first (e.g. node.<mesh-fqdn> -> node), then run path/host redaction.
+  const firstLabel = host.trim().split('.')[0] ?? host.trim()
+  const redacted = redactPrivatePaths(firstLabel)
+  const safe = redacted.replace(/[^A-Za-z0-9_-]/g, '')
+  return safe || null
+}
+
 /**
- * Build a sanitized, copy-ready terminal / SSH resume command for the Teleport HUD & Topic cards.
+ * Build a sanitized, copy-ready terminal / SSH resume command for known interactive CLI tools.
+ * Returns `''` for arbitrary OTLP service spans that do not correspond to a resumable CLI.
  */
 export function buildTeleportCommand({
   sessionId,
@@ -143,24 +171,28 @@ export function buildTeleportCommand({
   projectId,
   cwd,
 }) {
-  const safeSid = String(sessionId ?? '').replace(/[^A-Za-z0-9_.:-]/g, '')
-  const family = AGENT_APP_TO_FAMILY[String(sourceApp ?? '')] ?? String(sourceApp ?? 'cli')
+  const family = Object.hasOwn(AGENT_APP_TO_FAMILY, String(sourceApp ?? ''))
+    ? AGENT_APP_TO_FAMILY[String(sourceApp)]
+    : null
+  if (!family) return ''
+
+  const resumeId = stripCollectorSessionNamespace(sessionId, family)
   const rawDir = cwd ? redactPrivatePaths(String(cwd)) : (projectId ? `~/Projects/${projectId}` : null)
-  const cdPart = rawDir ? `cd ${shellQuote(rawDir)} && ` : ''
+  const cdPart = rawDir ? `cd ${shellQuotePath(rawDir)} && ` : ''
 
   let cliCmd
   if (family === 'claude') {
-    cliCmd = safeSid ? `claude --resume ${shellQuote(safeSid)}` : 'claude --continue'
+    cliCmd = resumeId ? `claude --resume ${shellQuoteLiteral(resumeId)}` : 'claude --continue'
   } else if (family === 'codex') {
-    cliCmd = safeSid ? `codex resume ${shellQuote(safeSid)}` : 'codex'
+    cliCmd = resumeId ? `codex resume ${shellQuoteLiteral(resumeId)}` : 'codex'
   } else if (family === 'gemini') {
     cliCmd = 'gemini'
   } else if (family === 'kimi') {
     cliCmd = 'kimi'
-  } else if (family === 'antigravity') {
-    cliCmd = rawDir ? `agy ${shellQuote(rawDir)}` : 'agy .'
+  } else if (family === 'pi') {
+    cliCmd = 'pi'
   } else {
-    cliCmd = family
+    cliCmd = rawDir ? `agy ${shellQuotePath(rawDir)}` : 'agy .'
   }
 
   const fullLocal = family === 'antigravity' ? cliCmd : `${cdPart}${cliCmd}`
@@ -170,12 +202,12 @@ export function buildTeleportCommand({
       && String(originHost).toLowerCase() !== String(localHostId).toLowerCase()
   )
   if (!isRemote) return fullLocal
-  const safeHost = String(originHost).replace(/[^A-Za-z0-9_.-]/g, '')
-  return safeHost ? `ssh -t ${safeHost} ${shellQuote(fullLocal)}` : fullLocal
+  const safeHost = sanitizePublicHostLabel(originHost)
+  return safeHost ? `ssh -t ${safeHost} ${shellQuoteLiteral(fullLocal)}` : fullLocal
 }
 
 /**
- * Query latest non-governance event per session + recent prompt cache-bust drops in two bounded queries.
+ * Query chronologically latest non-governance event per session + recent prompt cache-bust drops in bounded chunks.
  */
 export function queryLivenessSignals(hostDb, sessionIds, nowMs = Date.now()) {
   const lastEvents = new Map()
@@ -184,78 +216,82 @@ export function queryLivenessSignals(hostDb, sessionIds, nowMs = Date.now()) {
     return { lastEvents, cacheBusts }
   }
 
-  // Only inspect sessions active in the last 24h to keep board projection sub-millisecond.
-  const idsJson = JSON.stringify(sessionIds.slice(0, 400))
-  try {
-    const tailRows = hostDb.db.prepare(`
-      SELECT te.session_id, te.kind, te.status, te.ts_ms, te.duration_ms
-      FROM trace_events te
-      JOIN (
-        SELECT MAX(t.seq) AS max_seq
-        FROM json_each(?) AS j
-        JOIN trace_events t ON t.session_id = j.value
-        WHERE t.kind NOT LIKE 'gov.%' AND t.kind <> 'session.topic.linked'
-        GROUP BY t.session_id
-      ) latest ON te.seq = latest.max_seq
-    `).all(idsJson)
-    for (const r of tailRows) {
-      lastEvents.set(r.session_id, r)
-    }
-  } catch (err) {
-    console.warn(`[yunna-liveness] tail event query skipped: ${err instanceof Error ? err.message : String(err)}`)
-  }
-
-  try {
-    const sinceMs = nowMs - CACHE_BUST_LOOKBACK_MS
-    const callRows = hostDb.db.prepare(`
-      SELECT te.session_id, te.kind, te.model, te.ts_ms,
-             COALESCE(te.tokens_in, 0) AS ti,
-             COALESCE(te.tokens_cache_rd, 0) AS crd,
-             COALESCE(te.tokens_cache_wr, 0) AS cwr
+  const tailStmt = hostDb.db.prepare(`
+    SELECT session_id, kind, status, ts_ms, duration_ms FROM (
+      SELECT t.session_id, t.kind, t.status, t.ts_ms, t.duration_ms,
+             ROW_NUMBER() OVER (PARTITION BY t.session_id ORDER BY t.ts_ms DESC, t.seq DESC) AS rn
       FROM json_each(?) AS j
-      JOIN trace_events te ON te.session_id = j.value
-      WHERE te.ts_ms >= ?
-        AND te.kind IN ('llm.call', 'chat.compact')
-        AND te.billing_source IS NOT 'proxied_dedup'
-      ORDER BY te.session_id ASC, te.ts_ms ASC, te.seq ASC
-    `).all(idsJson, sinceMs)
+      JOIN trace_events t ON t.session_id = j.value
+      WHERE t.kind NOT LIKE 'gov.%' AND t.kind <> 'session.topic.linked'
+    )
+    WHERE rn = 1
+  `)
 
-    /** @type {Map<string, { hitRate: number, totalIn: number, tsMs: number }>} */
-    const prevBySessionModel = new Map()
-    for (const r of callRows) {
-      if (r.kind === 'chat.compact') {
-        // Explicit context compaction intentionally resets prefix cache; clear baseline for this session.
-        for (const k of [...prevBySessionModel.keys()]) {
-          if (k.startsWith(`${r.session_id}\0`)) prevBySessionModel.delete(k)
-        }
-        continue
+  const sinceMs = nowMs - CACHE_BUST_LOOKBACK_MS
+  const callStmt = hostDb.db.prepare(`
+    SELECT te.session_id, te.kind, te.model, te.ts_ms,
+           te.tokens_in AS ti,
+           te.tokens_cache_rd AS crd,
+           te.tokens_cache_wr AS cwr
+    FROM json_each(?) AS j
+    JOIN trace_events te ON te.session_id = j.value
+    WHERE te.ts_ms >= ?
+      AND te.kind IN ('llm.call', 'chat.compact')
+      AND te.billing_source IS NOT 'proxied_dedup'
+    ORDER BY te.session_id ASC, te.ts_ms ASC, te.seq ASC
+  `)
+
+  for (let offset = 0; offset < sessionIds.length; offset += SIGNAL_CHUNK_SIZE) {
+    const chunkJson = JSON.stringify(sessionIds.slice(offset, offset + SIGNAL_CHUNK_SIZE))
+    try {
+      for (const r of tailStmt.all(chunkJson)) {
+        lastEvents.set(r.session_id, r)
       }
-      const totalIn = Number(r.ti) + Number(r.crd) + Number(r.cwr)
-      if (totalIn < 4_000 || (r.crd === 0 && r.cwr === 0 && r.ti < 8_000)) continue
-      const hitRate = totalIn > 0 ? Number(r.crd) / totalIn : 0
-      const key = `${r.session_id}\0${r.model || ''}`
-      const prev = prevBySessionModel.get(key)
-      if (
-        prev
-        && r.ts_ms - prev.tsMs <= 30 * 60_000
-        && prev.totalIn >= 8_000
-        && prev.hitRate >= 0.55
-        && hitRate < prev.hitRate - 0.40
-      ) {
-        cacheBusts.set(r.session_id, {
-          prev_hit_rate: Math.round(prev.hitRate * 1000) / 1000,
-          curr_hit_rate: Math.round(hitRate * 1000) / 1000,
-          drop_pp: Math.round((prev.hitRate - hitRate) * 100),
-          ts_ms: r.ts_ms,
-        })
-      } else if (hitRate >= 0.50) {
-        // Cache recovered on subsequent calls
-        cacheBusts.delete(r.session_id)
-      }
-      prevBySessionModel.set(key, { hitRate, totalIn, tsMs: r.ts_ms })
+    } catch (err) {
+      console.warn(`[yunna-liveness] tail event query skipped: ${err instanceof Error ? err.message : String(err)}`)
     }
-  } catch (err) {
-    console.warn(`[yunna-liveness] cache_bust scan skipped: ${err instanceof Error ? err.message : String(err)}`)
+
+    try {
+      /** @type {Map<string, { hitRate: number, totalIn: number, tsMs: number }>} */
+      const prevBySessionModel = new Map()
+      for (const r of callStmt.all(chunkJson, sinceMs)) {
+        if (r.kind === 'chat.compact') {
+          for (const k of [...prevBySessionModel.keys()]) {
+            if (k.startsWith(`${r.session_id}\0`)) prevBySessionModel.delete(k)
+          }
+          continue
+        }
+        // Skip calls that did not report cache telemetry at all (NULL !== 0% cache hit).
+        if (r.crd === null && r.cwr === null) continue
+        const ti = Number(r.ti ?? 0)
+        const crd = Number(r.crd ?? 0)
+        const cwr = Number(r.cwr ?? 0)
+        const totalIn = ti + crd + cwr
+        if (totalIn < 4_000) continue
+        const hitRate = totalIn > 0 ? crd / totalIn : 0
+        const key = `${r.session_id}\0${r.model || ''}`
+        const prev = prevBySessionModel.get(key)
+        if (
+          prev
+          && r.ts_ms - prev.tsMs <= 30 * 60_000
+          && prev.totalIn >= 8_000
+          && prev.hitRate >= 0.55
+          && hitRate < prev.hitRate - 0.40
+        ) {
+          cacheBusts.set(r.session_id, {
+            prev_hit_rate: Math.round(prev.hitRate * 1000) / 1000,
+            curr_hit_rate: Math.round(hitRate * 1000) / 1000,
+            drop_pp: Math.round((prev.hitRate - hitRate) * 100),
+            ts_ms: r.ts_ms,
+          })
+        } else if (hitRate >= 0.50) {
+          cacheBusts.delete(r.session_id)
+        }
+        prevBySessionModel.set(key, { hitRate, totalIn, tsMs: r.ts_ms })
+      }
+    } catch (err) {
+      console.warn(`[yunna-liveness] cache_bust scan skipped: ${err instanceof Error ? err.message : String(err)}`)
+    }
   }
 
   return { lastEvents, cacheBusts }
@@ -286,8 +322,11 @@ export function deriveSessionCausalLiveness({
   const ageMs = Math.max(0, nowMs - tsMs)
   const kind = String(lastEvent?.kind ?? '')
   const status = String(lastEvent?.status ?? 'ok')
+  const hasCompletedDuration = lastEvent?.duration_ms !== null && lastEvent?.duration_ms !== undefined && Number(lastEvent.duration_ms) >= 0
   const isLocal = !originHost || !localHostId || String(originHost).toLowerCase() === String(localHostId).toLowerCase()
-  const family = AGENT_APP_TO_FAMILY[String(sourceApp ?? '')] ?? null
+  const family = Object.hasOwn(AGENT_APP_TO_FAMILY, String(sourceApp ?? ''))
+    ? AGENT_APP_TO_FAMILY[String(sourceApp)]
+    : null
   const hasProcessInfo = isLocal && Boolean(processSnapshot?.ready) && family !== null
   const processAlive = !hasProcessInfo || processSnapshot.families.has(family)
 
@@ -308,9 +347,10 @@ export function deriveSessionCausalLiveness({
     }
   }
 
-  const midTurnPending = kind === 'turn.user' || kind === 'chat.user' || kind === 'tool.call' || kind === 'run.start'
+  // Open mid-turn calls (excluding OTLP spans that already logged a completed duration_ms).
+  const openToolOrRun = (kind === 'tool.call' || kind === 'run.start') && !hasCompletedDuration
+  const midTurnPending = kind === 'turn.user' || kind === 'chat.user' || openToolOrRun
 
-  // Orphan mid-turn detection: session is waiting on tool/model output locally, >45s elapsed, and CLI process is gone.
   if (midTurnPending && hasProcessInfo && !processAlive && ageMs >= INTERRUPTED_MIN_ORPHAN_MS && ageMs <= INTERRUPTED_MAX_MS) {
     return {
       causal_state: 'interrupted',
@@ -318,10 +358,9 @@ export function deriveSessionCausalLiveness({
     }
   }
 
-  // Long compute: active fleet compute progress or sustained tool/run execution >30s with process still alive.
   if (
     (kind === 'fleet.progress' && ageMs <= 10 * 60_000)
-    || ((kind === 'tool.call' || kind === 'run.start') && processAlive && ageMs > LONG_COMPUTE_MIN_MS && ageMs <= LONG_COMPUTE_MAX_MS)
+    || (openToolOrRun && processAlive && ageMs > LONG_COMPUTE_MIN_MS && ageMs <= LONG_COMPUTE_MAX_MS)
   ) {
     return {
       causal_state: 'long_compute',
@@ -329,11 +368,10 @@ export function deriveSessionCausalLiveness({
     }
   }
 
-  // Actively generating / streaming / executing tools within 90s window.
   if (
     ageMs <= RUNNING_WINDOW_MS
     && processAlive
-    && (midTurnPending || kind === 'llm.call' || kind === 'tool.result')
+    && (midTurnPending || kind === 'llm.call' || kind === 'tool.result' || (kind === 'tool.call' && hasCompletedDuration))
   ) {
     return {
       causal_state: 'running',
@@ -341,7 +379,6 @@ export function deriveSessionCausalLiveness({
     }
   }
 
-  // Assistant completed its turn cleanly and is waiting for Owner's next instruction / approval.
   if (
     ageMs <= AWAITING_WINDOW_MS
     && (kind === 'turn.assistant' || kind === 'chat.assistant' || kind === 'run.summary' || kind === 'chat.compact')
@@ -352,7 +389,6 @@ export function deriveSessionCausalLiveness({
     }
   }
 
-  // Fallback when trace_events were pruned or only session_view timestamp is hot within 90s.
   if (!kind && ageMs <= RUNNING_WINDOW_MS && processAlive) {
     return {
       causal_state: 'running',
@@ -415,7 +451,8 @@ export function buildPresenceSnapshot({
       cacheBustSessions += 1
     }
     if ((cs === 'running' || cs === 'long_compute') && typeof s.origin_host === 'string' && s.origin_host) {
-      activeHostCounts.set(s.origin_host, (activeHostCounts.get(s.origin_host) ?? 0) + 1)
+      const safeHost = sanitizePublicHostLabel(s.origin_host)
+      if (safeHost) activeHostCounts.set(safeHost, (activeHostCounts.get(safeHost) ?? 0) + 1)
     }
   }
 
@@ -437,7 +474,7 @@ export function buildPresenceSnapshot({
 
   return redactEgressJson({
     ok: true,
-    host_id: String(hostId || 'local'),
+    host_id: sanitizePublicHostLabel(String(hostId || 'local')) ?? 'local',
     observed_ms: nowMs,
     active_agents: activeAgents,
     awaiting_owner: awaitingOwner,

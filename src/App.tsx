@@ -117,6 +117,7 @@ export function App() {
   const [fleetRevision, setFleetRevision] = useState(0)
   const [showWizard, setShowWizard] = useState(false)
   const [hudOpen, setHudOpen] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('hud') === '1')
+  const [resyncTick, setResyncTick] = useState(0)
   const [liveEvents, setLiveEvents] = useState<TraceEventRow[]>([])
   const [liveConnected, setLiveConnected] = useState(false)
   const [hostId, setHostId] = useState<string>('local')
@@ -168,18 +169,33 @@ export function App() {
     if (ready) void loadBoard()
   }, [ready, loadBoard])
 
+  const loadBoardRef = useRef(loadBoard)
+  loadBoardRef.current = loadBoard
+
   useEffect(() => {
     if (!ready) return
     const batch = batchTraceEvents(setLiveEvents)
     const unsub = subscribeLiveStream(batch.push, setLiveConnected, {
       watchdogMs: 35_000,
-      onResync: () => void loadBoard(true),
+      onResync: () => {
+        setResyncTick(n => n + 1)
+        void loadBoardRef.current(true)
+      },
     })
     return () => {
       unsub()
       batch.close()
     }
-  }, [ready, loadBoard])
+  }, [ready])
+
+  // Keep dynamic causal liveness & freshness phi updated during quiet periods without new trace frames.
+  useEffect(() => {
+    if (!ready || page !== 'board') return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadBoardRef.current(true)
+    }, BOARD_REFRESH_MS)
+    return () => window.clearInterval(timer)
+  }, [ready, page])
 
   // Global ⌥Y / ⌘⇧Y Teleport HUD hotkey with strict IME composition guard
   useEffect(() => {
@@ -190,14 +206,14 @@ export function App() {
       if (isOptY || isCmdShiftY) {
         e.preventDefault()
         setHudOpen(open => {
-          if (!open) void loadBoard(true)
+          if (!open) void loadBoardRef.current(true)
           return !open
         })
       }
     }
     window.addEventListener('keydown', onGlobalKey)
     return () => window.removeEventListener('keydown', onGlobalKey)
-  }, [loadBoard])
+  }, [])
 
   // New steps move the board along, twice a minute at most and only while it is open
   const newest = liveEvents[0]?.event_id
@@ -228,13 +244,13 @@ export function App() {
     <div className="yunna-shell flex min-h-screen flex-col bg-background text-foreground lg:flex-row">
       {/* Sidebar */}
       <aside className="yunna-nav bg-sidebar">
-        <div className="yunna-brand">
+        <div className="yunna-brand min-w-0">
           <img src={brandIconUrl} width={30} height={30} alt="" aria-hidden="true" className="yunna-brand-mark" />
-          <span className="text-20 font-semibold tracking-tight">Yunna</span>
+          <span className="min-w-0 truncate text-20 font-semibold tracking-tight">Yunna</span>
         </div>
-        <div className="yunna-host text-muted-foreground" title={hostId}>
-          <span className="truncate">{hostId}</span>
-          <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-10">{syncRole}</span>
+        <div className="yunna-host min-w-0 text-muted-foreground" title={hostId}>
+          <span className="min-w-0 truncate">{hostId}</span>
+          <span className="max-w-[92px] shrink-0 truncate rounded bg-secondary px-1.5 py-0.5 font-mono text-10">{syncRole}</span>
         </div>
 
         <nav aria-label={t.nav.aria}>
@@ -325,6 +341,7 @@ export function App() {
               knownHosts={board?.known_hosts ?? [hostId]}
               focus={focus}
               onFocus={setFocus}
+              resyncTick={resyncTick}
             />
           )}
           {page === 'usage' && <UsageCachePage />}

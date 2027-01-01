@@ -156,6 +156,7 @@ export interface BoardTopic {
   freshness_phi?: number
   cache_bust?: CacheBustInfo | null
   teleport_cmd?: string
+  latest_session_id?: string
   session_count: number
   cross_device: boolean
   cross_tool: boolean
@@ -708,6 +709,7 @@ export function subscribeLiveStream(
     clearWatchdog()
     const resume = lastEventId ? `&last_event_id=${encodeURIComponent(lastEventId)}` : ''
     es = new EventSource(`${API_PATHS.stream}?views=all${resume}`)
+    armWatchdog()
     es.onopen = () => {
       isConnected = true
       retryDelayMs = options ? 1200 : 3000
@@ -737,8 +739,18 @@ export function subscribeLiveStream(
       }
     })
     if (options) {
-      es.addEventListener(SSE_CONNECTED_EVENT_NAME, () => {
+      es.addEventListener(SSE_CONNECTED_EVENT_NAME, (msg: MessageEvent) => {
         armWatchdog()
+        if (!lastEventId) {
+          try {
+            const parsed: unknown = JSON.parse(String(msg.data))
+            if (isRecord(parsed) && typeof parsed.latest_id === 'number' && Number.isFinite(parsed.latest_id)) {
+              lastEventId = String(parsed.latest_id)
+            }
+          } catch (err) {
+            void err
+          }
+        }
       })
       es.addEventListener(SSE_HEARTBEAT_EVENT_NAME, () => {
         armWatchdog()

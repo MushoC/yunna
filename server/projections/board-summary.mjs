@@ -365,6 +365,7 @@ export function buildBoardSummary(
         freshness_phi: minPhi,
         cache_bust: latestCacheBust,
         teleport_cmd: latestSlice?.teleport_cmd ?? '',
+        latest_session_id: latestSlice?.session_id ?? t.topic_id,
         session_count: t.sessions.length,
         cross_device: t.hosts.size > 1,
         cross_tool: t.tools.size > 1,

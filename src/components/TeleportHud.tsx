@@ -32,6 +32,7 @@ export const TeleportHud = memo(function TeleportHud({
   const [selectedIdx, setSelectedIdx] = useState(0)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!open) return
@@ -75,8 +76,27 @@ export const TeleportHud = memo(function TeleportHud({
   const safeIdx = candidates.length > 0 ? Math.min(selectedIdx, candidates.length - 1) : 0
   const activeTopic = candidates[safeIdx] ?? null
 
+  useEffect(() => {
+    if (!open || !listRef.current) return
+    const selectedEl = listRef.current.querySelector<HTMLElement>('[data-selected="true"]')
+    selectedEl?.scrollIntoView({ block: 'nearest' })
+  }, [open, safeIdx])
+
+  const resolveTopicTarget = (topic: BoardTopic) => {
+    const targetId = topic.latest_session_id
+      ?? topic.slices.reduce<string | null>((bestId, cur, _idx, arr) => {
+        if (!bestId) return cur.session_id
+        const prev = arr.find(s => s.session_id === bestId)
+        return !prev || (cur.last_event_ms || 0) >= (prev.last_event_ms || 0) ? cur.session_id : bestId
+      }, null)
+      ?? topic.topic_id
+    const targetSlice = topic.slices.find(s => s.session_id === targetId) ?? topic.slices.at(-1)
+    const cmd = topic.teleport_cmd || targetSlice?.teleport_cmd || ''
+    return { sessionId: targetId, cmd }
+  }
+
   const copyCommand = async (topic: BoardTopic) => {
-    const cmd = topic.teleport_cmd || topic.slices.at(-1)?.teleport_cmd || ''
+    const { cmd } = resolveTopicTarget(topic)
     if (!cmd) return
     try {
       await navigator.clipboard.writeText(cmd)
@@ -87,9 +107,9 @@ export const TeleportHud = memo(function TeleportHud({
   }
 
   const jumpToSteps = (topic: BoardTopic) => {
-    const latestSlice = topic.slices.at(-1)
+    const { sessionId } = resolveTopicTarget(topic)
     onOpenEvents({
-      session_id: latestSlice?.session_id ?? topic.topic_id,
+      session_id: sessionId,
       title: topic.title,
       until_ms: null,
     })
@@ -113,27 +133,6 @@ export const TeleportHud = memo(function TeleportHud({
           e.preventDefault()
           e.stopPropagation()
           onClose()
-          return
-        }
-        if (e.key === 'ArrowDown' && candidates.length > 0) {
-          e.preventDefault()
-          setSelectedIdx(i => (i + 1) % candidates.length)
-          return
-        }
-        if (e.key === 'ArrowUp' && candidates.length > 0) {
-          e.preventDefault()
-          setSelectedIdx(i => (i - 1 + candidates.length) % candidates.length)
-          return
-        }
-        if (e.key === 'Enter' && activeTopic) {
-          e.preventDefault()
-          if (e.metaKey || e.ctrlKey) jumpToSteps(activeTopic)
-          else void copyCommand(activeTopic)
-          return
-        }
-        if (e.key === 'ArrowRight' && activeTopic && query.length === 0) {
-          e.preventDefault()
-          jumpToSteps(activeTopic)
         }
       }}
     >
@@ -146,6 +145,30 @@ export const TeleportHud = memo(function TeleportHud({
             onChange={e => {
               setQuery(e.target.value)
               setSelectedIdx(0)
+            }}
+            onKeyDown={e => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+              if (e.key === 'ArrowDown' && candidates.length > 0) {
+                e.preventDefault()
+                setSelectedIdx(i => (i + 1) % candidates.length)
+                return
+              }
+              if (e.key === 'ArrowUp' && candidates.length > 0) {
+                e.preventDefault()
+                setSelectedIdx(i => (i - 1 + candidates.length) % candidates.length)
+                return
+              }
+              if (e.key === 'Enter' && activeTopic) {
+                e.preventDefault()
+                const { cmd } = resolveTopicTarget(activeTopic)
+                if (e.metaKey || e.ctrlKey || !cmd) jumpToSteps(activeTopic)
+                else void copyCommand(activeTopic)
+                return
+              }
+              if (e.key === 'ArrowRight' && activeTopic && query.length === 0) {
+                e.preventDefault()
+                jumpToSteps(activeTopic)
+              }
             }}
             placeholder={t.hud.placeholder}
             aria-label={t.hud.title}
@@ -162,13 +185,13 @@ export const TeleportHud = memo(function TeleportHud({
           </button>
         </header>
 
-        <div className="teleport-hud-list" role="listbox" aria-label={t.hud.title}>
+        <div ref={listRef} className="teleport-hud-list" role="listbox" aria-label={t.hud.title}>
           {candidates.length === 0 ? (
             <div className="px-5 py-10 text-center text-13 text-muted-foreground">{t.hud.empty}</div>
           ) : (
             candidates.map((topic, idx) => {
               const active = idx === safeIdx
-              const cmd = topic.teleport_cmd || topic.slices.at(-1)?.teleport_cmd || ''
+              const { cmd } = resolveTopicTarget(topic)
               const toolLabel = formatToolLabel(topic.tools[0], lang)
               const titleText = singleLine(topic.title, 76) || t.common.sessionSuffix(toolLabel)
               const isCopied = copiedId === topic.topic_id
@@ -215,14 +238,16 @@ export const TeleportHud = memo(function TeleportHud({
                   </button>
 
                   <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => void copyCommand(topic)}
-                      className="teleport-action-btn"
-                    >
-                      {isCopied ? <Check size={12} className="text-ok" /> : <Terminal size={12} />}
-                      <span>{isCopied ? t.common.copied : t.hud.copyCmd}</span>
-                    </button>
+                    {cmd && (
+                      <button
+                        type="button"
+                        onClick={() => void copyCommand(topic)}
+                        className="teleport-action-btn"
+                      >
+                        {isCopied ? <Check size={12} className="text-ok" /> : <Terminal size={12} />}
+                        <span>{isCopied ? t.common.copied : t.hud.copyCmd}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => jumpToSteps(topic)}

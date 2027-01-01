@@ -94,7 +94,6 @@ export function openHostDb({
       )
     }
     db.exec(INDEX_DIET_SQL)
-    ensureCompressionColumns(db)
   } catch (error) {
     db.close()
     throw error
@@ -297,6 +296,10 @@ export function openHostDb({
     return hydrateTraceRow(row, resolvePathById)
   }
 
+  function hydrateEventStrict(row) {
+    return hydrateTraceRow(row, resolvePathById, { strict: true })
+  }
+
   const originSeqByHost = new Map()
   const lastHashByHost = new Map()
   let maxLamportTs = Number(stmts.maxLamport.get()?.max_lamport ?? 0)
@@ -312,16 +315,21 @@ export function openHostDb({
     txDepth += 1
     try {
       const result = fn()
-      txDepth -= 1
       db.exec(isRoot ? 'COMMIT' : `RELEASE SAVEPOINT ${spName}`)
       return result
     } catch (error) {
-      txDepth -= 1
-      db.exec(isRoot ? 'ROLLBACK' : `ROLLBACK TO SAVEPOINT ${spName}; RELEASE SAVEPOINT ${spName}`)
-      // 回滚（根事务或 SAVEPOINT）撤掉的写入可能已推进内存水位（origin_seq / 哈希尾 / lamport）：本连接自己的回滚不改
-      // data_version，置 -1 让下次写前 refreshHostStateIfStale 按库重载（根事务连带撤销内层已 RELEASE 的写入同理）
+      try {
+        db.exec(isRoot ? 'ROLLBACK' : `ROLLBACK TO SAVEPOINT ${spName}; RELEASE SAVEPOINT ${spName}`)
+      } catch (rbErr) {
+        void rbErr
+      }
+      // 回滚（根事务或 SAVEPOINT）撤掉的写入可能已推进内存水位与路径字典缓存：清空内存字典并置 -1 按库重载
+      pathToId.clear()
+      idToPath.clear()
       lastDataVersion = -1
       throw error
+    } finally {
+      txDepth -= 1
     }
   }
 
@@ -332,6 +340,8 @@ export function openHostDb({
     if (dv !== lastDataVersion) {
       originSeqByHost.clear()
       lastHashByHost.clear()
+      pathToId.clear()
+      idToPath.clear()
       maxLamportTs = Number(stmts.maxLamport.get()?.max_lamport ?? 0)
       lastDataVersion = dv
     }
@@ -836,6 +846,7 @@ export function openHostDb({
     applyDeltaBatch,
     insertTraceLinks,
     hydrateEvent,
+    hydrateEventStrict,
     ...ledgerMaintenance,
     ...queries,
     close,

@@ -229,7 +229,7 @@ export const BoardPage = memo(function BoardPage({
           </div>
         </div>
         <section className="min-w-0">
-          <button className="flex w-full items-center gap-2 text-13 font-semibold hover:text-primary" onClick={() => onShowEvents()}>
+          <button className="flex min-h-7 w-full items-center gap-2 py-1 text-13 font-semibold hover:text-primary" onClick={() => onShowEvents()}>
             <Activity size={15} className={liveConnected ? 'text-ok' : 'text-muted-foreground'} />
             {t.board.liveStream}
             <ArrowUpRight size={15} className="ml-auto" />
@@ -394,7 +394,7 @@ const TopicHistory = memo(function TopicHistory({
       ) : (
         <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(310px,34%)_minmax(0,1fr)]">
           {/* Left Pane: Project-Grouped Topic List */}
-          <div className="min-w-0 max-h-[38vh] space-y-3 overflow-y-auto pr-1 lg:max-h-[calc(100vh-220px)]">
+          <div className="min-w-0 space-y-3 lg:max-h-[calc(100vh-220px)] lg:overflow-y-auto lg:pr-1">
             {groupedMain.map(([projName, topics]) => {
               const collapsed = Boolean(collapsedGroups[projName])
               const projLabel = displayProject(projName, lang)
@@ -601,7 +601,7 @@ const TopicHistory = memo(function TopicHistory({
                               <button
                                 onClick={() => linkTopic(slice.session_id, null)}
                                 disabled={busySession === slice.session_id}
-                                className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-11 text-muted-foreground hover:text-foreground"
+                                className="inline-flex min-h-6 items-center gap-1 rounded border border-border px-2 py-1 text-11 text-muted-foreground hover:text-foreground"
                               >
                                 <Unlink className="h-3 w-3" /> {t.board.unlink}
                               </button>
@@ -609,7 +609,7 @@ const TopicHistory = memo(function TopicHistory({
                               <button
                                 onClick={() => loadCandidates(slice.session_id)}
                                 disabled={busySession === slice.session_id}
-                                className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-11 text-muted-foreground hover:text-foreground"
+                                className="inline-flex min-h-6 items-center gap-1 rounded border border-border px-2 py-1 text-11 text-muted-foreground hover:text-foreground"
                               >
                                 <Link2 className="h-3 w-3" /> {t.board.findLink}
                               </button>

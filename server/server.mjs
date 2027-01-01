@@ -467,7 +467,7 @@ export function createYunnaServer({
       if (routeId === 'presence') {
         const nowMs = now()
         await refreshAgentProcesses({ nowMs, probeFn: probeProcesses })
-        const sessions = projectSessions(hostDb, pricingService, resolveProject, { limit: 120, nowMs })
+        const sessions = projectSessions(hostDb, pricingService, resolveProject, { limit: null, nowMs })
         return sendJson(res, 200, buildPresenceSnapshot({
           hostId: hostDb.hostId,
           sessions,
@@ -503,17 +503,46 @@ export function createYunnaServer({
         if (custom && (!Array.isArray(body.custom_nodes) || custom.length !== body.custom_nodes.length)) {
           return sendJson(res, 400, { error: 'Invalid custom nodes' }, cors)
         }
+        if (body.retention !== undefined) {
+          if (!body.retention || typeof body.retention !== 'object' || Array.isArray(body.retention)) {
+            return sendJson(res, 400, { error: 'Invalid retention settings' }, cors)
+          }
+          if (body.retention.mode !== undefined && !RETENTION_MODES.includes(body.retention.mode)) {
+            return sendJson(res, 400, { error: 'Invalid retention mode' }, cors)
+          }
+          if (
+            body.retention.hot_days !== undefined
+            && (typeof body.retention.hot_days !== 'number' || !Number.isSafeInteger(body.retention.hot_days) || body.retention.hot_days < 7 || body.retention.hot_days > 3650)
+          ) {
+            return sendJson(res, 400, { error: 'hot_days must be an integer between 7 and 3650' }, cors)
+          }
+        }
         const cur = await readSettings(yunnaHome)
+        let nextSync = cur.sync
+        if (body.sync && typeof body.sync === 'object') {
+          const prevRole = cur.sync?.role || 'standalone'
+          const nextRole = ['standalone', 'hub', 'spoke'].includes(body.sync.role) ? body.sync.role : prevRole
+          const prevHub = typeof cur.sync?.hub_url === 'string' ? cur.sync.hub_url.trim().replace(/\/+$/, '') : null
+          const nextHub = body.sync.hub_url !== undefined
+            ? (typeof body.sync.hub_url === 'string' && body.sync.hub_url.trim() ? body.sync.hub_url.trim().replace(/\/+$/, '') : null)
+            : prevHub
+          const explicitTok = typeof body.sync.token === 'string' && body.sync.token.trim() ? body.sync.token.trim() : null
+          const canReuseTok = nextRole === prevRole && (nextRole !== 'spoke' || (Boolean(prevHub) && nextHub === prevHub))
+          nextSync = {
+            ...cur.sync,
+            ...body.sync,
+            role: nextRole,
+            hub_url: nextRole === 'spoke' ? nextHub : null,
+            token: explicitTok ?? (canReuseTok ? cur.sync?.token : null),
+          }
+        }
         const next = {
           ...cur,
           ...(body.enabled_providers ? { enabled_providers: providerFlags(body.enabled_providers) } : {}),
           ...(custom ? { custom_nodes: custom } : {}),
           ...(typeof body.onboarding_completed === 'boolean' ? { onboarding_completed: body.onboarding_completed } : {}),
           ...(body.enabled_collectors && typeof body.enabled_collectors === 'object' ? { enabled_collectors: body.enabled_collectors } : {}),
-          sync: {
-            ...cur.sync,
-            ...(body.sync && typeof body.sync === 'object' ? body.sync : {}),
-          },
+          sync: nextSync,
           api_proxy: {
             ...cur.api_proxy,
             ...(body.api_proxy && typeof body.api_proxy === 'object' ? body.api_proxy : {}),
@@ -542,14 +571,18 @@ export function createYunnaServer({
 
       if (routeId === 'ledger.compact') {
         const body = await readJsonBody(req, 64 * 1024)
-        const cur = yunnaHome ? await readSettings(yunnaHome) : null
-        const requestedMode = body.mode !== undefined ? body.mode : (cur?.retention?.mode || 'ledger_only')
-        if (!RETENTION_MODES.includes(requestedMode)) {
+        if (body.mode !== undefined && !RETENTION_MODES.includes(body.mode)) {
           return sendJson(res, 400, { error: 'Invalid retention mode' }, cors)
         }
-        const hotDays = body.hot_days !== undefined && Number.isFinite(Number(body.hot_days))
-          ? Math.min(3650, Math.max(7, Math.trunc(Number(body.hot_days))))
-          : (cur?.retention?.hot_days ?? 30)
+        if (
+          body.hot_days !== undefined
+          && (typeof body.hot_days !== 'number' || !Number.isSafeInteger(body.hot_days) || body.hot_days < 7 || body.hot_days > 3650)
+        ) {
+          return sendJson(res, 400, { error: 'hot_days must be an integer between 7 and 3650' }, cors)
+        }
+        const cur = yunnaHome ? await readSettings(yunnaHome) : null
+        const requestedMode = body.mode !== undefined ? body.mode : (cur?.retention?.mode || 'ledger_only')
+        const hotDays = body.hot_days !== undefined ? body.hot_days : (cur?.retention?.hot_days ?? 30)
         if (yunnaHome && cur && body.persist_mode !== false && (body.mode !== undefined || body.hot_days !== undefined)) {
           const saved = await saveSettings(yunnaHome, {
             ...cur,
@@ -598,14 +631,16 @@ export function createYunnaServer({
         const body = await readJsonBody(req)
         const role = ['standalone', 'hub', 'spoke'].includes(body.role) ? body.role : 'standalone'
         const cur = readConfig(yunnaHome)
+        const prevRole = cur.sync?.role || 'standalone'
         const prevHubUrl = typeof cur.sync?.hub_url === 'string' ? cur.sync.hub_url.trim().replace(/\/+$/, '') : null
         const hubUrl = role === 'spoke' && typeof body.hub_url === 'string' && body.hub_url.trim()
           ? body.hub_url.trim().replace(/\/+$/, '')
           : (role === 'spoke' ? prevHubUrl : null)
-        const hubChanged = role === 'spoke' && Boolean(hubUrl) && Boolean(prevHubUrl) && hubUrl !== prevHubUrl
+        const hubChanged = role === 'spoke' && Boolean(hubUrl) && (prevRole !== 'spoke' || !prevHubUrl || hubUrl !== prevHubUrl)
         const explicitToken = typeof body.token === 'string' && body.token.trim() ? body.token.trim() : null
-        // Never forward a previously saved sync token to a different Hub URL.
-        let token = explicitToken ?? (hubChanged ? null : cur.sync?.token)
+        // Never reuse a token across role switches or different Hub URLs.
+        const canReusePrevToken = role === prevRole && (role !== 'spoke' || (!hubChanged && Boolean(prevHubUrl)))
+        let token = explicitToken ?? (canReusePrevToken ? cur.sync?.token : null)
         if (role === 'hub' && !token) token = ensureSyncToken(yunnaHome)
 
         const saved = writeConfig(yunnaHome, {
@@ -614,7 +649,7 @@ export function createYunnaServer({
             ...cur.sync,
             role,
             hub_url: hubUrl,
-            token: role === 'standalone' ? cur.sync?.token : token,
+            token: role === 'standalone' ? null : token,
           },
         })
         if (onConfigUpdated) await onConfigUpdated(saved)

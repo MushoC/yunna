@@ -4,6 +4,7 @@
 // Hydrates back to the exact byte-for-byte original JSON strings on read/sync.
 
 import zlib from 'node:zlib'
+import { fail } from './errors.mjs'
 
 const TOKEN_PREFIX = '\u0001'
 const TOKEN_SUFFIX = '\u0002'
@@ -44,14 +45,25 @@ function replaceExactStringValue(jsonText, targetStr, replacementToken) {
   return jsonText.replaceAll(encodedTarget, encodedToken)
 }
 
+function rowHasUsage(ev) {
+  return ev.tokens_in != null
+    || ev.tokens_out != null
+    || ev.tokens_cache_rd != null
+    || ev.tokens_cache_wr != null
+    || ev.cost_usd != null
+}
+
 /**
  * Pack `attrs_json` and `raw_ref_json` into compact columns using a path interning callback.
- * @param {{ session_id?: string | null, source_kind?: string | null, kind?: string | null, attrs_json?: string | null, raw_ref_json?: string | null }} ev
+ * Preserves existing compressed BLOBs untouched so repeated compaction passes never overwrite already-packed columns.
+ * @param {Record<string, any>} ev
  * @param {(filePath: string) => number | null} internPath
  */
 export function packTraceColumns(ev, internPath) {
   const rawAttrs = typeof ev.attrs_json === 'string' ? ev.attrs_json : '{}'
   const rawRef = typeof ev.raw_ref_json === 'string' ? ev.raw_ref_json : null
+  const existingAttrsZst = ev.attrs_zst instanceof Uint8Array && ev.attrs_zst.byteLength > 0 ? ev.attrs_zst : null
+  const existingRawZst = ev.raw_zst instanceof Uint8Array && ev.raw_zst.byteLength > 0 ? ev.raw_zst : null
 
   const kindStr = String(ev.kind ?? '')
   const exempt = EXEMPT_SOURCE_KINDS.has(String(ev.source_kind ?? ''))
@@ -59,11 +71,17 @@ export function packTraceColumns(ev, internPath) {
     || kindStr.startsWith('session.')
 
   let outAttrsJson = rawAttrs
-  let outAttrsZst = null
+  let outAttrsZst = existingAttrsZst
   let outRawRefJson = rawRef
-  let outRawZst = null
+  let outRawZst = existingRawZst
 
-  if (!exempt && rawAttrs.length > MIN_PACK_CHARS && !rawAttrs.includes(TOKEN_PREFIX) && !rawAttrs.includes(ESCAPED_TOKEN_MARKER)) {
+  if (
+    !existingAttrsZst
+    && !exempt
+    && rawAttrs.length > MIN_PACK_CHARS
+    && !rawAttrs.includes(TOKEN_PREFIX)
+    && !rawAttrs.includes(ESCAPED_TOKEN_MARKER)
+  ) {
     let parsed = null
     try {
       const p = JSON.parse(rawAttrs)
@@ -91,25 +109,32 @@ export function packTraceColumns(ev, internPath) {
           hasHot = true
         }
       }
-      // Keep `source_path` only for SSH mirror detection (`ssh-`) or subagent/workflow lane attribution (`session-flow.mjs`).
       if (typeof parsed.source_path === 'string' && /ssh-|[\\/](?:subagents|workflows)[\\/]/i.test(parsed.source_path)) {
         hotObj.source_path = parsed.source_path
         hasHot = true
       }
-      // Sessionless OTLP spans have no `sessions_view` row to inherit `cwd` from in `cache-analytics.mjs`.
-      if (!ev.session_id && typeof parsed.cwd === 'string' && parsed.cwd) {
+      // Preserve event-level `cwd` on usage rows lacking `project_id` so multi-directory sessions attribute spend accurately.
+      if ((!ev.session_id || (!ev.project_id && rowHasUsage(ev))) && typeof parsed.cwd === 'string' && parsed.cwd) {
         hotObj.cwd = parsed.cwd
         hasHot = true
       }
       const narrowJson = hasHot ? JSON.stringify(hotObj) : '{}'
-      if (compressed.byteLength + narrowJson.length + 12 < Buffer.byteLength(rawAttrs, 'utf8')) {
+      const narrowBytes = Buffer.byteLength(narrowJson, 'utf8')
+      if (compressed.byteLength + narrowBytes + 12 < Buffer.byteLength(rawAttrs, 'utf8')) {
         outAttrsJson = narrowJson
         outAttrsZst = compressed
       }
     }
   }
 
-  if (rawRef && rawRef.length > 32 && !rawRef.includes('"agy_db"') && !rawRef.includes(TOKEN_PREFIX) && !rawRef.includes(ESCAPED_TOKEN_MARKER)) {
+  if (
+    !existingRawZst
+    && rawRef
+    && rawRef.length > 32
+    && !rawRef.includes('"agy_db"')
+    && !rawRef.includes(TOKEN_PREFIX)
+    && !rawRef.includes(ESCAPED_TOKEN_MARKER)
+  ) {
     let parsedRef = null
     try {
       const p = JSON.parse(rawRef)
@@ -139,24 +164,27 @@ export function packTraceColumns(ev, internPath) {
   }
 }
 
-function restoreTokens(text, resolvePathById) {
+function restoreTokens(text, resolvePathById, strict) {
   if (!text.includes(ESCAPED_TOKEN_MARKER)) return text
   return text.replace(ESCAPED_TOKEN_RE, (full, rawId) => {
     const resolved = resolvePathById(Number(rawId))
-    if (typeof resolved !== 'string') return full
-    // Inside JSON string literal, JSON.stringify without outer quotes restores exact escaped characters.
+    if (typeof resolved !== 'string') {
+      if (strict) fail('YUNNA_CODEC_MISSING_PATH', `路径字典缺少 file_id=${rawId}，拒绝降级覆盖`)
+      return full
+    }
     return JSON.stringify(resolved).slice(1, -1)
   })
 }
 
 /**
  * Hydrate a database row back to its full lossless `attrs_json` and `raw_ref_json`, stripping internal BLOB columns.
- * Safe to call on rows that have no compressed columns or already-hydrated rows.
+ * When `strict: true` (used by cold archive export & delta sync), throws on decompression or missing dictionary entries.
  * @param {Record<string, any> | null | undefined} row
  * @param {(fileId: number) => string | null} resolvePathById
+ * @param {{ strict?: boolean }} [opts]
  * @returns {any}
  */
-export function hydrateTraceRow(row, resolvePathById) {
+export function hydrateTraceRow(row, resolvePathById, { strict = false } = {}) {
   if (!row || typeof row !== 'object') return row
   const hasAttrsZst = row.attrs_zst instanceof Uint8Array && row.attrs_zst.byteLength > 0
   const hasRawZst = row.raw_zst instanceof Uint8Array && row.raw_zst.byteLength > 0
@@ -167,16 +195,24 @@ export function hydrateTraceRow(row, resolvePathById) {
   if (hasAttrsZst) {
     try {
       const decompressed = zlib.zstdDecompressSync(out.attrs_zst).toString('utf8')
-      out.attrs_json = restoreTokens(decompressed, resolvePathById)
+      out.attrs_json = restoreTokens(decompressed, resolvePathById, strict)
     } catch (err) {
+      if (strict) {
+        if (err && typeof err === 'object' && 'code' in err && String(err.code).startsWith('YUNNA_')) throw err
+        fail('YUNNA_CODEC_CORRUPT', `解压 attrs_zst 失败：${err instanceof Error ? err.message : String(err)}`)
+      }
       console.warn(`[yunna-codec] attrs_zst decompress fallback: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
   if (hasRawZst) {
     try {
       const decompressed = zlib.zstdDecompressSync(out.raw_zst).toString('utf8')
-      out.raw_ref_json = restoreTokens(decompressed, resolvePathById)
+      out.raw_ref_json = restoreTokens(decompressed, resolvePathById, strict)
     } catch (err) {
+      if (strict) {
+        if (err && typeof err === 'object' && 'code' in err && String(err.code).startsWith('YUNNA_')) throw err
+        fail('YUNNA_CODEC_CORRUPT', `解压 raw_zst 失败：${err instanceof Error ? err.message : String(err)}`)
+      }
       console.warn(`[yunna-codec] raw_zst decompress fallback: ${err instanceof Error ? err.message : String(err)}`)
     }
   }

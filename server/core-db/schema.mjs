@@ -316,6 +316,7 @@ const SCHEMA_MIGRATIONS = [
   // 2 → 3：表是空的，历史由用量投影重算补齐；进度键一并清掉，退回版本 2 再升上来也会重算
   `${SESSION_MODEL_USAGE_SQL}\nDELETE FROM plugin_kv WHERE plugin_id = '_system.usage' AND ns_key = 'projected_seq_v3';`,
   TOPIC_RELATION_INDEX_SQL, // 3 → 4：补齐 span_id 与主题关联 kind 局部索引，消除 readTopicRelations 全表扫描
+  db => ensureCompressionColumns(db), // 4 → 5：路径字典表 source_files + Zstd 列压缩 (attrs_zst, raw_zst)，阻止不兼容旧版直读未解压 BLOB
 ]
 export const HOST_DB_SCHEMA_VERSION = SCHEMA_MIGRATIONS.length + 1 // 存原始事件与状态表，用 PRAGMA user_version 管版本迁移
 
@@ -334,7 +335,13 @@ function migrateSchema(db) {
         db.exec('COMMIT')
         return
       }
-      db.exec(version === 0 ? SCHEMA_SQL : SCHEMA_MIGRATIONS[version - 1])
+      if (version === 0) {
+        db.exec(SCHEMA_SQL)
+      } else {
+        const step = SCHEMA_MIGRATIONS[version - 1]
+        if (typeof step === 'function') step(db)
+        else db.exec(step)
+      }
       db.exec(`PRAGMA user_version = ${version === 0 ? HOST_DB_SCHEMA_VERSION : version + 1}`)
       db.exec('COMMIT')
     } catch (error) {

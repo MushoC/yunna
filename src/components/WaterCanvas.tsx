@@ -33,17 +33,31 @@ export const WaterCanvas = memo(function WaterCanvas({ pulseKey, dark }: WaterCa
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
-    const reduced = typeof window.matchMedia === 'function'
-      && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (reduced) return
-
+    const mq = typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)')
+      : null
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     const st = stateRef.current
 
+    const cancelWave = () => {
+      if (st.raf !== null) {
+        window.cancelAnimationFrame(st.raf)
+        st.raf = null
+      }
+      st.curr.fill(0)
+      st.prev.fill(0)
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+    }
+
+    const onMotionChange = () => {
+      if (mq?.matches) cancelWave()
+    }
+    mq?.addEventListener?.('change', onMotionChange)
+
     const step = () => {
       st.raf = null
-      if (document.visibilityState === 'hidden') return
+      if (document.visibilityState === 'hidden' || mq?.matches) return
       const { curr, prev } = st
       const next = prev // swap buffers in-place after wave step
       let maxAmp = 0
@@ -97,6 +111,7 @@ export const WaterCanvas = memo(function WaterCanvas({ pulseKey, dark }: WaterCa
     }
 
     st.wakeFn = (normX = 0.92, normY = 0.48, strength = 0.85) => {
+      if (mq?.matches) return
       const cx = Math.max(2, Math.min(COLS - 3, Math.round(normX * (COLS - 1))))
       const cy = Math.max(2, Math.min(ROWS - 3, Math.round(normY * (ROWS - 1))))
       for (let dy = -1; dy <= 1; dy += 1) {
@@ -111,6 +126,7 @@ export const WaterCanvas = memo(function WaterCanvas({ pulseKey, dark }: WaterCa
     }
 
     return () => {
+      mq?.removeEventListener?.('change', onMotionChange)
       if (st.raf !== null) {
         window.cancelAnimationFrame(st.raf)
         st.raf = null

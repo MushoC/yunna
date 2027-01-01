@@ -548,11 +548,14 @@ function searchHistory(reader, args) {
       try {
         const text = zlib.zstdDecompressSync(fs.readFileSync(path.join(reader.archivesDir, fileName))).toString('utf8')
         const lines = text.split('\n')
+        const fastSafeTerms = lowered.filter(t => /^[a-z0-9_-]+$/.test(t))
         for (let i = lines.length - 1; i >= 0 && hits.size < limit; i -= 1) {
           const line = lines[i].trim()
           if (!line) continue
-          const lineLower = line.toLowerCase()
-          if (!lowered.every(term => lineLower.includes(term))) continue
+          if (fastSafeTerms.length > 0) {
+            const lineLower = line.toLowerCase()
+            if (!fastSafeTerms.every(term => lineLower.includes(term))) continue
+          }
           const ev = JSON.parse(line)
           if (!ev || typeof ev.session_id !== 'string' || String(ev.kind || '').startsWith('gov.')) continue
           const sRow = sessions.get(ev.session_id)
@@ -873,7 +876,10 @@ export function callRecallTool(name, args = {}, { dbPath = null, env = process.e
     inTx = true
     const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name))
     if (!tables.has('trace_events') || !tables.has('sessions_view')) return unavailable('host.db 是空库，还没有事件表')
-    const archivesDir = resolveLedgerArchivesDir({ yunnaHome: path.dirname(file) })
+    const explicitHome = typeof env?.YUNNA_HOME === 'string' && env.YUNNA_HOME.trim()
+      ? env.YUNNA_HOME.trim()
+      : (typeof env?.DESK_HOME === 'string' && env.DESK_HOME.trim() ? env.DESK_HOME.trim() : null)
+    const archivesDir = resolveLedgerArchivesDir({ yunnaHome: explicitHome ?? path.dirname(file), env })
     const reader = tool.run === getHandoff ? { db } : createReader(db, tables, archivesDir)
     const out = tool.run(reader, args && typeof args === 'object' ? args : {}, { now })
     return sanitizeMcpOutput(out)

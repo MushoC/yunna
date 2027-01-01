@@ -42,10 +42,16 @@ function isProviderWorkbay(node: Provider): boolean {
 function isProviderBusy(node: Provider): boolean {
   if (!('kind' in node)) return isPoolBusy(node) || Boolean(node.jobs?.some(j => j.state === 'running'))
   if (node.kind === 'sandbox') {
-    return Boolean(node.limited) || (node.activity?.cloud_agents ?? 0) > 0 || (node.activity?.cloud_threads ?? 0) > 0
+    return Boolean(node.limited) || (node.activity?.cloud_agents ?? 0) > 0
       || Boolean(node.jobs?.some(j => j.state === 'running'))
   }
   return node.status === 'busy' || Boolean(node.jobs?.some(j => j.state === 'running'))
+}
+
+function shellQuoteSingle(value: string): string {
+  const clean = value.replace(/[\r\n\0]/g, '')
+  if (/^[A-Za-z0-9_./:@=-]+$/.test(clean)) return clean
+  return `'${clean.replace(/'/g, "'\\''")}'`
 }
 
 function cloudState(pool: CloudPool, t: Messages) {
@@ -214,18 +220,8 @@ function TriangleMesh({
           {pts.length >= 2 && pts.map((p, i) => {
             const next = pts[(i + 1) % pts.length]
             if (pts.length === 2 && i === 1) return null
-            const midX = (p.svgX + next.svgX) / 2
-            const midY = (p.svgY + next.svgY) / 2
-            const edgeLabel = i === 0 ? t.starRing.edgeSync : i === 1 ? t.starRing.edgeRelay : t.starRing.edgeCompute
             return (
-              <g key={`edge-${i}`}>
-                <line x1={p.svgX} y1={p.svgY} x2={next.svgX} y2={next.svgY} className="star-mesh-edge" />
-                {pts.length === 3 && (
-                  <text x={midX} y={midY + (i === 1 ? 14 : -5)} textAnchor="middle" className="star-edge-label">
-                    {edgeLabel}
-                  </text>
-                )}
-              </g>
+              <line key={`edge-${i}`} x1={p.svgX} y1={p.svgY} x2={next.svgX} y2={next.svgY} className="star-mesh-edge" />
             )
           })}
 
@@ -249,10 +245,10 @@ function TriangleMesh({
             </>
           )}
           {targetSide && (
-            <>
+            <g className="star-cross-beam">
               <path d={crossPath(originPt, targetSide, 78)} className="track-primary" />
               <path d={crossPath(originPt, targetSide, 78)} className="track-signal" />
-            </>
+            </g>
           )}
 
           {/* Backup relay beam */}
@@ -268,10 +264,28 @@ function TriangleMesh({
           {backupSide && (
             <path
               d={crossPath(targetDeviceIdx >= 0 && pts[targetDeviceIdx] ? pts[targetDeviceIdx] : originPt, backupSide, 152)}
-              className="track-backup"
+              className="track-backup star-cross-beam"
             />
           )}
         </svg>
+
+        {/* Crisp HTML edge relation pills (never horizontally stretched by SVG preserveAspectRatio) */}
+        {pts.length === 3 && pts.map((p, i) => {
+          const next = pts[(i + 1) % pts.length]
+          const midXPct = (p.xPct + next.xPct) / 2
+          const midYPct = (p.yPct + next.yPct) / 2 + (i === 1 ? 6 : -3)
+          const edgeLabel = i === 0 ? t.starRing.edgeSync : i === 1 ? t.starRing.edgeRelay : t.starRing.edgeCompute
+          return (
+            <span
+              key={`pill-${i}`}
+              className="star-edge-pill"
+              style={{ left: `${midXPct}%`, top: `${midYPct}%` }}
+              aria-hidden="true"
+            >
+              {edgeLabel}
+            </span>
+          )
+        })}
 
         {devices.map((node, idx) => {
           const pt = pts[idx] ?? { xPct: 50, yPct: 50 }
@@ -319,38 +333,45 @@ function buildDispatchTemplates(
   lang: Locale,
 ): { agentPrompt: string; cliCmd: string } {
   const proj = projectName && projectName.trim() ? projectName.trim() : 'current-workspace'
+  const safeProjArg = shellQuoteSingle(proj)
   const jobLabel = formatWorkload(workload, lang)
 
   if (node.id === 'colab') {
+    const ready = !('kind' in node) && node.binding.status === 'ready'
     return {
       agentPrompt: lang === 'en'
         ? `Dispatch "${jobLabel}" for project "${proj}" onto Google Colab via yunna-agy-bridge / colab-operator: 1) run preflight CCU balance & active runtime check; 2) execute the job on L4/A100; 3) verify output and immediately disconnect/teardown the Colab VM in postflight.`
         : `请把项目「${proj}」的「${jobLabel}」任务派发到 Google Colab 执行（走 yunna-agy-bridge / colab-operator）：1）前置核验 CCU 余额与当前活跃会话；2）挂载合适 GPU 跑完任务并取回产物；3）后置必须断开并释放 Colab 实例，确认回到 0 燃烧。`,
-      cliCmd: `colab run --project ${JSON.stringify(proj)} --workload ${workload}`,
+      cliCmd: ready ? `colab run --project ${safeProjArg} --workload ${workload}` : 'colab auth status',
     }
   }
   if (node.id === 'flow') {
+    const ready = !('kind' in node) && node.binding.status === 'ready'
     return {
       agentPrompt: lang === 'en'
         ? `Prepare "${jobLabel}" for project "${proj}" in Google Flow: check live credit balance first, stage prompts/ingredients in checkpoint mode, and pause for confirmation before spending credits.`
         : `请为项目「${proj}」在 Google Flow 准备「${jobLabel}」制作：先核验当前 Credits 水位，按 checkpoint 模式备齐分镜与参数，扣点生成前停下等我确认。`,
-      cliCmd: `gflow get-credits && gflow list-projects`,
+      cliCmd: ready ? 'gflow get-credits && gflow list-projects' : 'gflow auth-status',
     }
   }
   if (node.id === 'claude_cloud') {
+    const hasCloud = 'kind' in node && Boolean(node.capabilities?.cloud)
+    const promptArg = shellQuoteSingle(`Run ${jobLabel} for ${proj}`)
     return {
       agentPrompt: lang === 'en'
-        ? `Delegate "${jobLabel}" for "${proj}" to a parallel Claude Cloud / remote session: keep local tree clean, verify read-only context first, and return a concise diff summary.`
+        ? `Delegate "${jobLabel}" for "${proj}" to a parallel Claude Cloud session: verify read-only branch state first and return a concise verification summary.`
         : `请将项目「${proj}」的「${jobLabel}」任务分派至 Claude Cloud 并行执行：先只读核对分支状态，完成后带回验证结果与精简摘要。`,
-      cliCmd: `claude --teleport`,
+      cliCmd: hasCloud ? `claude --cloud ${promptArg}` : `claude ${promptArg}`,
     }
   }
   if (node.id === 'codex_cloud') {
+    const hasCloud = 'kind' in node && Boolean(node.capabilities?.cloud)
+    const promptArg = shellQuoteSingle(`Run ${jobLabel} verification for ${proj}`)
     return {
       agentPrompt: lang === 'en'
         ? `Run "${jobLabel}" for "${proj}" in Codex Cloud sandbox: verify tests and constraints before returning the patch report.`
         : `请把项目「${proj}」的「${jobLabel}」提交到 Codex Cloud 沙盒并行跑完测试与审查，完成后汇报核验结论。`,
-      cliCmd: `codex exec --full-auto ${JSON.stringify(`Run ${jobLabel} verification for ${proj}`)}`,
+      cliCmd: hasCloud ? `codex exec --cloud ${promptArg}` : `codex exec ${promptArg}`,
     }
   }
   const label = displayProviderLabel(node.id, node.label, lang)
@@ -358,7 +379,7 @@ function buildDispatchTemplates(
     agentPrompt: lang === 'en'
       ? `Dispatch "${jobLabel}" for "${proj}" to ${label}, verifying quota before launch and confirming clean release afterward.`
       : `请将项目「${proj}」的「${jobLabel}」派发至 ${label} 执行，前置核对额度并在结束后确认释放资源。`,
-    cliCmd: `# ${label} (${workload}) — ${proj}`,
+    cliCmd: `# ${label} (${workload})`,
   }
 }
 
@@ -390,30 +411,39 @@ function workbaySlotText(node: Provider, busy: boolean, lang: Locale, t: Message
     return t.starRing.activeSlot
   }
   if ('kind' in node && node.kind === 'sandbox' && busy) {
-    const agents = node.activity?.cloud_agents ?? node.activity?.cloud_threads
+    const agents = node.activity?.cloud_agents
     if (agents) return `${t.fleet.service.cloudAgents} ×${agents}`
     if (node.limited) return t.fleet.service.windowFull
     return t.starRing.activeSlot
+  }
+  if (!node.online || (!('kind' in node) && node.source === 'unverified')) {
+    return t.starRing.idleUnverified
   }
   return t.starRing.idleZeroBurn
 }
 
 function WorkbayCard({
   node,
+  workload,
+  projectName,
   primary,
   backup,
   detailOpen,
   dispatchOpen,
   onToggleDetail,
   onToggleDispatch,
+  onCloseDispatch,
 }: {
   node: Provider
+  workload: Workload
+  projectName: string | null | undefined
   primary: boolean
   backup: boolean
   detailOpen: boolean
   dispatchOpen: boolean
   onToggleDetail: () => void
   onToggleDispatch: () => void
+  onCloseDispatch: () => void
 }) {
   const { lang, t } = useI18n()
   const busy = isProviderBusy(node)
@@ -472,6 +502,16 @@ function WorkbayCard({
           <ArrowUpRight size={12} />
         </button>
       </div>
+
+      {/* Rendered directly below `.workbay-actions` so `+ 派活` preserves 0.0px screen coordinate stability at every width */}
+      {dispatchOpen && (
+        <DispatchGuideBar
+          node={node}
+          workload={workload}
+          projectName={projectName}
+          onClose={onCloseDispatch}
+        />
+      )}
     </div>
   )
 }
@@ -955,13 +995,14 @@ export const FleetPanel = memo(function FleetPanel({
 }) {
   const { lang, t } = useI18n()
   const [expanded, setExpanded] = useState<string | null>(null)
-  const [dispatchNodeId, setDispatchNodeId] = useState<string | null>(null)
+  const [openDispatches, setOpenDispatches] = useState<Record<string, boolean>>({})
   const [auditOpen, setAuditOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   useDismiss(root, expanded != null, '.fleet-popover, [data-node]', () => setExpanded(null))
 
   const toggleDetail = (id: string) => setExpanded(cur => cur === id ? null : id)
-  const toggleDispatch = (id: string) => setDispatchNodeId(cur => cur === id ? null : id)
+  const toggleDispatch = (id: string) => setOpenDispatches(cur => ({ ...cur, [id]: !cur[id] }))
+  const closeDispatch = (id: string) => setOpenDispatches(cur => ({ ...cur, [id]: false }))
 
   const devices = useMemo(() => orderDevicesForMesh(fleet?.devices ?? []), [fleet?.devices])
   const providers: Provider[] = useMemo(() => (fleet ? [...fleet.pools, ...fleet.services] : []), [fleet])
@@ -997,7 +1038,6 @@ export const FleetPanel = memo(function FleetPanel({
   const rightBayIds = useMemo(() => new Set(rightBays.map(b => b.id)), [rightBays])
 
   const expandedNode = nodes.find(n => n.id === expanded) ?? null
-  const dispatchNode = providers.find(p => p.id === dispatchNodeId) ?? null
   const job = jobIcons.find(([id]) => id === workload) ?? jobIcons[0]
   const Icon = job[1]
 
@@ -1057,12 +1097,15 @@ export const FleetPanel = memo(function FleetPanel({
                   <WorkbayCard
                     key={bay.id}
                     node={bay}
+                    workload={workload}
+                    projectName={projectName}
                     primary={bay.id === fleet.recommendation.target_id}
                     backup={bay.id === fleet.recommendation.fallback_id}
                     detailOpen={bay.id === expanded}
-                    dispatchOpen={bay.id === dispatchNodeId}
+                    dispatchOpen={Boolean(openDispatches[bay.id])}
                     onToggleDetail={() => toggleDetail(bay.id)}
                     onToggleDispatch={() => toggleDispatch(bay.id)}
+                    onCloseDispatch={() => closeDispatch(bay.id)}
                   />
                 ))}
               </div>
@@ -1089,27 +1132,20 @@ export const FleetPanel = memo(function FleetPanel({
                   <WorkbayCard
                     key={bay.id}
                     node={bay}
+                    workload={workload}
+                    projectName={projectName}
                     primary={bay.id === fleet.recommendation.target_id}
                     backup={bay.id === fleet.recommendation.fallback_id}
                     detailOpen={bay.id === expanded}
-                    dispatchOpen={bay.id === dispatchNodeId}
+                    dispatchOpen={Boolean(openDispatches[bay.id])}
                     onToggleDetail={() => toggleDetail(bay.id)}
                     onToggleDispatch={() => toggleDispatch(bay.id)}
+                    onCloseDispatch={() => closeDispatch(bay.id)}
                   />
                 ))}
               </div>
             </div>
           </div>
-        )}
-
-        {/* Inline 1-Click Cloud Dispatch Guide Bar */}
-        {fleet && !failed && dispatchNode && (
-          <DispatchGuideBar
-            node={dispatchNode}
-            workload={workload}
-            projectName={projectName}
-            onClose={() => setDispatchNodeId(null)}
-          />
         )}
 
         {/* Ecosystem & Egress Shelf (Drive, Tripo, Nano Banana, GitHub, Egress Domains) */}

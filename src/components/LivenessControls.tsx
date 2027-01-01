@@ -121,6 +121,7 @@ export const LedgerRetentionBar = memo(function LedgerRetentionBar({
   const [switching, setSwitching] = useState(false)
   const [compacting, setCompacting] = useState(false)
   const [feedback, setFeedback] = useState<string | null>(null)
+  const [errorText, setErrorText] = useState<string | null>(null)
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -136,34 +137,39 @@ export const LedgerRetentionBar = memo(function LedgerRetentionBar({
   }, [refreshStatus])
 
   useEffect(() => {
-    if (!feedback) return
-    const id = window.setTimeout(() => setFeedback(null), 5000)
+    if (!feedback && !errorText) return
+    const id = window.setTimeout(() => {
+      setFeedback(null)
+      setErrorText(null)
+    }, 5000)
     return () => window.clearTimeout(id)
-  }, [feedback])
+  }, [feedback, errorText])
 
   const selectMode = async (mode: RetentionMode) => {
     if (!status || status.mode === mode || switching || compacting) return
     setSwitching(true)
+    setErrorText(null)
     try {
-      await yunnaApi.updateConfig({
+      const saved = await yunnaApi.updateConfig({
         retention: { mode, hot_days: status.hot_days },
       })
-      setStatus(prev => (prev ? { ...prev, mode } : prev))
+      const confirmedMode = saved.config.retention?.mode ?? mode
+      setStatus(prev => (prev ? { ...prev, mode: confirmedMode } : prev))
     } catch (err) {
-      void err
+      setErrorText(err instanceof Error ? err.message : String(err))
     } finally {
       setSwitching(false)
     }
   }
 
   const runCompact = async () => {
-    if (!status || compacting) return
+    if (!status || switching || compacting) return
     setCompacting(true)
+    setErrorText(null)
     try {
+      // Omit stale client `mode` so the server executes against the latest persisted retention config.
       const report = await yunnaApi.compactLedger({
-        mode: status.mode,
-        hot_days: status.hot_days,
-        persist_mode: true,
+        persist_mode: false,
         vacuum: true,
       })
       const savedBytes = Math.max(0, report.before_bytes - report.after_bytes)
@@ -171,7 +177,7 @@ export const LedgerRetentionBar = memo(function LedgerRetentionBar({
       await refreshStatus()
       onCompacted?.()
     } catch (err) {
-      void err
+      setErrorText(err instanceof Error ? err.message : String(err))
     } finally {
       setCompacting(false)
     }
@@ -180,6 +186,9 @@ export const LedgerRetentionBar = memo(function LedgerRetentionBar({
   if (!status) return null
   const totalBytes = status.db_bytes + status.wal_bytes
   const activeMode = status.mode
+  const hotDays = status.hot_days
+  const desc2b = t.retention.mode2bDesc(hotDays)
+  const desc2a = t.retention.mode2aDesc(hotDays)
 
   if (variant === 'card') {
     return (
@@ -204,8 +213,8 @@ export const LedgerRetentionBar = memo(function LedgerRetentionBar({
 
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2" role="radiogroup" aria-label={t.retention.barTitle}>
           {([
-            { id: 'ledger_only', title: t.retention.mode2bShort, desc: t.retention.mode2bDesc },
-            { id: 'cold_archive', title: t.retention.mode2aShort, desc: t.retention.mode2aDesc },
+            { id: 'ledger_only', title: t.retention.mode2bShort, desc: desc2b },
+            { id: 'cold_archive', title: t.retention.mode2aShort, desc: desc2a },
           ] as const).map(opt => {
             const active = activeMode === opt.id
             return (
@@ -231,12 +240,12 @@ export const LedgerRetentionBar = memo(function LedgerRetentionBar({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
-          <span className="text-12 text-muted-foreground" aria-live="polite">
-            {feedback ?? (activeMode === 'ledger_only' ? t.retention.mode2bDesc : t.retention.mode2aDesc)}
+          <span className={`text-12 ${errorText ? 'text-destructive' : 'text-muted-foreground'}`} aria-live="polite">
+            {errorText ?? feedback ?? (activeMode === 'ledger_only' ? desc2b : desc2a)}
           </span>
           <button
             type="button"
-            disabled={compacting}
+            disabled={switching || compacting}
             onClick={() => void runCompact()}
             className="retention-compact-btn"
           >
@@ -264,6 +273,7 @@ export const LedgerRetentionBar = memo(function LedgerRetentionBar({
           </span>
         )}
         {feedback && <span className="text-ok" aria-live="polite">· {feedback}</span>}
+        {errorText && <span className="text-destructive" role="alert">· {errorText}</span>}
       </div>
 
       <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -273,7 +283,7 @@ export const LedgerRetentionBar = memo(function LedgerRetentionBar({
             aria-pressed={activeMode === 'ledger_only'}
             disabled={switching || compacting}
             onClick={() => void selectMode('ledger_only')}
-            title={t.retention.mode2bDesc}
+            title={desc2b}
           >
             {t.retention.mode2bShort}
           </button>
@@ -282,7 +292,7 @@ export const LedgerRetentionBar = memo(function LedgerRetentionBar({
             aria-pressed={activeMode === 'cold_archive'}
             disabled={switching || compacting}
             onClick={() => void selectMode('cold_archive')}
-            title={t.retention.mode2aDesc}
+            title={desc2a}
           >
             {t.retention.mode2aShort}
           </button>
@@ -290,7 +300,7 @@ export const LedgerRetentionBar = memo(function LedgerRetentionBar({
 
         <button
           type="button"
-          disabled={compacting}
+          disabled={switching || compacting}
           onClick={() => void runCompact()}
           className="retention-compact-btn"
         >

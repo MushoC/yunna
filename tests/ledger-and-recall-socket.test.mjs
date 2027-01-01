@@ -7,6 +7,7 @@ import readline from 'node:readline'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { assertRouteResponse } from '../server/contracts/api-contract.mjs'
+import { queryCacheAnalytics } from '../server/cache-analytics.mjs'
 import { openHostDb } from '../server/core-db/host-db.mjs'
 import { startYunnaStack } from '../server/index.mjs'
 import { resolveLedgerArchivesDir } from '../server/lib/paths.mjs'
@@ -193,23 +194,27 @@ test('2B (ledger_only) prunes >30d step rows while preserving rollups, session a
   ])
 
   const rollupsBefore = hostDb.db.prepare('SELECT SUM(tokens_in) AS ti, ROUND(SUM(cost_usd), 4) AS cost FROM usage_daily_rollup').get()
+  const usage90Before = queryCacheAnalytics(hostDb, null, { sinceMs: nowMs - 90 * DAY_MS, untilMs: nowMs })
   const watermarksBefore = hostDb.getOriginWatermarks()
 
   const preStatus = hostDb.getLedgerStatus({ mode: 'ledger_only', hotDays: 30, nowMs })
   assertRouteResponse('ledger.status', preStatus)
-  assert.equal(preStatus.prunable_events, 2) // old llm.call + old tool.call (session.start, session.topic.linked, hot event, and spoke-dormant max-seq are protected!)
+  // Non-billing old tool.call is prunable; billing llm.call, session.*, hot event, and spoke-dormant max-origin_seq are permanently protected!
+  assert.equal(preStatus.prunable_events, 1)
 
   const report = hostDb.compactLedger({ mode: 'ledger_only', hotDays: 30, nowMs })
   assertRouteResponse('ledger.compact', report)
-  assert.equal(report.pruned_events, 2)
+  assert.equal(report.pruned_events, 1)
   assert.equal(report.archived_events, 0)
 
   const rollupsAfter = hostDb.db.prepare('SELECT SUM(tokens_in) AS ti, ROUND(SUM(cost_usd), 4) AS cost FROM usage_daily_rollup').get()
+  const usage90After = queryCacheAnalytics(hostDb, null, { sinceMs: nowMs - 90 * DAY_MS, untilMs: nowMs })
   assert.deepEqual(rollupsAfter, rollupsBefore)
+  assert.equal(usage90After.totals.api_cost_usd, usage90Before.totals.api_cost_usd, '90-day usage analytics must remain 100% exact after 2B pruning')
   assert.deepEqual(hostDb.getOriginWatermarks(), watermarksBefore)
 
   const remainingKinds = hostDb.db.prepare('SELECT kind FROM trace_events ORDER BY seq ASC').all().map(r => r.kind)
-  assert.deepEqual(remainingKinds, ['session.start', 'session.topic.linked', 'llm.call', 'tool.call'])
+  assert.deepEqual(remainingKinds, ['session.start', 'session.topic.linked', 'llm.call', 'llm.call', 'tool.call'])
 
   // Immutability triggers MUST be active after compactLedger finishes
   assert.throws(() => {
@@ -414,4 +419,123 @@ test('yunna-recall-mcp proxies over daemon recall.sock and falls back cleanly wh
     },
   ])
   assert.equal(offlineResp.result?.structuredContent?.hits?.[0]?.session_id, 'sess-socket-proxy')
+})
+
+test('regression: transaction rollback clears path dictionary cache, repeated compactLedger never drops attrs_zst, and strict 2A hydration aborts on missing dictionary', t => {
+  const dir = makeTempDir('yunna-peer-reg-')
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const dbPath = path.join(dir, 'host.db')
+  const archivesDir = path.join(dir, 'archives')
+  const nowMs = Date.UTC(2026, 11, 31, 12, 0, 0)
+  const oldMs = nowMs - 60 * DAY_MS
+
+  const hostDb = openHostDb({ dbPath, hostId: 'host-reg' })
+  t.after(() => hostDb.close())
+
+  // 1. P0 #1: Rolled-back batch must never poison pathToId / idToPath mapping
+  assert.throws(() => {
+    hostDb.appendEventsBatch([
+      {
+        event_id: ulid(oldMs),
+        trace_id: randomTraceId(),
+        span_id: randomSpanId(),
+        source_kind: 'cli',
+        source_app: 'codex_cli',
+        session_id: 's-rb',
+        kind: 'tool.call',
+        ts_ms: oldMs,
+        summary_text: 'rollback candidate',
+        attrs_json: JSON.stringify({ cwd: '/workspace/path-alpha-first', detail: 'x'.repeat(120) }),
+      },
+      {}, // invalid event triggers transaction rollback
+    ])
+  })
+
+  hostDb.appendEventsBatch([
+    {
+      event_id: ulid(oldMs + 10),
+      trace_id: randomTraceId(),
+      span_id: randomSpanId(),
+      source_kind: 'cli',
+      source_app: 'codex_cli',
+      session_id: 's-rb',
+      kind: 'tool.call',
+      ts_ms: oldMs + 10,
+      summary_text: 'valid beta',
+      attrs_json: JSON.stringify({ cwd: '/workspace/path-beta-second', detail: 'x'.repeat(120) }),
+    },
+    {
+      event_id: ulid(oldMs + 20),
+      trace_id: randomTraceId(),
+      span_id: randomSpanId(),
+      source_kind: 'cli',
+      source_app: 'codex_cli',
+      session_id: 's-rb',
+      kind: 'tool.call',
+      ts_ms: oldMs + 20,
+      summary_text: 'valid alpha',
+      attrs_json: JSON.stringify({ cwd: '/workspace/path-alpha-first', detail: 'x'.repeat(120) }),
+    },
+    // 2. P0 #2: Row with packed attrs_zst (multibyte git_branch) + unbeneficial raw_ref_json survives multiple compactLedger() passes
+    {
+      event_id: ulid(nowMs - 1000),
+      trace_id: randomTraceId(),
+      span_id: randomSpanId(),
+      source_kind: 'cli',
+      source_app: 'codex_cli',
+      session_id: 's-hot-keep',
+      kind: 'tool.call',
+      ts_ms: nowMs - 1000,
+      summary_text: 'multibyte hot row',
+      attrs_json: JSON.stringify({ content: 'KeepBody'.repeat(90), git_branch: '中文分支名称'.repeat(15) }),
+      raw_ref_json: '{"short":"123456789012345678901234567890"}',
+    },
+  ])
+
+  const hydratedRows = hostDb.db.prepare("SELECT * FROM trace_events WHERE session_id = 's-rb' ORDER BY seq").all().map(r => hostDb.hydrateEvent(r))
+  assert.equal(JSON.parse(hydratedRows[0].attrs_json).cwd, '/workspace/path-beta-second')
+  assert.equal(JSON.parse(hydratedRows[1].attrs_json).cwd, '/workspace/path-alpha-first')
+
+  hostDb.compactLedger({ mode: 'ledger_only', hotDays: 30, nowMs, vacuum: false })
+  hostDb.compactLedger({ mode: 'ledger_only', hotDays: 30, nowMs, vacuum: false })
+  const keptHot = hostDb.hydrateEvent(hostDb.db.prepare("SELECT * FROM trace_events WHERE session_id = 's-hot-keep'").get())
+  assert.equal(JSON.parse(keptHot.attrs_json).content, 'KeepBody'.repeat(90))
+
+  // 3. P0 #3 & P1 #12: Simulate missing source_files entry -> 2A cold_archive throws, rolls back DELETE, and leaves zero .jsonl.zst
+  hostDb.appendEventsBatch([
+    {
+      event_id: ulid(oldMs + 50),
+      trace_id: randomTraceId(),
+      span_id: randomSpanId(),
+      source_kind: 'cli',
+      source_app: 'codex_cli',
+      session_id: 's-corrupt-guard',
+      kind: 'tool.call',
+      ts_ms: oldMs + 50,
+      summary_text: 'guarded old row',
+      attrs_json: JSON.stringify({ cwd: '/workspace/missing-dict-entry-test', detail: 'z'.repeat(120) }),
+    },
+    {
+      event_id: ulid(nowMs),
+      trace_id: randomTraceId(),
+      span_id: randomSpanId(),
+      source_kind: 'cli',
+      source_app: 'codex_cli',
+      session_id: 's-corrupt-guard',
+      kind: 'turn.user',
+      ts_ms: nowMs,
+      summary_text: 'head anchor',
+    },
+  ])
+  hostDb.db.prepare("DELETE FROM source_files WHERE path = '/workspace/missing-dict-entry-test'").run()
+  // Re-open so in-memory idToPath cache is empty and must hit SQLite source_files
+  const reopened = openHostDb({ dbPath, hostId: 'host-reg' })
+  t.after(() => reopened.close())
+
+  const countBefore = reopened.db.prepare('SELECT COUNT(*) AS n FROM trace_events').get().n
+  assert.throws(() => {
+    reopened.compactLedger({ mode: 'cold_archive', hotDays: 30, archivesDir, nowMs, vacuum: false })
+  }, { code: 'YUNNA_CODEC_MISSING_PATH' })
+  assert.equal(reopened.db.prepare('SELECT COUNT(*) AS n FROM trace_events').get().n, countBefore, 'DELETE must roll back when hydration fails')
+  assert.equal(fs.existsSync(archivesDir) ? fs.readdirSync(archivesDir).length : 0, 0, 'no corrupt archive file may be published')
 })

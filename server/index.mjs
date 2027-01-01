@@ -252,6 +252,9 @@ export async function startYunnaStack({
               const evName = evLine.slice(6).trim()
               if (evName === 'trace_event') {
                 const parsed = JSON.parse(dataLine.slice(5).trim())
+                if (Number.isFinite(parsed?.id)) {
+                  lastHubLatestId = Math.max(lastHubLatestId ?? 0, parsed.id)
+                }
                 // Ignore echoes of our own spoke events
                 if (parsed?.origin_host && parsed.origin_host !== resolvedHostId) {
                   scheduleRealtimeSpokeSync(80)
@@ -272,9 +275,13 @@ export async function startYunnaStack({
           void err
         }
         await new Promise(resolve => {
-          const t = setTimeout(resolve, backoffMs)
+          const onAbort = () => { clearTimeout(t); resolve(undefined) }
+          const t = setTimeout(() => {
+            ac.signal.removeEventListener('abort', onAbort)
+            resolve(undefined)
+          }, backoffMs)
           t.unref?.()
-          ac.signal.addEventListener('abort', () => { clearTimeout(t); resolve(undefined) }, { once: true })
+          ac.signal.addEventListener('abort', onAbort, { once: true })
         })
         backoffMs = Math.min(30_000, backoffMs * 2)
       }

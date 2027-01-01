@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, FolderGit2, Laptop, Pause, Play, RefreshCw, Search, X } from 'lucide-react'
 import {
   formatClock,
@@ -24,6 +24,7 @@ interface EventStreamPageProps {
   knownHosts: string[]
   focus: EventFocus | null
   onFocus: (focus: EventFocus | null) => void
+  resyncTick?: number
 }
 
 interface ParsedAttrs {
@@ -186,7 +187,7 @@ function buildFlowSummary(steps: TraceEventRow[], t: Messages): string {
   return parts.join(' · ')
 }
 
-export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, onFocus }: EventStreamPageProps) {
+export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, onFocus, resyncTick = 0 }: EventStreamPageProps) {
   const { lang, t } = useI18n()
   const [viewMode, setViewMode] = useState<'grouped' | 'timeline'>('grouped')
   const [historyEvents, setHistoryEvents] = useState<TraceEventRow[]>([])
@@ -203,37 +204,52 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
   const [expandedStepId, setExpandedStepId] = useState<string | null>(null)
   const [groupStepLimits, setGroupStepLimits] = useState<Record<string, number>>({})
   const [older, setOlder] = useState<string | null>(null) // the steps before those that are loaded
+  const loadGenRef = useRef(0)
+
+  // Explicit jump to a focused session clears any stale search results or conflicting tool/host filters.
+  useEffect(() => {
+    if (!focus) return
+    setSearchQuery('')
+    setSearchResults(null)
+    setFilterTool('')
+    setFilterHost('')
+    setFilterStatus('')
+  }, [focus?.session_id, focus?.until_ms])
 
   const readEvents = (cursor: string | null) => yunnaApi.getEvents({
     limit: 250, cursor,
-    source_app: filterTool || undefined,
-    origin_host: filterHost || undefined,
-    status: filterStatus || undefined,
+    source_app: focus ? undefined : (filterTool || undefined),
+    origin_host: focus ? undefined : (filterHost || undefined),
+    status: focus ? undefined : (filterStatus || undefined),
     session_id: focus?.session_id,
   })
   const loadHistory = async () => {
+    const gen = ++loadGenRef.current
     setLoading(true)
     try {
       // A session that was opened from a run stands at the end of that run
       const res = await readEvents(focus?.until_ms ? `${focus.until_ms}:${Number.MAX_SAFE_INTEGER}` : null)
+      if (gen !== loadGenRef.current) return
       setHistoryEvents(res.events)
       setOlder(res.next_cursor)
       const first = focus && res.events[0]
       if (first) setExpandedGroupKey(`sess:${first.root_session_id || first.session_id}`)
     } finally {
-      setLoading(false)
+      if (gen === loadGenRef.current) setLoading(false)
     }
   }
 
   const loadOlder = async () => {
+    const gen = ++loadGenRef.current
     const res = await readEvents(older)
+    if (gen !== loadGenRef.current) return
     setHistoryEvents(prev => [...prev, ...res.events])
     setOlder(res.next_cursor)
   }
 
   useEffect(() => {
     void loadHistory()
-  }, [filterTool, filterHost, filterStatus, focus])
+  }, [filterTool, filterHost, filterStatus, focus, resyncTick])
 
   const runSearch = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -242,13 +258,14 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
       setSearchResults(null)
       return
     }
+    const gen = ++loadGenRef.current
     onFocus(null) // a search covers all sessions
     setLoading(true)
     try {
       const res = await yunnaApi.searchEvents(q, 180)
-      setSearchResults(res.events)
+      if (gen === loadGenRef.current) setSearchResults(res.events)
     } finally {
-      setLoading(false)
+      if (gen === loadGenRef.current) setLoading(false)
     }
   }
 
@@ -361,8 +378,8 @@ export function EventStreamPage({ liveEvents, liveConnected, knownHosts, focus, 
             if (s.billing_source === 'subscription') estSubUsd += s.cost_usd
             else apiUsd += s.cost_usd
           } else if (typeof s.est_cost_usd === 'number' && s.est_cost_usd > 0) {
-            if (s.billing_source === 'api') apiUsd += s.est_cost_usd
-            else estSubUsd += s.est_cost_usd
+            if (s.billing_source === 'subscription') estSubUsd += s.est_cost_usd
+            else apiUsd += s.est_cost_usd
           }
         }
         if (typeof s.duration_ms === 'number' && s.duration_ms > 0) durMs += s.duration_ms
@@ -738,7 +755,7 @@ const DetailedStepCard = memo(function DetailedStepCard({
   const showStepModel = Boolean(model && model !== groupPrimaryModel)
   const showStepHost = Boolean(ev.origin_host && ev.origin_host !== groupPrimaryHost)
   const cost = (typeof ev.cost_usd === 'number' && ev.cost_usd > 0) ? ev.cost_usd : (ev.est_cost_usd ?? null)
-  const isSub = ev.billing_source !== 'api'
+  const isSub = ev.billing_source === 'subscription'
   const hasUsage = Boolean(ev.tokens_in || ev.tokens_out || ev.tokens_cache_rd || ev.tokens_cache_wr || ev.duration_ms || cost)
   const badgeTool = attrs.toolName || sem.inlineTools
   const toneClass = sem.tone === 'error'
@@ -888,7 +905,7 @@ const EventRow = memo(function EventRow({ ev, open, toggle }: {
           <span className="truncate text-muted-foreground">
             {ev.tokens_cache_rd ? `${t.events.cacheShort} ${formatTokens(ev.tokens_cache_rd)}` : formatTokens(ev.tokens_in)}
           </span>
-          <span className="truncate">{cost !== null ? (ev.billing_source === 'api' ? formatUsd(cost) : `≈${formatUsd(cost)}`) : '—'}</span>
+          <span className="truncate">{cost !== null ? (ev.billing_source === 'subscription' ? `≈${formatUsd(cost)}` : formatUsd(cost)) : '—'}</span>
         </span>
       </button>
 

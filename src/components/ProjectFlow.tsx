@@ -127,8 +127,8 @@ export const ProjectFlow = memo(function ProjectFlow({ board, topics, search, fl
   const stacked = body > 0 && body < 700
   const left = stacked ? 104 : 330
   const width = Math.max(120, body - left - 12)
-  const { tasks, lanes, older } = useMemo(() => {
-    if (!timeline || !body) return { tasks: [], lanes: [], older: 0 }
+  const { tasks, lanes, fullLanes, older } = useMemo(() => {
+    if (!timeline || !body) return { tasks: [], lanes: [], fullLanes: [], older: 0 }
     const devices = (fleet?.devices ?? []).filter(d => !scope.host || [d.id, d.label].some(v => v.toLowerCase() === scope.host?.toLowerCase()))
     const word = search.trim().toLowerCase()
     const tasks = buildTasks(topics, devices, clouds, timeline, {
@@ -136,7 +136,12 @@ export const ProjectFlow = memo(function ProjectFlow({ board, topics, search, fl
       shows: (project, host) => (!members || members.has((project || UNASSIGNED).toLowerCase())) && (!scope.host || host.toLowerCase() === scope.host.toLowerCase()),
     }).filter(task => task.topic || !word || [task.checkout || UNASSIGNED, task.host, task.tool, task.title].some(text => text.toLowerCase().includes(word))) // the topics come filtered
     const page = geek ? { tasks, older: 0 } : newestTasks(tasks, width * pages, now, lang)
-    return { tasks, lanes: buildLanes(page.tasks, devices, index), older: page.older }
+    return {
+      tasks,
+      lanes: buildLanes(page.tasks, devices, index),
+      fullLanes: buildLanes(tasks, devices, index),
+      older: page.older,
+    }
   }, [topics, search, fleet, clouds, index, timeline, members, scope.host, sinceMs, gapMs, now, geek, body, width, pages, lang])
   const flow = useMemo(() => layoutFlow(lanes, { width, most: geek ? undefined : width * pages, now, geek, stacked, maxRows: allRows ? Infinity : MAX_ROWS, inset: older ? (lang === 'en' ? 88 : 68) : 0, lang }),
     [lanes, width, pages, now, geek, stacked, allRows, older, lang])
@@ -187,7 +192,7 @@ export const ProjectFlow = memo(function ProjectFlow({ board, topics, search, fl
     if (zoomTier !== 'macro') return []
     const BINS = 48
     const spanMs = Math.max(1, now - sinceMs)
-    return lanes.map(lane => {
+    return fullLanes.map(lane => {
       const bins = new Float64Array(BINS)
       let totalTasks = 0
       for (const row of lane.rows) {
@@ -204,7 +209,7 @@ export const ProjectFlow = memo(function ProjectFlow({ board, topics, search, fl
       for (let b = 0; b < BINS; b += 1) if (bins[b] > peak) peak = bins[b]
       return { lane, bins: Array.from(bins), peak, totalTasks }
     })
-  }, [zoomTier, lanes, sinceMs, now])
+  }, [zoomTier, fullLanes, sinceMs, now])
 
   return (
     <section ref={card} className="flow-card" data-geek={geek} data-zoom={zoomTier} data-stacked={stacked} aria-label={t.flow.title}>

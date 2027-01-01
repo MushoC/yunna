@@ -102,7 +102,7 @@ test('opening an existing host.db sheds its unused indexes in place: same versio
     const names = indexes(hostDb.db)
     assert.deepEqual(names.filter(n => ['idx_te_trace_span', 'idx_te_origin_cursor', 'idx_trace_events_span_id'].includes(n)), [])
     assert.ok(names.includes('idx_te_session_span') && names.includes('idx_te_source_ts'), 'fleet pins idx_te_source_ts by name')
-    assert.equal(hostDb.db.prepare('PRAGMA user_version').get()?.user_version, 4)
+    assert.equal(hostDb.db.prepare('PRAGMA user_version').get()?.user_version, 5)
     assert.throws(() => hostDb.db.exec("UPDATE trace_events SET status = 'error'"), /append|immutable|只增|DESK/i)
     assert.throws(() => hostDb.db.exec('DELETE FROM trace_events'), /append|immutable|只增|DESK/i)
     hostDb.close()

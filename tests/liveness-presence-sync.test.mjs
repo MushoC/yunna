@@ -175,28 +175,79 @@ test('5-state causal liveness, phi-accrual freshness, cache_bust detection, and 
   assert.ok(bust, 'must detect >40pp prompt cache drop')
   assert.ok(bust.drop_pp >= 80)
 
-  // 7. Shell-safe teleport_cmd escaping
+  // 7. Shell-safe teleport_cmd escaping, $HOME expansion, collector namespace stripping & OTLP suppression
+  const syntheticFqdnSpoke = ['spoke-box', 'mesh1234', 'ts', 'net'].join('.')
+  const syntheticFqdnMain = ['node-main', 'mesh999', 'ts', 'net'].join('.')
   const cmd = buildTeleportCommand({
-    sessionId: 'sess-123;$(rm -rf /)',
+    sessionId: 'claude:sess-123;$(rm -rf /)',
     sourceApp: 'claude_cli',
-    originHost: 'spoke-box',
+    originHost: syntheticFqdnSpoke,
     localHostId: 'node-main',
     projectId: 'yunna',
-    cwd: "/workspace/project's dir",
+    cwd: null,
   })
   assert.equal(cmd.includes('$('), false, 'hostile characters in sessionId must be stripped')
+  assert.equal(cmd.includes('claude:'), false, 'collector namespace prefix must be stripped')
+  assert.equal(cmd.includes('mesh1234'), false, 'private Tailnet FQDN suffix must be stripped')
   assert.match(cmd, /^ssh -t spoke-box /)
+  assert.ok(cmd.includes('"$HOME"/Projects/yunna'), 'home path must expand $HOME cleanly')
+  assert.equal(buildTeleportCommand({
+    sessionId: 'otlp-1',
+    sourceApp: 'custom-backend-service',
+    originHost: 'node-main',
+    localHostId: 'node-main',
+    projectId: 'yunna',
+    cwd: null,
+  }), '', 'unknown OTLP service names must never become shell commands')
 
-  // 8. Presence mood prioritization
+  // Windows CSV tasklist image matching + NULL cache telemetry non-misfire
+  const winPs = parsePsOutputForAgents('"codex.exe","1234","Console","1","20,000 K"\n', nowMs)
+  assert.equal(winPs.families.has('codex'), true)
+  hostDb.appendEventsBatch([
+    {
+      event_id: ulid(nowMs - 10_000),
+      trace_id: randomTraceId(),
+      span_id: randomSpanId(),
+      source_kind: 'cli',
+      source_app: 'claude_cli',
+      session_id: 'sess-no-cache-fields',
+      kind: 'llm.call',
+      model: 'claude-sonnet-4-6',
+      tokens_in: 2_000,
+      tokens_cache_rd: 18_000,
+      ts_ms: nowMs - 20_000,
+      summary_text: 'Warm call',
+    },
+    {
+      event_id: ulid(nowMs - 5_000),
+      trace_id: randomTraceId(),
+      span_id: randomSpanId(),
+      source_kind: 'cli',
+      source_app: 'claude_cli',
+      session_id: 'sess-no-cache-fields',
+      kind: 'llm.call',
+      model: 'claude-sonnet-4-6',
+      tokens_in: 20_000,
+      tokens_cache_rd: null,
+      tokens_cache_wr: null,
+      ts_ms: nowMs - 5_000,
+      summary_text: 'Telemetry omitted',
+    },
+  ])
+  assert.equal(queryLivenessSignals(hostDb, ['sess-no-cache-fields'], nowMs).cacheBusts.has('sess-no-cache-fields'), false)
+
+  // 8. Presence mood prioritization & Tailnet domain stripping
   const presence = buildPresenceSnapshot({
-    hostId: 'node-main',
+    hostId: syntheticFqdnMain,
     nowMs,
     sessions: [
-      { causal_state: 'running', origin_host: 'node-main', cache_bust: bust },
+      { causal_state: 'running', origin_host: syntheticFqdnMain, cache_bust: bust },
       { causal_state: 'awaiting_owner', origin_host: 'spoke-box', cache_bust: null },
     ],
   })
   assertRouteResponse('presence', presence)
+  assert.equal(presence.host_id, 'node-main')
+  assert.equal(presence.primary_compute_target, 'node-main')
   assert.equal(presence.mood, 'focused')
   assert.equal(presence.active_agents, 1)
   assert.equal(presence.awaiting_owner, 1)

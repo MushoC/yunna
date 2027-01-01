@@ -71,6 +71,7 @@ function tryDaemonSocketCall(req, timeoutMs = 450) {
       resolve(val)
     }
     const socket = net.createConnection(sockPath)
+    socket.setEncoding('utf8')
     // Tools like fleet status may probe SSH up to 8s once connected; 450ms bounds initial connect only.
     const timer = setTimeout(() => finish(null), timeoutMs)
     socket.once('connect', () => {
@@ -80,7 +81,11 @@ function tryDaemonSocketCall(req, timeoutMs = 450) {
     })
     let buf = ''
     socket.on('data', chunk => {
-      buf += chunk.toString('utf8')
+      buf += chunk
+      if (buf.length > 8 * 1024 * 1024) {
+        finish(null)
+        return
+      }
       const nl = buf.indexOf('\n')
       if (nl >= 0) {
         const line = buf.slice(0, nl).trim()

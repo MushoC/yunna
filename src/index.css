@@ -151,6 +151,8 @@
 }
 
 
+html, body, .yunna-nav + main { overflow-anchor: none; }
+.yunna-shell { overflow-x: clip; overflow-anchor: none; }
 /* The same navigation folds into a top rail at tablet and phone widths. */
 .yunna-nav {
   position: sticky;
@@ -559,7 +561,7 @@
 }
 .topic-filters :is(button, input, label, div) { min-width: 0; }
 .topic-filters svg { flex: none; }
-.topic-filters input { width: 100%; background: transparent; }
+.topic-filters input { width: 100%; height: 100%; min-height: 28px; background: transparent; }
 .topic-filters input:focus-visible { outline: none; box-shadow: none; border-color: hsl(var(--primary)); }
 .topic-filters input::placeholder { color: hsl(var(--muted-foreground)); }
 .project-trigger, .device-segments, .topic-search {
@@ -823,7 +825,7 @@ body:has(.setup-dialog[open]) { overflow: hidden; }
 .project-heading { flex: 1; margin-right: 8px; }
 .project-badges { max-width: 100%; font-size: var(--fs-10); }
 .project-heading .project-badges { max-width: 68%; flex: 0 1 auto; }
-.project-port, .project-domain { border-radius: 5px; padding: 2px 5px; white-space: nowrap; }
+.project-port, .project-domain { max-width: 100%; overflow: hidden; text-overflow: ellipsis; border-radius: 5px; padding: 2px 5px; white-space: nowrap; }
 .project-port { background: hsl(var(--secondary)); font-family: "JetBrains Mono", monospace; }
 .project-domain { color: var(--route-1); background: color-mix(in srgb, var(--route-1) 8%, transparent); }
 .port-node .project-domain { display: block; max-width: 260px; }
@@ -909,7 +911,7 @@ body:has(.setup-dialog[open]) { overflow: hidden; }
 .flow-row b { flex: 0 1 auto; min-width: 0; padding: 1px 6px; border-radius: 5px; font-weight: 400; color: var(--dim); background: hsl(var(--input) / .13); }
 .flow-row:enabled:hover { color: var(--gold); }
 .flow-older {
-  position: absolute; z-index: 1; left: calc(var(--left) - 2px); top: 2px; display: inline-flex; align-items: center; height: 20px; padding: 0 8px 0 4px;
+  position: absolute; z-index: 1; left: calc(var(--left) - 2px); top: 2px; display: inline-flex; align-items: center; min-height: 24px; padding: 0 8px 0 4px;
   border-radius: 10px; font-size: var(--fs-11); color: var(--dim); background: hsl(var(--secondary));
 }
 .flow-older:hover { color: hsl(var(--foreground)); }
@@ -926,6 +928,7 @@ body:has(.setup-dialog[open]) { overflow: hidden; }
 .flow-card .flow-guide { stroke: hsl(var(--border)); stroke-width: 1; stroke-dasharray: 1 4; }
 .flow-pause { stroke: hsl(var(--input) / .55); stroke-dasharray: 1 5; stroke-width: 1.5; }
 .flow-relay { stroke: var(--gold); opacity: .8; stroke-width: 1.5; pointer-events: none; }
+.flow-task:not([aria-hidden="true"]) { min-width: 24px; min-height: 24px; }
 .flow-task {
   position: absolute; display: flex; align-items: center; overflow: clip; border-radius: 12px; white-space: nowrap; text-align: left;
   border: 1px solid color-mix(in srgb, var(--tool) 34%, transparent);
@@ -1322,9 +1325,17 @@ body:has(.setup-dialog[open]) { overflow: hidden; }
   stroke-width: 1.5;
   vector-effect: non-scaling-stroke;
 }
-.star-edge-label {
-  font: 500 9.5px "JetBrains Mono", monospace;
-  fill: hsl(var(--muted-foreground));
+.star-edge-pill {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: hsl(var(--background) / 0.85);
+  border: 1px solid hsl(var(--border) / 0.7);
+  font: 500 var(--fs-10) "JetBrains Mono", monospace;
+  color: hsl(var(--muted-foreground));
+  white-space: nowrap;
+  pointer-events: none;
 }
 .fleet-station.star-vertex {
   position: absolute;
@@ -1348,12 +1359,12 @@ body:has(.setup-dialog[open]) { overflow: hidden; }
 
 .star-dispatch-bar {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 16px;
-  padding: 10px 18px;
-  border-top: 1px solid color-mix(in srgb, var(--dispatch) 38%, var(--line));
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--dispatch) 42%, var(--line));
   background: color-mix(in srgb, var(--dispatch) 8%, hsl(var(--background)));
 }
 .star-dispatch-guardrail {
@@ -1367,12 +1378,13 @@ body:has(.setup-dialog[open]) { overflow: hidden; }
 .star-dispatch-copy {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 30px;
-  min-width: 172px;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-height: 28px;
+  min-width: 0;
   justify-content: center;
-  padding: 0 11px;
-  border-radius: 7px;
+  padding: 0 9px;
+  border-radius: 6px;
   border: 1px solid hsl(var(--border));
   background: hsl(var(--card));
   font-size: var(--fs-11);
@@ -1435,6 +1447,9 @@ body:has(.setup-dialog[open]) { overflow: hidden; }
 }
 
 @media (max-width: 1023px) {
+  .star-cross-beam {
+    display: none;
+  }
   .star-ring-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1599,13 +1614,16 @@ body:has(.setup-dialog[open]) { overflow: hidden; }
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1px 5px;
+  padding: 1px 6px;
   border-radius: 4px;
-  border: 1px solid hsl(var(--destructive) / 0.45);
-  background: hsl(var(--destructive) / 0.1);
-  font: 500 var(--fs-10) "JetBrains Mono", monospace;
-  color: hsl(var(--destructive));
+  border: 1px solid hsl(var(--destructive) / 0.65);
+  background: hsl(var(--destructive) / 0.14);
+  font: 600 var(--fs-10) "JetBrains Mono", monospace;
+  color: hsl(var(--foreground));
   white-space: nowrap;
+}
+.cache-bust-tag svg {
+  color: hsl(var(--destructive));
 }
 .teleport-btn:not([data-compact="true"]) {
   min-width: 68px;

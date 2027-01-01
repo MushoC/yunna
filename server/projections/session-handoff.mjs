@@ -101,27 +101,45 @@ export function buildSessionHandoff(db, sessionId, { limit = undefined, max_char
   const newest = 'ORDER BY ts_ms DESC, seq DESC'
 
   let first = null
-  for (const rawRow of db.prepare(`SELECT seq, summary_text, attrs_json${zstCol} ${from}
-    AND kind IN ('turn.user', 'chat.user') ORDER BY ts_ms, seq LIMIT 12`).all(sessionId)) {
-    const row = hydrate(rawRow)
-    const text = bodyOf(row)
-    if (text.trim()) {
-      first = { seq: row.seq, text }
-      break
+  const firstStmt = db.prepare(`SELECT seq, summary_text, attrs_json${zstCol} ${from}
+    AND kind IN ('turn.user', 'chat.user') AND seq > ? ORDER BY seq ASC LIMIT 32`)
+  let firstCursor = 0
+  while (!first) {
+    const batch = firstStmt.all(sessionId, firstCursor)
+    if (batch.length === 0) break
+    for (const rawRow of batch) {
+      firstCursor = Number(rawRow.seq)
+      const row = hydrate(rawRow)
+      const text = bodyOf(row)
+      if (text.trim()) {
+        first = { seq: row.seq, text }
+        break
+      }
     }
+    if (batch.length < 32) break
   }
 
   const history = []
-  const historyScanLimit = Math.max((recent + 1) * 4, 32)
-  for (const rawRow of db.prepare(`SELECT seq, kind, ts_ms, summary_text, attrs_json${zstCol} ${from}
+  const historyStmt = db.prepare(`SELECT seq, kind, ts_ms, summary_text, attrs_json${zstCol} ${from}
     AND kind IN ('turn.user','chat.user','turn.assistant','chat.assistant','llm.call','chat.compact','run.summary')
     AND seq <> ? AND status NOT IN ('error','failed','aborted')
-    ${newest} LIMIT ?`).all(sessionId, first?.seq ?? -1, historyScanLimit)) {
-    const row = hydrate(rawRow)
-    const text = bodyOf(row)
-    if (!text.trim() || NOISE_TEXT_RE.test(text)) continue
-    history.push({ kind: row.kind, ts_ms: row.ts_ms, text })
-    if (history.length >= recent + 1) break
+    AND (ts_ms < ? OR (ts_ms = ? AND seq < ?))
+    ${newest} LIMIT 64`)
+  let cursorTs = Number.MAX_SAFE_INTEGER
+  let cursorSeq = Number.MAX_SAFE_INTEGER
+  while (history.length < recent + 1) {
+    const batch = historyStmt.all(sessionId, first?.seq ?? -1, cursorTs, cursorTs, cursorSeq)
+    if (batch.length === 0) break
+    for (const rawRow of batch) {
+      cursorTs = Number(rawRow.ts_ms)
+      cursorSeq = Number(rawRow.seq)
+      const row = hydrate(rawRow)
+      const text = bodyOf(row)
+      if (!text.trim() || NOISE_TEXT_RE.test(text)) continue
+      history.push({ kind: row.kind, ts_ms: row.ts_ms, text })
+      if (history.length >= recent + 1) break
+    }
+    if (batch.length < 64) break
   }
 
   const failures = db.prepare(`SELECT kind, ts_ms, summary_text, attrs_json${zstCol} ${from}
