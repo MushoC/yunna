@@ -15,6 +15,7 @@ import { displayProject, useI18n, type Locale, type Messages } from '../lib/i18n
 import { yunnaApi, type BoardSummary, type BoardTopic, type FleetProject, type FleetSnapshot, type TopicCandidate, type TopicSlice, type TraceEventRow, type Workload } from '../lib/stream-client'
 import { HandoffButton } from './HandoffButton'
 import { FleetPanel } from './FleetPanel'
+import { SubscriptionQuotaCard } from './SubscriptionQuotaCard'
 import { CacheBustBadge, CausalLamp, LedgerRetentionBar, TeleportButton } from './LivenessControls'
 import { filterTopics, projectIndex, resolveScope, UNASSIGNED, type Scope } from '../lib/topic-filters'
 import { TopicFilters } from './TopicFilters'
@@ -29,6 +30,7 @@ interface BoardPageProps {
   shown: boolean
   board: BoardSummary | null
   fleetRevision: number
+  quotaRevision: number
   loading: boolean
   error: string | null
   windowHours: number
@@ -77,7 +79,7 @@ function MiniTopicWave({ topic }: { topic: BoardTopic }) {
 
 // While it waits behind the event stream it takes no new data and asks for nothing
 export const BoardPage = memo(function BoardPage({
-  shown, board, fleetRevision,
+  shown, board, fleetRevision, quotaRevision,
   loading,
   error,
   windowHours,
@@ -185,6 +187,8 @@ export const BoardPage = memo(function BoardPage({
           {t.board.loadError(error)}
         </div>
       )}
+
+      <SubscriptionQuotaCard shown={shown} revision={quotaRevision} />
 
       <FleetPanel fleet={fleet} workload={workload} onChange={setWorkload}
         loading={fleetLoading} failed={fleetFailed} projectName={project} />

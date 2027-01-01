@@ -2,7 +2,8 @@
 // Preserves legacy tables (tickets_view, deliveries, session_leases) for zero-downtime compatibility with existing host.db files.
 
 // 内置采集器与旧版单行解析器写入不同的来源名，同一回复的分块使用同一组消息和请求 ID。
-export const CLAUDE_USAGE_APPS = Object.freeze(['claude_code', 'claude_cli'])
+import { CLAUDE_USAGE_APPS } from '../contracts/subscription-quota.mjs'
+export { CLAUDE_USAGE_APPS }
 export const CLAUDE_USAGE_PREDICATE = `source_app IN ('${CLAUDE_USAGE_APPS.join("', '")}') AND kind = 'llm.call'
   AND billing_source IS NOT 'proxied_dedup' AND json_valid(attrs_json)`
 export const CLAUDE_MESSAGE = "json_extract(attrs_json, '$.message_id')"

@@ -10,7 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { assertRouteResponse } from '../server/contracts/api-contract.mjs'
+import { SSE_QUOTA_UPDATED_EVENT_NAME, assertRouteResponse } from '../server/contracts/api-contract.mjs'
 import { openHostDb, randomSpanId, randomTraceId } from '../server/core-db/host-db.mjs'
 import { ulid } from '../server/lib/ulid.mjs'
 import { callRecallTool } from '../server/recall-mcp.mjs'
@@ -194,6 +194,28 @@ test('local observer: events-only SSE triggers a two-day summary with separate l
     hostDb.close()
     fs.rmSync(home, { recursive: true, force: true })
   }
+})
+
+test('SSE: a quota control frame neither resets nor consumes a trace cursor', async t => {
+  const rows = [{ id: 7, kind: 'llm.call' }]
+  const { hub, port, stop } = await startHubServer({
+    latestId: () => rows.at(-1).id,
+    eventsAfter: seq => rows.filter(row => row.id > seq),
+  })
+  t.after(stop)
+  const client = await openRawStream(port, '', '1.0')
+  t.after(() => client.socket.destroy())
+  const data = { observed_at_ms: 123, providers: ['codex'] }
+  hub.publishControl({ event: SSE_QUOTA_UPDATED_EVENT_NAME, views: ['sessions'], data })
+  hub.publishControl({ event: SSE_QUOTA_UPDATED_EVENT_NAME, views: ['events'], data })
+  assert.equal(hub.stats().last_id, 7)
+  rows.push({ id: 8, kind: 'llm.call' })
+  hub.announce()
+  await waitFor(() => client.text().includes('event: trace_event'))
+  const frames = parseSseBytes(client.bytes())
+  assert.deepEqual(frames.map(f => [f.event, f.id]), [['connected', null], ['quota.updated', null], ['trace_event', '8']])
+  assert.deepEqual(JSON.parse(frames[1].data), data)
+  assert.equal(hub.stats().last_id, 8)
 })
 
 test('SSE: a reconnecting client gets the committed rows it missed from the database, even across a server restart', async () => {
@@ -496,6 +518,23 @@ test('stream-client: reconnect resumes from the last event id, malformed frames 
     sources[1].onerror()
     assert.equal(timers.size, 0, 'late errors after unmount never schedule reconnects')
     assert.equal(sources.length, 2)
+
+    const signals = []
+    const closeQuota = subscribeLiveStream(ev => received.push(ev), undefined, {
+      onQuotaUpdated: () => signals.push('quota'), onResync: () => signals.push('resync'),
+    })
+    const active = sources.at(-1)
+    active.onopen()
+    active.emit('connected', JSON.stringify({ latest_id: 18 }), '')
+    active.emit('quota.updated', JSON.stringify({ observed_at_ms: 2, providers: ['claude'] }), '99')
+    active.emit('resync.required', '{}', '')
+    assert.deepEqual(signals, ['quota', 'resync'])
+    assert.equal(received.length, 2)
+    active.onerror()
+    fireTimers()
+    assert.match(sources.at(-1).url, /last_event_id=18$/)
+    closeQuota()
+    assert.equal(timers.size, 0)
 
     const before = sources.length
     for (let i = 0; i < 50; i += 1) subscribeLiveStream(() => {}, () => {})()

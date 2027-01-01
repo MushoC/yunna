@@ -5,12 +5,14 @@ import fs from 'node:fs'
 import os from 'node:os'
 import { ensureSyncToken, readConfig, writeConfig } from './config.mjs'
 import { createBuiltinCollectors, createCollectorRegistry, startCollectorManager } from './collectors/registry.mjs'
+import { probeSubscriptionQuota } from './collectors/subscription-quota-probe.mjs'
 import { openHostDb } from './core-db/host-db.mjs'
 import { resolveHostDbPath, resolveYunnaHome } from './lib/paths.mjs'
-import { HOST_IDENTITY_KV_KEY, HOST_IDENTITY_KV_PLUGIN_ID, resolveDefaultHostId } from './core-db/host-identity.mjs'
+import { HOST_IDENTITY_KV_KEY, HOST_IDENTITY_KV_PLUGIN_ID } from './core-db/host-identity.mjs'
 import { createPricingService } from './pricing/pricing-service.mjs'
 import { startRecallSocketServer } from './recall-socket.mjs'
 import { createYunnaServer } from './server.mjs'
+import { createSubscriptionQuota } from './subscription-quota.mjs'
 
 /**
  * @param {{
@@ -35,6 +37,7 @@ import { createYunnaServer } from './server.mjs'
  *     allowSystemHostProbe?: boolean,
  *     upgradeService?: { check: () => Promise<object>, upgrade: (opts: object) => Promise<object> },
  *     probeFleet?: (opts?: object) => Promise<object>,
+ *     probeSubscriptionQuota?: (opts: {provider: string, now: Date, signal: AbortSignal, yunnaHome: string}) => Promise<object>,
  *     probeStorage?: (opts: object, signal: AbortSignal) => Promise<object>,
  *     probeProcesses?: (() => Promise<string>) | null,
  *   },
@@ -77,13 +80,11 @@ export async function startYunnaStack({
 
   const effectiveBindHost = bindHost ?? (hubMode || cfg.sync.role === 'hub' ? '0.0.0.0' : '127.0.0.1')
 
-  // Open SQLite WAL host.db
-  const initialHostId = resolveDefaultHostId({ explicit: hostId, allowSystemProbe: allowSystemHostProbe })
-  const hostDb = openHostDb({ dbPath: resolvedDbPath, hostId: initialHostId })
-
-  // Restore persisted stable host_id if available
+  // Resolve once, after reading the persisted ID. Collectors, default event
+  // origins and local subscription activity must all use the same identity.
+  const hostDb = openHostDb({ dbPath: resolvedDbPath, hostId, allowSystemProbe: allowSystemHostProbe })
+  const resolvedHostId = hostDb.hostId
   const persistedHostId = hostDb.pluginKvGet(HOST_IDENTITY_KV_PLUGIN_ID, HOST_IDENTITY_KV_KEY)
-  const resolvedHostId = resolveDefaultHostId({ explicit: hostId, persisted: persistedHostId, allowSystemProbe: allowSystemHostProbe })
   if (resolvedHostId !== persistedHostId) {
     hostDb.pluginKvSet(HOST_IDENTITY_KV_PLUGIN_ID, HOST_IDENTITY_KV_KEY, resolvedHostId)
   }
@@ -106,6 +107,7 @@ export async function startYunnaStack({
   }
 
   let collectorManager = null
+  let subscriptionQuota = null
 
   function scheduleRealtimeSpokeSync(delayMs = 250) {
     if (!realtimeSync) return
@@ -143,7 +145,11 @@ export async function startYunnaStack({
       if (collectorManager) await collectorManager.bootstrap()
     },
     onTriggerSyncNow: async () => runSyncOnce(),
-    onLocalEventsCommitted: () => scheduleRealtimeSpokeSync(250),
+    onLocalEventsCommitted: () => {
+      scheduleRealtimeSpokeSync(250)
+      subscriptionQuota?.onLocalEventsCommitted()
+    },
+    getSubscriptionQuota: () => subscriptionQuota,
     getSyncState: () => syncState,
     now: effectiveNow,
     probeTailscale: effectiveProbeTailscale,
@@ -314,6 +320,11 @@ export async function startYunnaStack({
 
   const latestCfg = readConfig(yunnaHome)
   const endpoint = await yunnaServer.listen()
+  subscriptionQuota = createSubscriptionQuota({
+    hostDb, yunnaHome, pricingService, clock: effectiveNow,
+    publishControl: yunnaServer.sseHub.publishControl,
+    fetcher: probes.probeSubscriptionQuota ?? (watch === true ? probeSubscriptionQuota : null),
+  })
   const recallSocket = await startRecallSocketServer({
     yunnaHome,
     dbPath: resolvedDbPath,
@@ -326,11 +337,13 @@ export async function startYunnaStack({
   restartSyncLoop(latestCfg)
 
   async function close() {
+    const quotaClosed = subscriptionQuota.close()
     stopHubWatcher()
     if (syncDebounceTimer) { clearTimeout(syncDebounceTimer); syncDebounceTimer = null }
     if (syncTimer) { clearInterval(syncTimer); syncTimer = null }
     if (collectorManager) { await collectorManager.close(); collectorManager = null }
     await recallSocket.close()
+    await quotaClosed
     pricingService.close()
     await yunnaServer.close()
     hostDb.close()
@@ -345,6 +358,7 @@ export async function startYunnaStack({
     syncToken: latestCfg.sync?.role === 'hub' ? latestCfg.sync.token : null,
     hostDb,
     pricingService,
+    subscriptionQuota,
     collectorRegistry,
     yunnaServer,
     runSyncOnce,

@@ -12,6 +12,10 @@ import path from 'node:path'
 import zlib from 'node:zlib'
 import { DatabaseSync } from 'node:sqlite'
 import { buildRecallToolSpecs, TRANSCRIPT_MAX_CHARS, TRANSCRIPT_MIN_CHARS } from './contracts/recall-tools.mjs'
+import { SUBSCRIPTION_QUOTA_IDS } from './contracts/subscription-quota.mjs'
+import { HOST_IDENTITY_KV_KEY, HOST_IDENTITY_KV_PLUGIN_ID } from './core-db/host-identity.mjs'
+import { createPricingService } from './pricing/pricing-service.mjs'
+import { createQuotaKvReader, projectSubscriptionQuota, readQuotaEntries } from './projections/subscription-quota.mjs'
 import { redactEgressJson, redactEgressText, redactPrivatePaths } from './lib/egress-redact.mjs'
 import { resolveHostDbPath, resolveLedgerArchivesDir, resolveYunnaHome } from './lib/paths.mjs'
 import { hydrateTraceRow } from './lib/trace-zstd-codec.mjs'
@@ -770,6 +774,18 @@ function getHandoff({ db }, args) {
   return { content: [{ type: 'text', text: result.prompt }], structuredContent: result }
 }
 
+function getSubscriptionQuota({ db }, { provider }, { now }) {
+  if (provider !== undefined && !SUBSCRIPTION_QUOTA_IDS.includes(provider)) return errorResult('Invalid subscription provider')
+  const pluginKvGet = createQuotaKvReader(db)
+  const host = pluginKvGet(HOST_IDENTITY_KV_PLUGIN_ID, HOST_IDENTITY_KV_KEY)
+  const result = projectSubscriptionQuota({
+    db, hostId: typeof host === 'string' ? host : null, nowMs: now(), provider,
+    entries: readQuotaEntries(pluginKvGet),
+    pricingService: createPricingService({ hostDb: { pluginKvGet }, network: false }),
+  })
+  return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result }
+}
+
 function sanitizeMcpOutput(payload) {
   const redacted = redactEgressJson(payload).value
   const fold = node => {
@@ -842,6 +858,7 @@ export const RECALL_TOOLS = buildRecallToolSpecs({
   getTopicTimeline,
   getSessionTranscript,
   getHandoff,
+  getSubscriptionQuota,
   getFleetStatus,
   recommendCompute: getRecommendation,
 })
@@ -880,7 +897,7 @@ export function callRecallTool(name, args = {}, { dbPath = null, env = process.e
       ? env.YUNNA_HOME.trim()
       : (typeof env?.DESK_HOME === 'string' && env.DESK_HOME.trim() ? env.DESK_HOME.trim() : null)
     const archivesDir = resolveLedgerArchivesDir({ yunnaHome: explicitHome ?? path.dirname(file), env })
-    const reader = tool.run === getHandoff ? { db } : createReader(db, tables, archivesDir)
+    const reader = tool.run === getHandoff || tool.run === getSubscriptionQuota ? { db } : createReader(db, tables, archivesDir)
     const out = tool.run(reader, args && typeof args === 'object' ? args : {}, { now })
     return sanitizeMcpOutput(out)
   } catch (error) {

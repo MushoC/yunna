@@ -3,7 +3,7 @@
 // Responsibilities:
 //   1. Serves GET /api/v1/stream?views=events,sessions,sync with Last-Event-ID replay (frame id = trace_events.seq).
 //   2. 25s keepalive heartbeat (zero timers when zero clients are connected).
-//   3. Cursor discipline: control frames (connected / resync.required) omit `id`.
+//   3. Cursor discipline: control frames (connected / resync.required / quota.updated) omit `id`.
 //   4. Backpressure: clients whose backlog from earlier ticks exceeds maxClientBufferBytes are disconnected and recover via Last-Event-ID.
 
 import crypto from 'node:crypto'
@@ -235,15 +235,21 @@ export function createSseHub({
     heartbeatTimer.unref?.()
   }
 
-  /** 向符合视图与工作区过滤条件的订阅端推送一条结构化 SSE 事件。 */
-  function publish({ id = seq + 1, event = 'message', data = {}, views = ['events'], workspaceId = null }) {
-    seq = id
-    publishedTotal += 1
-    const frame = formatSseFrame({ id, event, data })
+  function broadcast(frame, views, workspaceId = null) {
     // Map 迭代中删除当前项是安全的（safeWrite 断链时 removeClient）
     for (const entry of clients.values()) {
       if (clientMatchesFrame(entry, views, workspaceId)) safeWrite(entry, frame)
     }
+  }
+
+  function publish({ id = seq + 1, event = 'message', data = {}, views = ['events'], workspaceId = null }) {
+    seq = id
+    publishedTotal += 1
+    broadcast(formatSseFrame({ id, event, data }), views, workspaceId)
+  }
+
+  function publishControl({ event, data, views = ['events'] }) {
+    broadcast(formatSseFrame({ id: null, event, data }), views)
   }
 
   function publishTraceEvents(events) {
@@ -388,6 +394,7 @@ export function createSseHub({
     handleStream,
     announce,
     publish,
+    publishControl,
     publishTraceEvents,
     stats,
     close,

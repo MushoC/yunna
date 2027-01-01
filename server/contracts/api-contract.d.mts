@@ -2,6 +2,58 @@ export declare const SSE_TRACE_EVENT_NAME: 'trace_event'
 export declare const SSE_HEARTBEAT_EVENT_NAME: 'heartbeat'
 export declare const SSE_RESYNC_EVENT_NAME: 'resync.required'
 export declare const SSE_CONNECTED_EVENT_NAME: 'connected'
+export declare const SSE_QUOTA_UPDATED_EVENT_NAME: 'quota.updated'
+
+export interface QuotaProviderSpec {
+  id: string
+  cliName: string
+  source: 'cli' | 'auto'
+  sourceApps: readonly string[]
+  vendors: readonly string[]
+  weeklyLabel: string
+  weeklyMinutes: number | null
+}
+export declare const SUBSCRIPTION_QUOTA_PROVIDERS: readonly QuotaProviderSpec[]
+export type QuotaErrorCode = 'not_installed' | 'logged_out' | 'timeout' | 'no_windows' | 'probe_failed' | 'disabled'
+export interface QuotaWindow {
+  key: string | null
+  label: string | null
+  used_percent: number
+  window_minutes: number | null
+  resets_at: string | null
+  expired: boolean
+}
+export declare function isWeeklyWindow(window: QuotaWindow, spec: QuotaProviderSpec): boolean
+export declare function pickWeeklyWindow(windows: readonly QuotaWindow[], spec: QuotaProviderSpec, nowMs: number): QuotaWindow | null
+export interface SubscriptionQuotaEntry {
+  provider: string
+  status: 'pending' | 'disabled' | 'ok' | 'error'
+  windows: QuotaWindow[]
+  stale: boolean
+  expired: boolean
+  refreshing: boolean
+  plan: string | null
+  source: string | null
+  auth_status?: 'logged_out'
+  error_code: QuotaErrorCode | null
+  detail: string | null
+  fetched_at_ms: number | null
+  snapshot_age_ms: number | null
+  window_start_ms: number
+  window_kind: 'reset_aligned' | 'rolling_7d'
+  weekly_est_usd: number | null
+  weekly_calls: number
+  weekly_unpriced_calls: number
+}
+export interface SubscriptionQuotaSnapshot {
+  host_id: string
+  usage_scope: 'synced_hosts'
+  observed_at_ms: number
+  snapshot_age_ms: number | null
+  expired: boolean
+  disabled: boolean
+  providers: SubscriptionQuotaEntry[]
+}
 
 export type RetentionMode = 'ledger_only' | 'cold_archive'
 export type CausalState = 'running' | 'awaiting_owner' | 'long_compute' | 'interrupted' | 'idle'
@@ -63,6 +115,8 @@ export declare const API_PATHS: Readonly<{
   tailscaleStatus: '/api/v1/tailscale/status'
   tailscalePair: '/api/v1/tailscale/pair'
   boardSummary: '/api/v1/board/summary'
+  subscriptionQuota: '/api/v1/quota/subscriptions'
+  subscriptionQuotaRefresh: '/api/v1/quota/subscriptions/refresh'
   fleet: '/api/v1/fleet'
   storageAudit: '/api/v1/fleet/storage-audit'
   sessions: '/api/v1/sessions'

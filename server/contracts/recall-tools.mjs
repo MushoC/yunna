@@ -1,6 +1,7 @@
 // Read-only Recall MCP tool schemas (contract definitions separated from SQLite query implementation).
 
 import { HANDOFF_LIMITS } from './api-contract.mjs'
+import { SUBSCRIPTION_QUOTA_IDS } from './subscription-quota.mjs'
 
 export const TRANSCRIPT_MAX_CHARS = 100_000
 export const TRANSCRIPT_MIN_CHARS = 50
@@ -131,6 +132,16 @@ export function buildRecallToolSpecs(handlers) {
         },
       },
       run: handlers.getHandoff,
+    },
+    {
+      name: 'yunna_get_subscription_quota',
+      description: 'Read cached subscription windows on this host and estimated weekly API-equivalent usage across synced hosts. Check stale, expired and snapshot_age_ms before relying on a reading. Never refreshes a CLI.',
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: 'object', additionalProperties: false,
+        properties: { provider: { type: 'string', enum: SUBSCRIPTION_QUOTA_IDS } },
+      },
+      run: handlers.getSubscriptionQuota,
     },
     {
       name: 'yunna_get_fleet_status',

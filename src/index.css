@@ -229,6 +229,36 @@ html, body, .yunna-nav + main { overflow-anchor: none; }
 }
 .board-pulse section { padding-left: 24px; border-left: 1px solid hsl(var(--border)); }
 
+.subscription-quota {
+  container-type: inline-size;
+  padding: 8px 0 12px;
+  background: hsl(var(--card) / .55);
+  border: 1px solid hsl(var(--border));
+  border-radius: 12px;
+}
+.subscription-quota ul {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  row-gap: 16px;
+  margin-top: 6px;
+}
+.subscription-quota li { padding: 0 16px; border-left: 1px solid hsl(var(--border)); }
+.subscription-quota li:nth-child(4n+1) { border: 0; }
+.subscription-quota [data-tone="muted"] { color: hsl(var(--muted-foreground)); }
+.quota-track { height: 4px; margin: 8px 0 6px; border-radius: 2px; background: hsl(var(--secondary)); }
+.quota-track i { display: block; height: 100%; border-radius: inherit; background: hsl(var(--ok)); }
+[data-tone="warning"] .quota-track i { background: hsl(var(--quota-warn)); }
+[data-tone="full"] .quota-track i { background: hsl(var(--destructive)); }
+[data-tone="muted"] .quota-track i { background: hsl(var(--input)); }
+@container (max-width: 959px) {
+  .subscription-quota ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .subscription-quota li:nth-child(odd) { border: 0; }
+}
+@container (max-width: 479px) {
+  .subscription-quota ul { grid-template-columns: minmax(0, 1fr); }
+  .subscription-quota li { border: 0; }
+}
+
 /* A single route over a quiet dot grid. Status is repeated in text, even with motion off. */
 .fleet-panel {
   --surface: color-mix(in srgb, hsl(var(--card)) 62%, hsl(var(--background)));

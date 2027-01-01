@@ -6,7 +6,7 @@ Yunna enforces quality from the bottom up via a strict **4-layer inverted pyrami
 |---|---|---|
 | **L0 · Architecture & Contracts** | Single HTTP/SSE & MCP contract tables, strict unidirectional module DAG (`server/lib` → `server/contracts` → `server/core-db` / `collectors` / `pricing` → `server/projections` → `server/server.mjs`), zero runtime npm deps in `server/` & `bin/` | `server/contracts/`, `scripts/check-ast-guards.mjs` (`no-layer-violation`) |
 | **L1 · Static Guards & Privacy Gate** | Zero-waiver AST anti-slop rules (`no-silent-catch`, `no-inline-suppression`, `no-ts-type-escape`, `no-test-env-in-prod`, `no-hotpath-sync-io`) + strict public-repo privacy gate + `tsc` (`checkJs`) | `scripts/check-ast-guards.mjs`, `scripts/guard-waivers.json` (baseline: `0`), `scripts/check-privacy.mjs`, `tsconfig.server.json` |
-| **L2 · Deterministic Tests & Verifier** | Unit/integration tests (`node:test`) + deterministic 4-pipeline & 29-route verifier emitting reproducible `Evidence: sha256` + Vite production build | `tests/*.test.mjs`, `scripts/verify-pipelines.mjs` |
+| **L2 · Deterministic Tests & Verifier** | Unit/integration tests (`node:test`) + deterministic 4-pipeline & 31-route verifier (34 contracts) emitting reproducible `Evidence: sha256` + Vite production build | `tests/*.test.mjs`, `scripts/verify-pipelines.mjs` |
 | **L3 · Concise Working Contract** | Hard invariants & 10-second cross-agent review protocol only (never duplicate machine-checked rules here) | `AGENTS.md` |
 
 ## Hard Boundaries

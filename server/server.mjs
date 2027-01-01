@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url'
 import pkg from '../package.json' with { type: 'json' }
 import { queryCacheAnalytics } from './cache-analytics.mjs'
 import { ensureSyncToken, getConfigWarning, readConfig, readSettings, sanitizeConfigForClient, saveSettings, writeConfig } from './config.mjs'
-import { matchApiRoute, RETENTION_MODES } from './contracts/api-contract.mjs'
+import { isRecord, matchApiRoute, RETENTION_MODES } from './contracts/api-contract.mjs'
+import { SUBSCRIPTION_QUOTA_IDS } from './contracts/subscription-quota.mjs'
 import { customNodes, providerFlags, providerSetup, setupCollectors } from './collectors/providers.mjs'
 import { ingestNormalized } from './collectors/normalizers-common.mjs'
 import { normalizeOtlpTracesPayload } from './collectors/otlp-normalizer.mjs'
@@ -166,6 +167,7 @@ export function createYunnaServer({
   onTriggerSyncNow = null,
   onLocalEventsCommitted = null,
   getSyncState = null,
+  getSubscriptionQuota = null,
   now = () => Date.now(),
   probeTailscale = opts => probeTailscaleStatus(opts),
   probeFleet = undefined,
@@ -187,14 +189,14 @@ export function createYunnaServer({
   // 看板和用量汇总要扫几万行。库没有新写入（本连接看 total_changes，别的进程看 data_version）且仍在同一分钟内，直接用上一份
   const dbStamp = hostDb.db.prepare('SELECT total_changes() AS own, data_version AS others FROM pragma_data_version')
   const summaries = new Map()
-  function reuseSummary(key, build) {
+  function reuseSummary(key, build, slot = key) {
     const { own, others } = dbStamp.get()
     const stamp = `${own}:${others}:${Math.floor(now() / 60_000)}`
-    const kept = summaries.get(key)
-    if (kept?.stamp === stamp) return kept.value
+    const kept = summaries.get(slot)
+    if (kept?.stamp === stamp && kept.key === key) return kept.value
     const value = build()
-    if (summaries.size >= 4) summaries.clear()
-    summaries.set(key, { stamp, value })
+    if (!kept && summaries.size >= 4) summaries.clear()
+    summaries.set(slot, { stamp, key, value })
     return value
   }
 
@@ -677,6 +679,21 @@ export function createYunnaServer({
         await refreshAgentProcesses({ nowMs: now(), probeFn: probeProcesses })
         return sendJson(res, 200, reuseSummary(`board:${windowHours}`,
           () => buildBoardSummary(hostDb, pricingService, resolveProject, { windowHours, nowMs: now() })), cors)
+      }
+
+      if (routeId === 'quota.subscriptions' || routeId === 'quota.subscriptions.refresh') {
+        const quota = getSubscriptionQuota?.()
+        if (!quota) return sendJson(res, 503, { error: 'quota_unavailable' }, cors)
+        if (routeId === 'quota.subscriptions.refresh') {
+          const body = await readJsonBody(req)
+          if (!isRecord(body) || (body.provider !== undefined && !SUBSCRIPTION_QUOTA_IDS.includes(body.provider))) {
+            return sendJson(res, 400, { error: 'invalid_provider' }, cors)
+          }
+          return sendJson(res, 200, await quota.refresh({ provider: body.provider }), cors)
+        }
+        return sendJson(res, 200, quota.getSnapshot({
+          triggerStaleRefresh: url.searchParams.get('trigger_refresh') === '1', reuseSummary,
+        }), cors)
       }
 
       if (routeId === 'fleet.storageAudit' || routeId === 'fleet.storagePrompt') {

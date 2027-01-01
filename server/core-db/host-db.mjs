@@ -64,6 +64,7 @@ export function openHostDb({
   dbPath = undefined,
   deskHome = undefined,
   hostId = undefined,
+  allowSystemProbe = true,
   platform = process.platform,
   env = process.env,
   homeDir = os.homedir(),
@@ -114,6 +115,7 @@ export function openHostDb({
   const effectiveHostId = resolveDefaultHostId({
     explicit: hostId,
     persisted: persistedHostId,
+    allowSystemProbe,
     fallback: 'local-host',
     platform,
     env,

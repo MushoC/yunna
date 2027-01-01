@@ -116,6 +116,7 @@ export function App() {
   const [setup, setSetup] = useState<YunnaConfigResponse | null>(null)
   const [ready, setReady] = useState(false)
   const [fleetRevision, setFleetRevision] = useState(0)
+  const [quotaRevision, setQuotaRevision] = useState(0)
   const [showWizard, setShowWizard] = useState(false)
   const [hudOpen, setHudOpen] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('hud') === '1')
   const [resyncTick, setResyncTick] = useState(0)
@@ -176,9 +177,16 @@ export function App() {
   useEffect(() => {
     if (!ready) return
     const batch = batchTraceEvents(setLiveEvents)
-    const unsub = subscribeLiveStream(batch.push, setLiveConnected, {
+    const reloadQuota = () => setQuotaRevision(n => n + 1)
+    const unsub = subscribeLiveStream(batch.push, connected => {
+      setLiveConnected(connected)
+      // Control frames have no replay ID. Cover the gap before the socket opened, too.
+      if (connected) reloadQuota()
+    }, {
       watchdogMs: 35_000,
+      onQuotaUpdated: reloadQuota,
       onResync: () => {
+        reloadQuota()
         setResyncTick(n => n + 1)
         void loadBoardRef.current(true)
       },
@@ -323,6 +331,7 @@ export function App() {
               shown={page === 'board'}
               board={board}
               fleetRevision={fleetRevision}
+              quotaRevision={quotaRevision}
               loading={boardLoading}
               error={boardError}
               windowHours={windowHours}

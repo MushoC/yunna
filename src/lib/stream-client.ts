@@ -5,6 +5,7 @@ import {
   API_PATHS,
   SSE_CONNECTED_EVENT_NAME,
   SSE_HEARTBEAT_EVENT_NAME,
+  SSE_QUOTA_UPDATED_EVENT_NAME,
   SSE_RESYNC_EVENT_NAME,
   SSE_TRACE_EVENT_NAME,
   type CausalState,
@@ -15,6 +16,7 @@ import {
   type RetentionMode,
   type StorageAudit,
   type StorageTotals,
+  type SubscriptionQuotaSnapshot,
   assertRouteResponse,
   isRecord,
   isTraceEventEnvelope,
@@ -547,6 +549,12 @@ export const yunnaApi = {
     }),
   getBoardSummary: (windowHours = 168) =>
     apiJson<BoardSummary>('board.summary', `${API_PATHS.boardSummary}?window_hours=${windowHours}`),
+  getSubscriptionQuota: (triggerRefresh = false) =>
+    apiJson<SubscriptionQuotaSnapshot>('quota.subscriptions', API_PATHS.subscriptionQuota + (triggerRefresh ? '?trigger_refresh=1' : '')),
+  refreshSubscriptionQuota: (provider?: string) =>
+    apiJson<SubscriptionQuotaSnapshot>('quota.subscriptions.refresh', API_PATHS.subscriptionQuotaRefresh, {
+      method: 'POST', body: JSON.stringify({ provider }),
+    }),
   // The route takes 50 sessions at a time
   getTimeline: async (ids: string[], gapMs: number, context: boolean): Promise<SessionTimeline> => {
     const parts = await Promise.all(Array.from({ length: Math.ceil(ids.length / 50) }, (_, i) => apiJson<SessionTimeline>(
@@ -648,6 +656,7 @@ export function batchTraceEvents(publish: (rows: TraceEventRow[]) => void) {
 export interface LiveStreamOptions {
   watchdogMs?: number
   onResync?: () => void
+  onQuotaUpdated?: () => void
 }
 
 export function subscribeLiveStream(
@@ -754,6 +763,10 @@ export function subscribeLiveStream(
       })
       es.addEventListener(SSE_HEARTBEAT_EVENT_NAME, () => {
         armWatchdog()
+      })
+      es.addEventListener(SSE_QUOTA_UPDATED_EVENT_NAME, () => {
+        armWatchdog()
+        options.onQuotaUpdated?.()
       })
       es.addEventListener(SSE_RESYNC_EVENT_NAME, () => {
         armWatchdog()

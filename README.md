@@ -243,6 +243,7 @@ Expand any topic below for a quick preview, or open the full [Operator Reference
   ```
 
   Generate bounded Markdown handoff packets via the board's **复制接力包** button, `yunna_build_handoff`, or `GET /api/v1/sessions/:sessionId/handoff`.
+  The Board shows [subscription quota](docs/reference.md#subscription-quota) for Codex, Claude, Kimi and Antigravity. Use `yunna_get_subscription_quota` to read the cached windows and weekly API-equivalent usage across synced hosts without launching a CLI.
   Full details: [Read-Only Recall MCP &amp; Session Handoffs](docs/reference.md#read-only-recall-mcp--session-handoffs).
 </details>
 
@@ -271,7 +272,7 @@ Expand any topic below for a quick preview, or open the full [Operator Reference
 Yunna ships a deterministic 4-layer verification gate that runs entirely offline:
 
 ```bash
-npm run check           # Full gate: privacy + AST guards + typecheck + tests + 29-route pipeline verifier + Vite build
+npm run check           # Full gate: privacy + AST guards + typecheck + tests + 31-route pipeline verifier (34 contracts) + Vite build
 npm run check:privacy   # Public-repo sanitization scan (zero personal paths, emails, tokens, or Tailnet domains)
 npm run check:guards    # Static AST & boundary contract checks
 npm test                # Backend unit, sync, security & edge-case tests (node:test)

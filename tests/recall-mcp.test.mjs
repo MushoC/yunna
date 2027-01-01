@@ -6,6 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { sessionTopicLinkPath } from '../server/contracts/api-contract.mjs'
+import { SUBSCRIPTION_QUOTA_IDS } from '../server/contracts/subscription-quota.mjs'
 import { openHostDb, randomSpanId, randomTraceId } from '../server/core-db/host-db.mjs'
 import { startYunnaStack } from '../server/index.mjs'
 import { deterministicSpanId } from '../server/lib/trace-ids.mjs'
@@ -73,6 +74,50 @@ test('Read-only recall MCP searches history without mutating DB and redacts secr
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('subscription Recall reads cold and active caches, uses stored prices and never creates or appends WAL', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yunna-quota-mcp-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const dbPath = path.join(dir, 'host.db')
+  const now = () => 1_800_000_000_000
+  const host = openHostDb({ dbPath, hostId: 'unit-host' })
+  const tool = RECALL_TOOLS.find(t => t.name === 'yunna_get_subscription_quota')
+  assert.equal(tool.annotations.readOnlyHint, true)
+  assert.deepEqual(tool.inputSchema.properties.provider.enum, SUBSCRIPTION_QUOTA_IDS)
+  const read = args => callRecallTool(tool.name, args, { dbPath, now })
+  try {
+    host.pluginKvSet('_system.quota', 'snapshot', { schema_version: 1, providers: { claude: {
+      provider: 'claude', status: 'ok', stale: false, fetched_at_ms: now() - 12_345,
+      plan: 'Pro dev@example.org', detail: 'token=fixture-secret',
+      windows: [{ label: 'Weekly', used_percent: 18, resets_at: new Date(now()).toISOString() }],
+    } } })
+    host.pluginKvSet('_system.pricing', 'catalog', { prices: { 'unit-model': { input: 4, output: 8, cache_read: 1 } } })
+    host.appendEventsBatch([{ source_app: 'claude_cli', source_kind: 'cli', origin_host: 'other-host',
+      ts_ms: now() - 1000, kind: 'llm.call', model: 'unit-model', tokens_in: 500_000, cost_usd: 0, billing_source: 'subscription' }])
+    const wal = fs.readFileSync(dbPath + '-wal')
+    const all = read({}).structuredContent
+    assert.deepEqual(all.providers.map(p => p.provider), SUBSCRIPTION_QUOTA_IDS)
+    assert.equal(all.host_id, 'unit-host')
+    assert.equal(all.usage_scope, 'synced_hosts')
+    assert.equal(all.observed_at_ms, now())
+    assert.equal(all.snapshot_age_ms, 12_345)
+    assert.equal(read({ provider: 'unknown' }).isError, true)
+    assert.deepEqual(fs.readFileSync(dbPath + '-wal'), wal)
+  } finally {
+    host.close()
+  }
+  const before = fs.readFileSync(dbPath)
+  const result = read({ provider: 'claude' })
+  assert.doesNotMatch(JSON.stringify(result), /refreshing|dev@example|fixture-secret/)
+  assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent)
+  const { providers } = result.structuredContent
+  assert.equal(providers.length, 1)
+  const [p] = providers
+  assert.deepEqual([p.provider, p.expired, p.windows[0].expired, p.snapshot_age_ms], ['claude', true, true, 12_345])
+  assert.deepEqual([p.window_kind, p.weekly_calls, p.weekly_est_usd], ['rolling_7d', 1, 2])
+  assert.deepEqual(fs.readFileSync(dbPath), before)
+  assert.deepEqual(fs.readdirSync(dir), ['host.db'])
 })
 
 test('opening an existing host.db sheds its unused indexes in place: same version, append-only rows, and recall still follows span links', () => {

@@ -1,10 +1,36 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { batchTraceEvents, subscribeLiveStream } from '../src/lib/stream-client.ts'
+import { SUBSCRIPTION_QUOTA_PROVIDERS } from '../server/contracts/api-contract.mjs'
+import { quotaAmount, quotaView } from '../src/lib/subscription-quota.ts'
 import { formatTokens, singleLine } from '../src/lib/format.ts'
 import { openHostDb } from '../server/core-db/host-db.mjs'
 import { buildBoardSummary } from '../server/projections/board-summary.mjs'
 import { filterTopics, projectIndex, resolveScope, UNASSIGNED } from '../src/lib/topic-filters.ts'
+
+test('quota card distinguishes a verified zero, stale and expired readings, unavailable windows and unpriced calls', () => {
+  const spec = SUBSCRIPTION_QUOTA_PROVIDERS.find(p => p.id === 'antigravity')
+  const now = Date.UTC(2026, 0, 1)
+  const weekly = { label: 'Gemini weekly', used_percent: 0, window_minutes: 10080, resets_at: new Date(now + 1).toISOString() }
+  const other = { ...weekly, label: 'Claude weekly', used_percent: 95 }
+  const entry = { provider: spec.id, status: 'ok', windows: [other, weekly], weekly_calls: 3, weekly_est_usd: 12.4 }
+  assert.equal(quotaView(spec, entry, now).percent, 0)
+  assert.equal(quotaView(spec, entry, now + 1).state, 'expired')
+  assert.equal(quotaView(spec, entry, now + 1).percent, null)
+  assert.equal(quotaView(spec, { ...entry, stale: true }, now).state, 'stale')
+  assert.equal(quotaView(spec, entry, now, true).state, 'stale')
+  assert.equal(quotaView(spec, { ...entry, windows: [other] }, now).state, 'no_windows')
+  assert.equal(quotaView(spec, { ...entry, error_code: 'logged_out', stale: true }, now).percent, null)
+  for (const error_code of ['not_installed', 'logged_out', 'timeout', 'no_windows', 'probe_failed', 'disabled']) {
+    const view = quotaView(spec, { status: 'error', error_code, detail: 'private diagnostic' }, now)
+    assert.equal(view.state, error_code)
+    assert.equal(view.percent, null)
+    assert.doesNotMatch(JSON.stringify(view), /private diagnostic/)
+  }
+  assert.equal(quotaAmount(entry), '≈$12.40')
+  assert.equal(quotaAmount({ ...entry, weekly_unpriced_calls: 1 }), '≥$12.40')
+  assert.equal(quotaAmount({ ...entry, weekly_est_usd: null }), '—')
+})
 
 test('formatTokens uses two decimals for billions and preserves smaller units and missing values', () => {
   assert.equal(formatTokens(null), '—')

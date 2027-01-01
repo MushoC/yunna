@@ -12,7 +12,9 @@ import { fileURLToPath } from 'node:url'
 import {
   API_PATHS,
   API_ROUTES,
+  SSE_QUOTA_UPDATED_EVENT_NAME,
   SSE_TRACE_EVENT_NAME,
+  SUBSCRIPTION_QUOTA_PROVIDERS,
   assertRouteResponse,
   isTraceEventEnvelope,
   sessionHandoffPath,
@@ -27,6 +29,8 @@ import { callRecallTool } from '../server/recall-mcp.mjs'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
 const FIXED_NOW_MS = 1_700_000_000_000
+// A path can serve multiple contracts (e.g. GET and PUT config). Verify each ID.
+const PATH_GROUPS = new Set(API_ROUTES.map(r => r.path ?? r.paths?.join('|') ?? String(r.pattern))).size
 
 const GUARD_PATH_PATTERNS = [
   /^scripts\/check-.*\.mjs$/,
@@ -153,7 +157,7 @@ function verifyContractDeclarationParity() {
   assert.deepEqual(dtsKeys, mjsKeys, 'api-contract.d.mts API_PATHS keys must match api-contract.mjs 1:1')
 }
 
-async function readFirstSseEvent(streamUrl, triggerFn) {
+async function readFirstSseEvent(streamUrl, targetEvent, triggerFn) {
   const ac = new AbortController()
   const timer = setTimeout(() => ac.abort(), 4_000)
   try {
@@ -176,11 +180,11 @@ async function readFirstSseEvent(streamUrl, triggerFn) {
         const dataLine = lines.find(l => l.startsWith('data:'))
         if (!evLine || !dataLine) continue
         const eventName = evLine.slice(6).trim()
-        if (eventName === 'connected' || eventName === 'heartbeat') continue
-        return { eventName, data: JSON.parse(dataLine.slice(5).trim()) }
+        if (eventName !== targetEvent) continue
+        return { eventName, data: JSON.parse(dataLine.slice(5).trim()), hasId: lines.some(l => l.startsWith('id:')) }
       }
     }
-    throw new Error('SSE stream closed before emitting trace event')
+    throw new Error(`SSE stream closed before emitting ${targetEvent}`)
   } finally {
     clearTimeout(timer)
     ac.abort()
@@ -222,6 +226,13 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
     networkPricing: false,
     allowSystemHostProbe: false,
     now: fixedNow,
+    probeSubscriptionQuota: async ({ provider }) => ({
+      status: 'ok', source: 'fixture',
+      windows: [{
+        key: 'weekly', label: SUBSCRIPTION_QUOTA_PROVIDERS.find(p => p.id === provider).weeklyLabel,
+        used_percent: 42, window_minutes: 10080, resets_at: new Date(FIXED_NOW_MS + 86_400_000).toISOString(),
+      }],
+    }),
     upgradeService: {
       check: async () => ({ current: '0.1.0', latest: '0.2.0', available: true, code: 'available' }),
       upgrade: async ({ version }) => ({ ok: version === '0.2.0', code: 'restart' }),
@@ -348,7 +359,12 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
       }],
     }
     let otlp1 = null
-    const sseFrame = await readFirstSseEvent(`${spoke.endpoint.url}${API_PATHS.stream}?views=all`, async () => {
+    const sseFrame = await readFirstSseEvent(`${spoke.endpoint.url}${API_PATHS.stream}?views=all`, SSE_TRACE_EVENT_NAME, async () => {
+      // A control frame arrives first. It must not consume the first ledger event.
+      const refreshed = await fetchContractJson(coveredRoutes, 'quota.subscriptions.refresh', spoke.endpoint.url + API_PATHS.subscriptionQuotaRefresh, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider: 'codex' }),
+      })
+      assert.deepEqual(refreshed.providers.filter(p => p.status === 'ok').map(p => p.provider), ['codex'])
       otlp1 = await fetchContractJson(coveredRoutes, 'otlp.traces', `${spoke.endpoint.url}${API_PATHS.otlpTraces}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -356,6 +372,8 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
       })
     })
     assert.equal(sseFrame.eventName, SSE_TRACE_EVENT_NAME, 'SSE frame event name must match SSE_TRACE_EVENT_NAME')
+    assert.equal(sseFrame.hasId, true)
+    assert.equal(sseFrame.data.id, 1)
     assert.equal(isTraceEventEnvelope(sseFrame.data), true, 'SSE pushed payload must satisfy isTraceEventEnvelope')
     assert.equal(typeof sseFrame.data.id, 'number', 'SSE pushed payload must carry numeric id for client guard')
     coveredRoutes.add('stream')
@@ -437,6 +455,25 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
     assert.equal(usage.totals.tokens_cache_rd, 10500)
     assert.ok(Math.abs(usage.totals.cache_hit_rate - 0.75) < 1e-9)
 
+    const quotaUrl = hub.endpoint.url + API_PATHS.subscriptionQuota
+    const signal = await readFirstSseEvent(hub.endpoint.url + API_PATHS.stream, SSE_QUOTA_UPDATED_EVENT_NAME, async () => {
+      const cold = await fetchContractJson(coveredRoutes, 'quota.subscriptions', quotaUrl + '?trigger_refresh=1')
+      assert.ok(cold.providers.every(p => p.status === 'pending' && p.refreshing))
+    })
+    assert.equal(signal.hasId, false)
+    assert.deepEqual(signal.data, { observed_at_ms: FIXED_NOW_MS, providers: [SUBSCRIPTION_QUOTA_PROVIDERS[0].id] })
+    const quota = await fetchContractJson(coveredRoutes, 'quota.subscriptions', quotaUrl)
+    assert.equal(quota.host_id, 'verify-hub')
+    assert.equal(quota.usage_scope, 'synced_hosts')
+    assert.ok(quota.providers.every(p => p.windows[0].used_percent === 42 && !p.refreshing && !p.expired))
+    const claude = quota.providers.find(p => p.provider === 'claude')
+    assert.equal(claude.weekly_calls, 1)
+    assert.equal(claude.weekly_est_usd, Number(usage.totals.sub_cost_usd.toFixed(6)))
+    assert.throws(() => assertRouteResponse('quota.subscriptions', { ...quota, providers: [] }), /YUNNA_CONTRACT_VIOLATION/)
+    const recallQuota = callRecallTool('yunna_get_subscription_quota', { provider: 'claude' }, { dbPath: hub.hostDb.path, now: fixedNow })
+    const { refreshing, ...cached } = claude
+    assert.deepEqual(recallQuota.structuredContent.providers, [cached])
+
     const ledgerStatus = await fetchContractJson(coveredRoutes, 'ledger.status', `${hub.endpoint.url}${API_PATHS.ledgerStatus}`)
     const ledgerCompact = await fetchContractJson(coveredRoutes, 'ledger.compact', `${hub.endpoint.url}${API_PATHS.ledgerCompact}`, {
       method: 'POST',
@@ -494,7 +531,12 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
       pipeline_suite: 'core-pipelines',
       routes_covered: [...coveredRoutes].sort(),
       routes_total: API_ROUTES.length,
+      path_groups: PATH_GROUPS,
       invariants: {
+        subscription_quota: {
+          signal: signal.eventName, control_has_id: signal.hasId, synced_calls: claude.weekly_calls,
+          read_only_providers: recallQuota.structuredContent.providers.length,
+        },
         sse_live_push: {
           event_name: sseFrame.eventName,
           has_numeric_id: typeof sseFrame.data.id === 'number',
@@ -576,7 +618,7 @@ if (isMain) {
     fs.mkdirSync(path.dirname(path.resolve(writePath)), { recursive: true })
     fs.writeFileSync(path.resolve(writePath), canonicalJson, 'utf8')
   }
-  console.log(`[verify-pipelines] PASSED: ${API_ROUTES.length}/${API_ROUTES.length} API routes + 4 core pipelines verified.`)
+  console.log(`[verify-pipelines] PASSED: ${PATH_GROUPS}/${PATH_GROUPS} API routes (${API_ROUTES.length}/${API_ROUTES.length} contracts) + 4 core pipelines verified.`)
   console.log(`Evidence: core-pipelines sha256:${sha256}`)
   if (guardDiff.errorNote) {
     console.log(`GuardDiff: GUARD_DIFF_UNAVAILABLE (${guardDiff.errorNote})`)

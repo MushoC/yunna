@@ -389,11 +389,7 @@ function workbayQuotaBadge(node: Provider, t: Messages): string {
     if (val != null) return `${val.toLocaleString()} ${node.id === 'colab' ? 'CCU' : 'Cr'}`
     return cloudState(node, t)
   }
-  if (node.kind === 'sandbox') {
-    const win = node.rolling?.windows?.[0]
-    if (win) return `${win.used_percent}%`
-    if (node.rolling?.calls_5h != null) return `5h · ${node.rolling.calls_5h}`
-  }
+  if (node.kind === 'sandbox' && node.rolling?.calls_5h != null) return `5h · ${node.rolling.calls_5h}`
   return serviceState(node, t)
 }
 

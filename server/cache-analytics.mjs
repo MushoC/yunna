@@ -52,7 +52,8 @@ export const AGY_DUPLICATE_STEP_SQL = `te.seq IN (
     FROM steps WHERE trim(hash) <> '' AND hash NOT GLOB 'step:*' AND instr(hash, '#') = 0
   ) WHERE n > 1
 )`
-const DISTINCT_USAGE_SQL = `billing_source IS NOT 'proxied_dedup'
+export { UNCOSTED_CALL }
+export const DISTINCT_USAGE_SQL = `billing_source IS NOT 'proxied_dedup'
   AND NOT (${CLAUDE_DUPLICATE_CHUNK_SQL})
   AND NOT (te.source_app = 'antigravity' AND ${AGY_DUPLICATE_STEP_SQL})`
 

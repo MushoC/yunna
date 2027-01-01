@@ -65,6 +65,18 @@ Expose your local `~/.yunna/host.db` history to MCP-compatible AI clients. The s
 
 If you run Yunna with `--home <dir>`, pass the same directory via `"env": { "YUNNA_HOME": "<dir>" }` (or point `YUNNA_HOST_DB` at the database file).
 
+### Subscription Quota
+
+The Board pairs this host's account windows with the API-equivalent value of subscription calls recorded on all synced hosts. Weekly estimates use the provider's reset time minus seven days. Missing or expired weekly resets use the last seven days. Antigravity uses the Gemini weekly window. Unpriced calls are counted separately.
+
+- `GET /api/v1/quota/subscriptions` reads the snapshot. Opening the Board adds `?trigger_refresh=1` to refresh missing or five-minute-old readings in the background. The `quota.updated` SSE control frame signals when to read again.
+- `POST /api/v1/quota/subscriptions/refresh` refreshes all providers or one with a JSON body such as `{"provider":"claude"}`.
+- `yunna_get_subscription_quota({})` and `yunna_get_subscription_quota({"provider":"claude"})` read SQLite only. Check each provider's `snapshot_age_ms`, `stale` and `expired` flags. A failed refresh preserves the last successful reading.
+
+In watch mode, recent local subscription activity can trigger a check once per provider every five minutes. Each provider also gets a single check five seconds after its next reset. There is no periodic quota polling.
+
+Yunna tries the local `agy` and `kimi` CLIs first. Kimi uses a temporary loopback-only server. For Codex, Claude and fallback checks, Yunna looks for `YUNNA_CODEXBAR_BIN`, then `<yunnaHome>/bin/codexbar/current/CodexBarCLI`, then `CodexBarCLI` or `codexbar` on `PATH`. CodexBar uses `<yunnaHome>/codexbar/config.json`. These external tools use their own logins and may maintain their own logs or caches. Yunna does not install them or edit source logs.
+
 ### Continue a Session on Another Device
 
 Choose a task in Project Flow or a session in the selected Board topic, then use **复制接力包** to copy a bounded, secret-redacted Markdown handoff prompt for the next tool. If clipboard access is unavailable, select the text in the preview. The handoff uses indexed session data only, so a usage-only session may have no progress summary.

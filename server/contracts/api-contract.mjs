@@ -4,6 +4,10 @@
 //   2. src/lib/stream-client.ts (typed client paths & runtime boundary assertions)
 //   3. scripts/verify-pipelines.mjs (100% route contract verification)
 
+import { SUBSCRIPTION_QUOTA_PROVIDERS, isQuotaReading } from './subscription-quota.mjs'
+export { SUBSCRIPTION_QUOTA_PROVIDERS }
+export { isWeeklyWindow, pickWeeklyWindow } from '../lib/quota-window.mjs'
+
 /** @param {unknown} v @returns {v is Record<string, any>} */
 export function isRecord(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v)
@@ -26,6 +30,7 @@ export const SSE_TRACE_EVENT_NAME = 'trace_event'
 export const SSE_HEARTBEAT_EVENT_NAME = 'heartbeat'
 export const SSE_RESYNC_EVENT_NAME = 'resync.required'
 export const SSE_CONNECTED_EVENT_NAME = 'connected'
+export const SSE_QUOTA_UPDATED_EVENT_NAME = 'quota.updated'
 
 export const RETENTION_MODES = Object.freeze(['ledger_only', 'cold_archive'])
 export const CAUSAL_STATES = Object.freeze(['running', 'awaiting_owner', 'long_compute', 'interrupted', 'idle'])
@@ -44,6 +49,8 @@ export const API_PATHS = Object.freeze({
   tailscaleStatus: '/api/v1/tailscale/status',
   tailscalePair: '/api/v1/tailscale/pair',
   boardSummary: '/api/v1/board/summary',
+  subscriptionQuota: '/api/v1/quota/subscriptions',
+  subscriptionQuotaRefresh: '/api/v1/quota/subscriptions/refresh',
   fleet: '/api/v1/fleet',
   storageAudit: '/api/v1/fleet/storage-audit',
   sessions: '/api/v1/sessions',
@@ -100,6 +107,28 @@ export function sessionTopicCandidatesPath(sessionId) {
 /** @param {string} sessionId */
 export function sessionTopicLinkPath(sessionId) {
   return `/api/v1/sessions/${encodeURIComponent(sessionId)}/topic-link`
+}
+
+function validateSubscriptionQuota(data) {
+  const count = n => Number.isSafeInteger(n) && n >= 0
+  const age = n => n === null || count(n)
+  expect(isRecord(data) && typeof data.host_id === 'string' && data.usage_scope === 'synced_hosts' &&
+    count(data.observed_at_ms) && age(data.snapshot_age_ms) && typeof data.expired === 'boolean' &&
+    typeof data.disabled === 'boolean' && Array.isArray(data.providers) &&
+    data.providers.length === SUBSCRIPTION_QUOTA_PROVIDERS.length &&
+    SUBSCRIPTION_QUOTA_PROVIDERS.every(({ id }, i) => {
+      const p = data.providers[i]
+      if (p?.provider !== id || typeof p.refreshing !== 'boolean' || typeof p.expired !== 'boolean' ||
+        !age(p.snapshot_age_ms) || !Number.isSafeInteger(p.window_start_ms) ||
+        !['reset_aligned', 'rolling_7d'].includes(p.window_kind) || !count(p.weekly_calls) ||
+        !count(p.weekly_unpriced_calls) || p.weekly_unpriced_calls > p.weekly_calls ||
+        !(p.weekly_est_usd === null || (Number.isFinite(p.weekly_est_usd) && p.weekly_est_usd >= 0))) return false
+      if (p.status === 'pending' || p.status === 'disabled') {
+        return p.fetched_at_ms === null && p.stale === false && Array.isArray(p.windows) && !p.windows.length &&
+          p.error_code === (p.status === 'disabled' ? 'disabled' : null)
+      }
+      return isQuotaReading(p, id) && p.windows.every(w => typeof w.expired === 'boolean')
+    }), this.id, 'expected a subscription quota snapshot and weekly usage for each provider')
 }
 
 /**
@@ -267,6 +296,20 @@ export const API_ROUTES = Object.freeze([
     validateResponse(d) {
       expect(isRecord(d) && Array.isArray(d.topics) && Array.isArray(d.projects) && Array.isArray(d.known_hosts) && isRecord(d.totals), 'board.summary', 'expected { topics[], projects[], known_hosts[], totals }')
     },
+  },
+  {
+    id: 'quota.subscriptions',
+    methods: ['GET'],
+    path: API_PATHS.subscriptionQuota,
+    auth: 'local_or_hub',
+    validateResponse: validateSubscriptionQuota,
+  },
+  {
+    id: 'quota.subscriptions.refresh',
+    methods: ['POST'],
+    path: API_PATHS.subscriptionQuotaRefresh,
+    auth: 'local_or_hub',
+    validateResponse: validateSubscriptionQuota,
   },
   {
     id: 'fleet.status',
