@@ -107,6 +107,7 @@ export function App() {
   const [page, setPage] = useState<PageId>(() => NAV_IDS.find(item => item.id === kept('page'))?.id ?? 'board')
   const [dark, setDark] = useState(() => kept('theme') !== 'light')
   const [geek, setGeek] = useState(() => kept('geek') === 'true')
+  const [waterRipple, setWaterRipple] = useState(() => kept('waterRipple') !== 'false')
   const [focus, setFocus] = useState<EventFocus | null>(null)
   const [board, setBoard] = useState<BoardSummary | null>(null)
   const [windowHours, setWindowHours] = useState<number>(() => (kept('hours') === '24' ? 24 : 168))
@@ -126,10 +127,10 @@ export function App() {
   // 关窗会销毁页面：记住主题、所在页、时间范围和极客视图，重开时回到原处
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
-    for (const [key, value] of Object.entries({ page, theme: dark ? 'dark' : 'light', hours: windowHours, geek })) {
+    for (const [key, value] of Object.entries({ page, theme: dark ? 'dark' : 'light', hours: windowHours, geek, waterRipple })) {
       localStorage.setItem(`yunna.${key}`, String(value))
     }
-  }, [page, dark, windowHours, geek])
+  }, [page, dark, windowHours, geek, waterRipple])
 
   const loadBoard = useCallback(async (quiet = false) => {
     if (!quiet) {
@@ -330,6 +331,8 @@ export function App() {
               onShowEvents={showEvents}
               geek={geek}
               onGeek={setGeek}
+              waterRipple={waterRipple}
+              onWaterRipple={setWaterRipple}
               onChangeWindowHours={setWindowHours}
               onRefresh={refreshBoard}
             />
@@ -352,6 +355,8 @@ export function App() {
               onDark={setDark}
               geek={geek}
               onGeek={setGeek}
+              waterRipple={waterRipple}
+              onWaterRipple={setWaterRipple}
               hostId={hostId}
               syncRole={syncRole}
               version={setup?.version ?? null}

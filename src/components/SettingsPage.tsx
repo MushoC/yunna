@@ -1,7 +1,7 @@
 import { memo } from 'react'
 import { Check, Globe, Moon, SlidersHorizontal, Sun } from 'lucide-react'
 import { useI18n, type Locale } from '../lib/i18n'
-import { GeekSwitch } from './ProjectFlow'
+import { GeekSwitch, WaterSwitch } from './ProjectFlow'
 import { LedgerRetentionBar } from './LivenessControls'
 
 interface SettingsPageProps {
@@ -9,6 +9,8 @@ interface SettingsPageProps {
   onDark: (dark: boolean) => void
   geek: boolean
   onGeek: (on: boolean) => void
+  waterRipple: boolean
+  onWaterRipple: (on: boolean) => void
   hostId: string
   syncRole: 'standalone' | 'hub' | 'spoke'
   version: string | null
@@ -20,6 +22,8 @@ export const SettingsPage = memo(function SettingsPage({
   onDark,
   geek,
   onGeek,
+  waterRipple,
+  onWaterRipple,
   hostId,
   syncRole,
   version,
@@ -112,12 +116,21 @@ export const SettingsPage = memo(function SettingsPage({
       </section>
 
       {/* Flow View */}
-      <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-5">
-        <div className="min-w-0">
-          <h2 className="text-14 font-semibold text-foreground">{t.settings.flowTitle}</h2>
-          <p className="mt-1 text-12 text-muted-foreground">{t.settings.flowDesc}</p>
+      <section className="space-y-4 rounded-lg border border-border bg-card p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-14 font-semibold text-foreground">{t.settings.flowTitle}</h2>
+            <p className="mt-1 text-12 text-muted-foreground">{t.settings.flowDesc}</p>
+          </div>
+          <GeekSwitch on={geek} onChange={onGeek} label={t.settings.geekLabel} />
         </div>
-        <GeekSwitch on={geek} onChange={onGeek} label={t.settings.geekLabel} />
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3.5">
+          <div className="min-w-0">
+            <h3 className="text-13 font-medium text-foreground">{t.settings.waterTitle}</h3>
+            <p className="mt-0.5 text-12 text-muted-foreground">{t.settings.waterDesc}</p>
+          </div>
+          <WaterSwitch on={waterRipple} onChange={onWaterRipple} label={t.settings.waterLabel} />
+        </div>
       </section>
 
       {/* 2B / 2A Ledger Retention & Zstd Compaction */}

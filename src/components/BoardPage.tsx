@@ -39,6 +39,8 @@ interface BoardPageProps {
   onShowEvents: (focus?: EventFocus) => void
   geek: boolean
   onGeek: (on: boolean) => void
+  waterRipple: boolean
+  onWaterRipple: (on: boolean) => void
 }
 
 const FLEET_REFRESH_MS = 60_000
@@ -86,6 +88,8 @@ export const BoardPage = memo(function BoardPage({
   onShowEvents,
   geek,
   onGeek,
+  waterRipple,
+  onWaterRipple,
 }: BoardPageProps) {
   const { lang, t } = useI18n()
   const [fleet, setFleet] = useState<FleetSnapshot | null>(null)
@@ -257,7 +261,8 @@ export const BoardPage = memo(function BoardPage({
       </div>
 
       <TopicHistory board={board} onRefresh={onRefresh} fleet={fleet} onProject={setProject}
-        geek={geek} onGeek={onGeek} onShowEvents={onShowEvents} pulseKey={liveEvents[0]?.event_id ?? null} />
+        geek={geek} onGeek={onGeek} waterRipple={waterRipple} onWaterRipple={onWaterRipple}
+        onShowEvents={onShowEvents} pulseKey={liveEvents[0]?.event_id ?? null} />
     </div>
   )
 }, (before, after) => !before.shown && !after.shown)
@@ -274,8 +279,8 @@ function ProjectBadges({ info }: { info?: FleetProject }) {
 }
 
 const TopicHistory = memo(function TopicHistory({
-  board, onRefresh, fleet, onProject, geek, onGeek, onShowEvents, pulseKey,
-}: Pick<BoardPageProps, 'board' | 'onRefresh' | 'geek' | 'onGeek' | 'onShowEvents'> & {
+  board, onRefresh, fleet, onProject, geek, onGeek, waterRipple, onWaterRipple, onShowEvents, pulseKey,
+}: Pick<BoardPageProps, 'board' | 'onRefresh' | 'geek' | 'onGeek' | 'waterRipple' | 'onWaterRipple' | 'onShowEvents'> & {
   fleet: FleetSnapshot | null; onProject: (name: string | null) => void; pulseKey: string | null
 }) {
   const { lang, t } = useI18n()
@@ -384,7 +389,8 @@ const TopicHistory = memo(function TopicHistory({
       </div>
       <TopicFilters index={index} scope={current} onScope={pickScope} search={search} onSearch={setSearch} />
       {board && <ProjectFlow board={board} topics={filteredTopics} search={search} fleet={fleet} index={index} scope={current} onScope={pickScope}
-        geek={geek} onGeek={onGeek} onTopic={setSelectedTopicId} onShowEvents={onShowEvents} pulseKey={pulseKey} />}
+        geek={geek} onGeek={onGeek} waterRipple={waterRipple} onWaterRipple={onWaterRipple}
+        onTopic={setSelectedTopicId} onShowEvents={onShowEvents} pulseKey={pulseKey} />}
 
       {/* A7 Master-Detail Dual-Pane Workspace */}
       {filteredTopics.length === 0 ? (

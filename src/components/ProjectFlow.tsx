@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
-import { ArrowRight, AudioWaveform, ChevronLeft } from 'lucide-react'
+import { ArrowRight, AudioWaveform, ChevronLeft, Waves } from 'lucide-react'
 import { formatTokens, singleLine } from '../lib/format'
 import { displayProject, useI18n } from '../lib/i18n'
 import {
@@ -32,6 +32,14 @@ export function GeekSwitch({ on, onChange, label }: { on: boolean; onChange: (on
   return <button type="button" role="switch" aria-checked={on} aria-label={t.flow.geekFull} title={t.flow.geekFull}
     className="geek-switch" onClick={() => onChange(!on)}>
     <AudioWaveform size={14} />{label ?? t.flow.geekShort}<i />
+  </button>
+}
+
+export function WaterSwitch({ on, onChange, label }: { on: boolean; onChange: (on: boolean) => void; label?: string }) {
+  const { t } = useI18n()
+  return <button type="button" role="switch" aria-checked={on} aria-label={t.zoom.waterAria} title={t.zoom.waterAria}
+    className="geek-switch" onClick={() => onChange(!on)}>
+    <Waves size={14} />{label ?? t.zoom.waterShort}<i />
   </button>
 }
 
@@ -71,12 +79,14 @@ interface ProjectFlowProps {
   onScope: (scope: Scope) => void
   geek: boolean
   onGeek: (on: boolean) => void
+  waterRipple?: boolean
+  onWaterRipple?: (on: boolean) => void
   onTopic: (topicId: string) => void
   onShowEvents: (focus: EventFocus) => void
   pulseKey?: string | number | null
 }
 
-export const ProjectFlow = memo(function ProjectFlow({ board, topics, search, fleet, index, scope, onScope, geek, onGeek, onTopic, onShowEvents, pulseKey = null }: ProjectFlowProps) {
+export const ProjectFlow = memo(function ProjectFlow({ board, topics, search, fleet, index, scope, onScope, geek, onGeek, waterRipple = true, onWaterRipple, onTopic, onShowEvents, pulseKey = null }: ProjectFlowProps) {
   const { lang, t } = useI18n()
   const [now, setNow] = useState(Date.now)
   const [body, setBody] = useState(0)
@@ -223,21 +233,26 @@ export const ProjectFlow = memo(function ProjectFlow({ board, topics, search, fl
           <span><svg width="12" height="12"><path d="M6 0L4 4L8 7L6 12" /></svg>{t.flow.idleGap}</span>
           <span><svg width="12" height="12"><path d="M6 1V11" /></svg>{t.flow.compaction}</span>
         </span>}
-        <div className="flow-zoom-switch" role="group" aria-label={t.zoom.aria}>
-          {([
-            ['macro', t.zoom.macro],
-            ['mid', t.zoom.mid],
-            ['micro', t.zoom.micro],
-          ] as const).map(([tierId, tierLabel]) => (
-            <button
-              key={tierId}
-              type="button"
-              aria-pressed={zoomTier === tierId}
-              onClick={() => selectZoomTier(tierId)}
-            >
-              {tierLabel}
-            </button>
-          ))}
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {onWaterRipple && zoomTier !== 'macro' && (
+            <WaterSwitch on={waterRipple} onChange={onWaterRipple} />
+          )}
+          <div className="flow-zoom-switch" role="group" aria-label={t.zoom.aria}>
+            {([
+              ['macro', t.zoom.macro],
+              ['mid', t.zoom.mid],
+              ['micro', t.zoom.micro],
+            ] as const).map(([tierId, tierLabel]) => (
+              <button
+                key={tierId}
+                type="button"
+                aria-pressed={zoomTier === tierId}
+                onClick={() => selectZoomTier(tierId)}
+              >
+                {tierLabel}
+              </button>
+            ))}
+          </div>
         </div>
       </header>
 
@@ -276,7 +291,7 @@ export const ProjectFlow = memo(function ProjectFlow({ board, topics, search, fl
         </div>
       ) : (
       <div className="flow-body" style={sized(flow.height, left)}>
-        <WaterCanvas pulseKey={pulseKey ?? picked?.id ?? null} dark={isDark} />
+        {waterRipple && <WaterCanvas pulseKey={pulseKey ?? picked?.id ?? null} dark={isDark} />}
         {flow.bands.map(({ lane, y, height, rows, hidden }) => {
           const laneLabel = lane.id === CLOUD ? t.flow.cloud : lane.label
           return (

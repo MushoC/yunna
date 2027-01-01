@@ -878,7 +878,7 @@ body:has(.setup-dialog[open]) { overflow: hidden; }
 .flow-head, .flow-cloud, .flow-line { display: flex; align-items: center; gap: 6px 14px; padding: 10px 16px; }
 .flow-head { gap: 10px; color: var(--dim); }
 .flow-head h2 { flex: none; font-size: var(--fs-14); font-weight: 600; color: hsl(var(--foreground)); }
-.flow-head .geek-switch { margin-left: auto; }
+.flow-head .geek-switch { margin-left: 0; }
 .geek-switch {
   display: inline-flex; align-items: center; gap: 6px; flex: none; height: 26px; padding: 0 6px 0 9px;
   border: 1px solid hsl(var(--border)); border-radius: 13px; font-size: var(--fs-11); color: hsl(var(--muted-foreground));
@@ -1502,7 +1502,6 @@ body:has(.setup-dialog[open]) { overflow: hidden; }
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  margin-left: auto;
   padding: 2px;
   border-radius: 7px;
   border: 1px solid hsl(var(--border));
