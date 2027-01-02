@@ -653,3 +653,43 @@ test('timeout and engine abort send TERM, wait a second and wait for close after
     }
   }
 })
+
+test('proxy 407 and noisy fallback stderr never override a valid reading or fabricate logout', async t => {
+  const { env, replies, install, probe } = fakeCli(t)
+  install('tools', 'codexbar')
+  Object.assign(env, { HTTPS_PROXY: 'http://user:pa#ss@example.com:8080' })
+  replies.push(
+    { code: 1, stderr: 'HTTP 407 Proxy Authentication Required via user:pa#ss@example.com:8080\n', data: {} },
+    { code: 0, stderr: 'web strategy: not logged in, falling back to cli\n', data: { provider: 'codex', source: 'cli', usage: { primary: { usedPercent: 42 } } } },
+  )
+  const failed = await probe('codex')
+  assert.equal(failed.error_code, 'probe_failed')
+  assert.equal(failed.auth_status, undefined)
+  assert.match(failed.detail, /REDACTED_SECRET/)
+  assert.ok(!failed.detail.includes('pa#ss'))
+  assert.ok(!failed.detail.includes('user:'))
+  const valid = await probe('codex')
+  assert.equal(valid.status, 'ok')
+  assert.equal(valid.windows[0].used_percent, 42)
+})
+
+test('direct Kimi keeps a valid reading even if the sub-timeout fires during cleanup', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { logs, replies, install, probe } = fakeCli(t)
+  install('tools', 'kimi')
+  const launched = Promise.withResolvers()
+  replies.push({ hold: true, ignoreTerm: true, chunks: ['Local: http://127.0.0.1:2345/#token=temporary\n'], started: launched.resolve })
+  const response = Promise.withResolvers()
+  const pending = probe('kimi', { timeoutMs: 60_000, request: () => response.promise })
+  await launched.promise
+  response.resolve({
+    status: 200, ok: true,
+    json: async () => ({ code: 0, data: { kind: 'ok', quota: { usages: { monthTotal: { usedRatio: 0.25, resetAt: '2027-01-05T00:00:00Z' } } } } }),
+  })
+  for (let i = 0; i < 6 && !logs.at(-1).signals.includes('SIGTERM'); i += 1) await turn()
+  assert.deepEqual(logs.at(-1).signals, ['SIGTERM'])
+  t.mock.timers.tick(20_000)
+  const result = await pending
+  assert.equal(result.status, 'ok')
+  assert.equal(result.windows[0].key, 'monthTotal')
+})

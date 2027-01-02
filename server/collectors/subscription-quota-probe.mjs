@@ -148,13 +148,20 @@ export function parseResetDescription(text, now = new Date()) {
 // 只把 CLI 明示的未登录当作失效。离线、权限、超时和不认识的格式均保持未知。
 function needsLogin(text) {
   if (/timeout|timed out|offline|network (?:error|unreachable|unavailable)|ENOTFOUND|ECONN|断网|网络异常|连接超时/i.test(String(text ?? ''))) return false
-  if (/\b(?:429|5\d\d|too many requests|rate limit(?:ed)?|service unavailable|bad gateway|internal server error)\b|限流|服务暂不可用/i.test(String(text ?? ''))) return false
+  if (/\b(?:407|429|5\d\d|proxy authentication required|too many requests|rate limit(?:ed)?|service unavailable|bad gateway|internal server error)\b|限流|服务暂不可用/i.test(String(text ?? ''))) return false
   return /\b(?:signed out|not (?:logged|signed) in|please (?:log|sign) in|(?:login|authentication) required|unauthenticated|credentials? (?:is |are )?(?:invalid|expired))\b|(?:^|\s)\/login\b|(?:未登录|请登录|登录已过期)/i.test(String(text ?? ''))
 }
 
-function failure(error_code, detail = null) {
+function sanitizeDetail(detail, proxySecrets = []) {
+  if (!detail) return null
+  let text = String(detail)
+  for (const secret of proxySecrets) text = text.replaceAll(secret, '[REDACTED_SECRET]')
+  return redactEgressText(text).text
+}
+
+function failure(error_code, detail = null, proxySecrets = []) {
   return {
-    status: 'error', error_code, detail: detail ? redactEgressText(detail).text : null, windows: [],
+    status: 'error', error_code, detail: sanitizeDetail(detail, proxySecrets), windows: [],
     ...(error_code === 'logged_out' ? { auth_status: 'logged_out' } : {}),
   }
 }
@@ -172,15 +179,15 @@ function parsePayload(text) {
   }
 }
 
-function fromCodexBar(spec, output, now) {
+function fromCodexBar(spec, output, now, proxySecrets = []) {
   const parsed = parsePayload(output.stdout)
   const item = Array.isArray(parsed) ? parsed.find(p => p?.provider === spec.id) : parsed
   if (item?.provider === spec.id && item.auth_status === 'logged_out') return failure('logged_out')
-  if (needsLogin(output.stderr)) return failure('logged_out', output.stderr)
   if (item?.provider !== spec.id || item.error || !output.ok) {
     const detail = item?.provider === spec.id ? item.error?.message ?? item.error ?? output.stderr : output.stderr
-    if (needsLogin(detail) || (!parsed && needsLogin(output.stdout))) return failure('logged_out', detail)
-    return failure('probe_failed', detail || 'Invalid CodexBar response')
+    const loginText = needsLogin(detail) ? detail : needsLogin(output.stderr) ? output.stderr : (!parsed && needsLogin(output.stdout)) ? output.stdout : null
+    if (loginText !== null) return failure('logged_out', loginText, proxySecrets)
+    return failure('probe_failed', detail || 'Invalid CodexBar response', proxySecrets)
   }
   // Offline conversation counts can report a fictitious 0% for Antigravity.
   const agy = spec.cliName === 'agy'
@@ -202,7 +209,8 @@ function fromCodexBar(spec, output, now) {
     for (const key of ['primary', 'secondary', 'tertiary']) add(key, item.rateWindowLabels?.[key], usage[key])
   }
   for (const e of extras) add(typeof e?.id === 'string' ? e.id : `extra-${windows.length}`, e?.title, e?.window)
-  return reading(windows, usage.loginMethod)
+  const result = reading(windows, usage.loginMethod)
+  return result.status === 'ok' ? result : needsLogin(output.stderr) ? failure('logged_out', output.stderr, proxySecrets) : result
 }
 
 async function agyUsage(run) {
@@ -287,6 +295,20 @@ async function findExecutable(candidates) {
 }
 
 const PROXY_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'].flatMap(key => [key, key.toLowerCase()])
+const PROXY_CRED_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'].flatMap(key => [key, key.toLowerCase()])
+
+function proxySecretsOf(env) {
+  const secrets = []
+  for (const key of PROXY_CRED_KEYS) {
+    const raw = env[key]
+    if (typeof raw !== 'string' || !raw.includes('@')) continue
+    secrets.push(raw)
+    const withoutScheme = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+    const at = withoutScheme.lastIndexOf('@')
+    if (at > 0) secrets.push(withoutScheme.slice(0, at))
+  }
+  return [...new Set(secrets)].sort((a, b) => b.length - a.length)
+}
 
 function commandEnv(env) {
   const home = env.HOME || env.USERPROFILE || os.homedir()
@@ -306,18 +328,19 @@ const ownProcessGroup = process.platform !== 'win32'
 
 const runFile = promisify(execFile)
 async function processTable() {
-  const table = new Map()
   try {
     const { stdout } = await runFile('/bin/ps', ['-axo', 'pid=,ppid=,pgid=,lstart='], {
       env: { LC_ALL: 'C' }, timeout: 150, killSignal: 'SIGKILL',
     })
+    const table = new Map()
     for (const [, pid, ppid, pgid, start] of stdout.matchAll(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/gm)) {
       table.set(+pid, { pid: +pid, ppid: +ppid, pgid: +pgid, start: start.trim() })
     }
+    return table
   } catch (err) {
     console.warn('[yunna-quota] unable to inspect probe tree', err.code)
+    return null
   }
-  return table
 }
 
 function signalProcess(pid, signal) {
@@ -333,6 +356,7 @@ function signalProcess(pid, signal) {
 // can also hold a pipe after its leader has already exited.
 async function captureDescendants(pid) {
   const table = await processTable()
+  if (table === null) return null
   const root = table.get(pid)
   if (root && (root.ppid !== process.pid || root.pgid !== pid)) return []
   const family = new Set([pid])
@@ -346,10 +370,13 @@ async function captureDescendants(pid) {
 async function reapDescendants(descendants, deadline) {
   for (const signal of ['SIGTERM', 'SIGKILL']) {
     const table = await processTable()
-    descendants = descendants.filter(({ pid, pgid, start }) => {
-      const current = table.get(pid)
-      return current?.start === start && current.pgid === pgid
-    })
+    if (table !== null) {
+      descendants = descendants.filter(({ pid, pgid, start }) => {
+        const current = table.get(pid)
+        return current?.start === start && current.pgid === pgid
+      })
+    }
+    if (!descendants.length) return
     const leaders = new Set(descendants.filter(p => p.pid === p.pgid).map(p => p.pid))
     for (const pid of leaders) signalProcess(-pid, signal)
     for (const p of descendants) if (!leaders.has(p.pgid)) signalProcess(p.pid, signal)
@@ -367,16 +394,21 @@ async function terminate(child, closed) {
   const exited = new Promise(resolve => child.once('exit', resolve))
   const waitForExit = () => Promise.race([exited, wait(150, null, { ref: false })])
   const deadline = performance.now() + 1000
+  let descendants = []
   const force = setTimeout(() => {
     child.stdout?.destroy()
     child.stderr?.destroy()
-    if (running() && !(isolated && signalProcess(-child.pid, 'SIGKILL'))) child.kill('SIGKILL')
+    if (isolated && (running() || descendants === null)) {
+      if (!signalProcess(-child.pid, 'SIGKILL') && running()) child.kill('SIGKILL')
+    } else if (running()) {
+      child.kill('SIGKILL')
+    }
     closed.resolve()
   }, 1000)
   try {
-    const descendants = isolated ? await captureDescendants(child.pid) : []
+    descendants = isolated ? await captureDescendants(child.pid) : []
     if (running()) child.kill('SIGTERM')
-    if (descendants.length) {
+    if (descendants?.length) {
       if (running()) await waitForExit()
       await reapDescendants(descendants, deadline)
     }
@@ -440,6 +472,7 @@ export async function probeSubscriptionQuota(
   const spec = SUBSCRIPTION_QUOTA_PROVIDERS.find(p => p.id === provider)
   if (!spec) throw new RangeError('Invalid subscription provider')
   const childEnv = commandEnv(env)
+  const proxySecrets = proxySecretsOf(childEnv)
   const executable = name => process.platform === 'win32' ? name + '.exe' : name
   const onPath = (name, value) => value.split(path.delimiter).filter(Boolean).map(dir => path.join(dir, executable(name)))
   const timeout = new AbortController()
@@ -466,7 +499,6 @@ export async function probeSubscriptionQuota(
             : await execute(cli, ['web', '--no-open', '--host', '127.0.0.1', '--port', '0'],
               { ...childEnv, KIMI_DISABLE_TELEMETRY: '1', KIMI_CLI_NO_AUTO_UPDATE: '1' },
               directSignal, launch, stream => kimiUsage(stream, directSignal, request))
-          directSignal.throwIfAborted()
         } catch (err) {
           if (cancel.aborted) throw err
           direct = failure(deadline.signal.aborted ? 'timeout' : 'probe_failed')
@@ -488,11 +520,11 @@ export async function probeSubscriptionQuota(
     const output = await execute(bin, ['usage', '--provider', spec.id, '--source', spec.source, '--format', 'json'], {
       ...childEnv, CODEXBAR_CONFIG: config, ...(cli && spec.cliName === 'agy' ? { ANTIGRAVITY_CLI_PATH: cli } : {}),
     }, cancel, launch)
-    return { ...fromCodexBar(spec, output, now), source: 'CodexBar' }
+    return { ...fromCodexBar(spec, output, now, proxySecrets), source: 'CodexBar' }
   } catch (err) {
     if (timeout.signal.aborted) return failure('timeout')
     if (signal?.aborted) throw err
-    return failure(err.code === 'ENOENT' ? 'not_installed' : 'probe_failed', err.message)
+    return failure(err.code === 'ENOENT' ? 'not_installed' : 'probe_failed', err.message, proxySecrets)
   } finally {
     clearTimeout(timer)
   }
