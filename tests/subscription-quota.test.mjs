@@ -693,3 +693,23 @@ test('direct Kimi keeps a valid reading even if the sub-timeout fires during cle
   assert.equal(result.status, 'ok')
   assert.equal(result.windows[0].key, 'monthTotal')
 })
+
+test('direct grok usage --json maps Premium weekly pool and logged_out cleanly', async t => {
+  const { replies, install, probe } = fakeCli(t)
+  install('tools', 'grok')
+  replies.push(
+    { code: 0, data: { status: 'ok', plan: 'Premium', period: 'weekly', usedPercent: 12.5, resetsAt: '2027-01-09T04:26:57Z' } },
+    { code: 1, stderr: 'Not logged in\n', data: {} },
+  )
+  const ok = await probe('grok')
+  assert.equal(ok.status, 'ok')
+  assert.equal(ok.source, 'grok')
+  assert.equal(ok.plan, 'Premium')
+  assert.equal(ok.windows.length, 1)
+  assert.equal(ok.windows[0].key, 'weekly')
+  assert.equal(ok.windows[0].used_percent, 12.5)
+  assert.equal(ok.windows[0].resets_at, '2027-01-09T04:26:57.000Z')
+  const out = await probe('grok')
+  assert.equal(out.status, 'error')
+  assert.equal(out.auth_status, 'logged_out')
+})

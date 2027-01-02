@@ -26,6 +26,8 @@ const AGENT_APP_TO_FAMILY = Object.freeze({
   gemini_cli: 'gemini',
   kimi_cli: 'kimi',
   pi_cli: 'pi',
+  grok_cli: 'grok',
+  grok_build: 'grok',
 })
 
 const PROCESS_PATTERNS = [
@@ -35,6 +37,7 @@ const PROCESS_PATTERNS = [
   { family: 'gemini', re: /(?:^|[\\/\s"])gemini(?:\.exe)?(?:["\s]|$)/i },
   { family: 'kimi', re: /(?:^|[\\/\s"])kimi(?:\.exe)?(?:["\s]|$)/i },
   { family: 'pi', re: /(?:^|[\\/\s"])pi(?:\.exe)?(?:["\s]|$)/i },
+  { family: 'grok', re: /Grok Build\.app|(?:^|[\\/\s"])grok(?:\.exe)?(?:["\s]|$)/i },
 ]
 
 let cachedProcessSnapshot = {

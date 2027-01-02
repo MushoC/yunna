@@ -17,6 +17,9 @@ const MODEL_PROVIDER_PREFIXES = Object.freeze([
   ['moonshot', 'moonshot'],
   ['glm', 'zhipu'],
   ['deepseek', 'deepseek'],
+  ['grok', 'xai'],
+  ['cursor-grok', 'xai'],
+  ['xai', 'xai'],
 ])
 
 const OTLP_INCLUSIVE_INPUT_PROVIDERS = new Set([

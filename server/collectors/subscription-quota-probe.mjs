@@ -244,6 +244,24 @@ async function agyUsage(run) {
   return reading(windows)
 }
 
+async function grokUsage(run) {
+  const { ok, stdout, stderr } = await run(['usage', '--json'])
+  const payload = parsePayload(stdout)
+  if (!ok || payload?.status !== 'ok') {
+    return failure(needsLogin(`${stderr}\n${stdout}`) ? 'logged_out' : 'probe_failed')
+  }
+  const used = Number(payload.usedPercent)
+  if (!Number.isFinite(used) || used < 0 || used > 100) return failure('no_windows')
+  const period = typeof payload.period === 'string' && payload.period.trim() ? payload.period.trim().toLowerCase() : 'weekly'
+  return reading([{
+    key: period,
+    label: period === 'weekly' ? 'Weekly' : period,
+    used_percent: Math.min(100, Math.max(0, used)),
+    window_minutes: period === 'weekly' ? WEEK_MINUTES : null,
+    resets_at: isoOrNull(payload.resetsAt),
+  }], typeof payload.plan === 'string' ? payload.plan : null)
+}
+
 const KIMI_WINDOWS = [
   ['limit5h', null, 300], ['limit7d', null, WEEK_MINUTES],
   ['monthTotal', 'Monthly total', null], ['monthCode', 'Monthly code', null],
@@ -483,7 +501,7 @@ export async function probeSubscriptionQuota(
     cancel.throwIfAborted()
     let direct = null
     let cli = null
-    if (spec.cliName === 'agy' || spec.cliName === 'kimi') {
+    if (spec.cliName === 'agy' || spec.cliName === 'kimi' || spec.cliName === 'grok') {
       const candidates = onPath(spec.cliName, childEnv.PATH)
       if (spec.cliName === 'agy' && process.platform === 'darwin') candidates.push('/Applications/Gemini.app/Contents/Helpers/agy')
       cli = await findExecutable(candidates)
@@ -496,9 +514,11 @@ export async function probeSubscriptionQuota(
         try {
           direct = spec.cliName === 'agy'
             ? await agyUsage(args => execute(cli, args, childEnv, directSignal, launch))
-            : await execute(cli, ['web', '--no-open', '--host', '127.0.0.1', '--port', '0'],
-              { ...childEnv, KIMI_DISABLE_TELEMETRY: '1', KIMI_CLI_NO_AUTO_UPDATE: '1' },
-              directSignal, launch, stream => kimiUsage(stream, directSignal, request))
+            : spec.cliName === 'grok'
+              ? await grokUsage(args => execute(cli, args, childEnv, directSignal, launch))
+              : await execute(cli, ['web', '--no-open', '--host', '127.0.0.1', '--port', '0'],
+                { ...childEnv, KIMI_DISABLE_TELEMETRY: '1', KIMI_CLI_NO_AUTO_UPDATE: '1' },
+                directSignal, launch, stream => kimiUsage(stream, directSignal, request))
         } catch (err) {
           if (cancel.aborted) throw err
           direct = failure(deadline.signal.aborted ? 'timeout' : 'probe_failed')
@@ -508,6 +528,7 @@ export async function probeSubscriptionQuota(
         cancel.throwIfAborted()
         if (direct.status === 'ok' || direct.auth_status === 'logged_out') return { ...direct, source: spec.cliName }
       }
+      if (spec.cliName === 'grok') return direct ? { ...direct, source: spec.cliName } : failure('not_installed')
     }
     const bin = await findExecutable([
       env.YUNNA_CODEXBAR_BIN, path.join(yunnaHome, 'bin', 'codexbar', 'current', executable('CodexBarCLI')),

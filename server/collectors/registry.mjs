@@ -14,6 +14,7 @@ import { codexCollector } from './codex.mjs'
 import { piCollector } from './pi.mjs'
 import { kimiCollector } from './kimi.mjs'
 import { antigravityCollector } from './antigravity.mjs'
+import { grokCollector } from './grok.mjs'
 import { collectRecentFiles } from './walk-files.mjs'
 
 export const HOT_BOOTSTRAP_WINDOW_MS = 7 * 24 * 60 * 60_000
@@ -47,6 +48,7 @@ export function createBuiltinCollectors() {
     kimiCollector,
     piCollector,
     antigravityCollector,
+    grokCollector,
   ]
 }
 

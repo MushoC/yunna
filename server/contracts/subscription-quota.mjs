@@ -16,6 +16,7 @@ export const SUBSCRIPTION_QUOTA_PROVIDERS = Object.freeze([
   provider('antigravity', ['antigravity'], ['google'], {
     cliName: 'agy', weeklyLabel: 'gemini weekly', weeklyMinutes: null,
   }),
+  provider('grok', ['grok_cli', 'grok_build'], ['xai']),
 ])
 
 export const SUBSCRIPTION_QUOTA_IDS = Object.freeze(SUBSCRIPTION_QUOTA_PROVIDERS.map(p => p.id))

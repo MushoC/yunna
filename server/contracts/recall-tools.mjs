@@ -52,7 +52,7 @@ export const BRIDGE_TOOLS = Object.freeze([
   },
 ])
 
-const SOURCE_APP_HINT = 'Source tool filter, exact match: claude_code / codex_cli / antigravity / kimi_cli / pi_cli, or imported archives (chatgpt_archive / claude_archive / deepseek_archive / gemini_archive / markdown_archive)'
+const SOURCE_APP_HINT = 'Source tool filter, exact match: claude_code / codex_cli / antigravity / kimi_cli / pi_cli / grok_cli / grok_build, or imported archives (chatgpt_archive / claude_archive / deepseek_archive / gemini_archive / markdown_archive)'
 const ARCHIVED_HINT = 'Include archived or imported sessions (default: true)'
 
 export function buildRecallToolSpecs(handlers) {
