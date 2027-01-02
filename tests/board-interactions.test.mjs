@@ -236,3 +236,35 @@ test('muse-bridge reads sanitized status and toggles pause.flag cleanly', async 
   assert.equal(st2.paused, false)
   assert.equal(st2.phase, 'idle')
 })
+
+test('resolveGitMainWorktree never opens macOS TCC-protected folders and collapses worktrees purely by path', async t => {
+  const { isProtectedUserPath, resolveGitMainWorktree } = await import('../server/lib/canonical-project.mjs')
+  const tmpHome = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'yunna-tcc-guard-'))
+  t.after(() => fs.promises.rm(tmpHome, { recursive: true, force: true }))
+
+  const docWorktree = path.join(tmpHome, 'Documents', 'CourseRepo', '.claude', 'worktrees', 'branch-1')
+  await fs.promises.mkdir(docWorktree, { recursive: true })
+  await fs.promises.writeFile(path.join(docWorktree, '.git'), 'gitdir: /nonexistent/should-never-be-read\n', 'utf8')
+
+  assert.equal(isProtectedUserPath(docWorktree, { platform: 'darwin', homeDir: tmpHome }), true)
+  assert.equal(isProtectedUserPath(path.join(tmpHome, 'Projects', 'yunna'), { platform: 'darwin', homeDir: tmpHome }), false)
+  assert.equal(isProtectedUserPath(docWorktree, { platform: 'linux', homeDir: tmpHome }), false)
+
+  // On macOS, TCC-protected worktrees collapse via pure path string with zero fs.readFileSync calls.
+  const origRead = fs.readFileSync
+  let reads = 0
+  fs.readFileSync = (...args) => {
+    reads += 1
+    return origRead(...args)
+  }
+  try {
+    assert.equal(
+      resolveGitMainWorktree(docWorktree, { platform: 'darwin', homeDir: tmpHome }),
+      path.join(tmpHome, 'Documents', 'CourseRepo').replace(/\\/g, '/'),
+    )
+    assert.equal(resolveGitMainWorktree(path.join(tmpHome, 'Desktop', 'Notes'), { platform: 'darwin', homeDir: tmpHome }), null)
+    assert.equal(reads, 0)
+  } finally {
+    fs.readFileSync = origRead
+  }
+})

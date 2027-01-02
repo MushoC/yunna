@@ -2,6 +2,11 @@
 
 All notable changes to Yunna are listed here.
 
+## [0.4.1] - 2027-01-02
+
+### Bug Fixes
+- **macOS TCC & cloud-placeholder hang prevention**: `resolveGitMainWorktree()` in `server/lib/canonical-project.mjs` no longer performs synchronous `fs.readFileSync()` on macOS TCC-protected folders (`Desktop`, `Documents`, `Downloads`, `Movies`, `Music`, `Pictures`, `Library/Mobile Documents`, `Library/CloudStorage`) or APFS/FileProvider dataless placeholders (`blocks === 0 && size > 0`), preventing newly signed desktop app builds from blocking the Node.js event loop on `/api/v1/board/summary`. Worktrees inside protected folders now collapse purely by path string, and already-resolved `project_id` values skip unnecessary `.git` probes.
+
 ## [0.4.0] - 2027-01-02
 
 ### What's New

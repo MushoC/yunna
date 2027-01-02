@@ -20,6 +20,28 @@ const CODEX_WORKTREE_RE = /^(?:~|\/(?:Users|home)\/[^/]+)\/\.codex\/worktrees\/[
 const ENCODED_TEMP_RE = /^-+(?:private-)?(?:tmp|var-folders)(?:-|$)/i
 const ENCODED_HOME_ROOT_RE = /^-(?:Users|home)-[^-]+$/i
 const ENCODED_WORKTREE_SPLIT_RE = /--(?:claude-worktrees|worktrees)-/
+const MACOS_TCC_REL_RE = /^(?:Desktop|Documents|Downloads|Movies|Music|Pictures|Library\/Mobile Documents|Library\/CloudStorage)(?:\/|$)/i
+const MAX_DOTGIT_FILE_BYTES = 4096
+
+export function isProtectedUserPath(rawPath, { platform = process.platform, homeDir = os.homedir() } = {}) {
+  if (platform !== 'darwin' || typeof rawPath !== 'string' || !rawPath) return false
+  const norm = rawPath.replace(/\\/g, '/').replace(/\/+/g, '/')
+  const normHome = String(homeDir || '').replace(/\\/g, '/').replace(/\/+$/, '')
+  if (normHome && norm.startsWith(`${normHome}/`)) {
+    return MACOS_TCC_REL_RE.test(norm.slice(normHome.length + 1))
+  }
+  const userMatch = /^\/Users\/[^/]+\/(.+)$/i.exec(norm)
+  return Boolean(userMatch && MACOS_TCC_REL_RE.test(userMatch[1]))
+}
+
+function isReadableLocalSmallFile(filePath, st) {
+  if (!st || !st.isFile()) return false
+  if (st.size <= 0 || st.size > MAX_DOTGIT_FILE_BYTES) return false
+  // On macOS APFS/FileProvider (iCloud Drive, CloudStorage), evicted cloud-only placeholders have size > 0 and blocks === 0.
+  // Calling open()/readFileSync() on them blocks synchronously in the kernel waiting for cloud download.
+  if (typeof st.blocks === 'number' && st.blocks === 0 && st.size > 0) return false
+  return Boolean(filePath)
+}
 
 export const encodeProjectSegment = name => String(name ?? '').replace(/[^a-zA-Z0-9]/g, '-')
 
@@ -46,22 +68,38 @@ export function canonicalizeProjectName(name, knownProjects = []) {
   return trimmed
 }
 
-export function resolveGitMainWorktree(dir) {
+export function resolveGitMainWorktree(dir, options = {}) {
   if (!dir || typeof dir !== 'string') return null
+  const norm = dir.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/$/, '') || '/'
+  if (isProtectedUserPath(norm, options)) {
+    if (IN_REPO_WORKTREE_RE.test(norm)) {
+      return norm.split(IN_REPO_WORKTREE_RE)[0] || null
+    }
+    return null
+  }
   let cur = dir
   for (let i = 0; i < 8; i += 1) {
+    if (isProtectedUserPath(cur, options)) return null
     const dotGit = path.join(cur, '.git')
     try {
       const st = fs.lstatSync(dotGit)
       if (st.isDirectory()) return cur
-      if (st.isFile()) {
+      if (isReadableLocalSmallFile(dotGit, st)) {
         const line = fs.readFileSync(dotGit, 'utf8').trim()
         const m = /^gitdir:\s*(.+)$/m.exec(line)
         if (!m) return null
         const gitDir = path.resolve(cur, m[1].trim())
-        const common = fs.existsSync(path.join(gitDir, 'commondir'))
-          ? path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim())
-          : null
+        if (isProtectedUserPath(gitDir, options)) return null
+        const commonPath = path.join(gitDir, 'commondir')
+        let common = null
+        try {
+          const commonStat = fs.lstatSync(commonPath)
+          if (isReadableLocalSmallFile(commonPath, commonStat)) {
+            common = path.resolve(gitDir, fs.readFileSync(commonPath, 'utf8').trim())
+          }
+        } catch (err) {
+          if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR' && err?.code !== 'EACCES') return null
+        }
         if (common && path.basename(common) === '.git') return path.dirname(common)
         return null
       }
@@ -241,7 +279,7 @@ export function createProjectResolver({ homeDir = os.homedir(), ttlMs = 60_000 }
   function lookupGitMain(cwd) {
     if (!cwd || typeof cwd !== 'string') return null
     if (gitRootCache.has(cwd)) return gitRootCache.get(cwd)
-    const root = resolveGitMainWorktree(cwd)
+    const root = resolveGitMainWorktree(cwd, { homeDir })
     if (gitRootCache.size > 500) gitRootCache.clear()
     gitRootCache.set(cwd, root)
     return root
@@ -259,6 +297,11 @@ export function createProjectResolver({ homeDir = os.homedir(), ttlMs = 60_000 }
 
   return function resolveProject(rawProjectId, cwd = null) {
     const knownProjects = getKnownProjects()
+    if (typeof rawProjectId === 'string' && rawProjectId.trim()) {
+      const directHit = canonicalProject(rawProjectId, { knownProjects })
+      if (directHit) return collapseWorktreeAlias(directHit, knownProjects)
+    }
+
     let cleanCwd = cwd
     if (typeof cwd === 'string' && cwd.startsWith('file://')) {
       cleanCwd = cwd.slice(7)
@@ -267,7 +310,7 @@ export function createProjectResolver({ homeDir = os.homedir(), ttlMs = 60_000 }
     }
     const gitRoot = cleanCwd ? lookupGitMain(cleanCwd) : null
 
-    for (const candidate of [rawProjectId, gitRoot, cleanCwd]) {
+    for (const candidate of [gitRoot, cleanCwd]) {
       if (!candidate || typeof candidate !== 'string') continue
       const hit = canonicalProject(candidate, { knownProjects })
       if (hit) return collapseWorktreeAlias(hit, knownProjects)
