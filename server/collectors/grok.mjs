@@ -134,25 +134,25 @@ export const grokCollector = Object.freeze({
         for (const root of roots) {
           if (!root.exists) continue
           const w = createDebouncedTailWatcher({
-            roots: [root.path],
+            dirs: [root.path],
+            recursive: true,
             debounceMs: DEFAULT_DEBOUNCE_MS,
             filter: filePath => path.basename(filePath) === 'usage.json' || path.basename(filePath) === 'meta.json',
-            onFlush: files => {
-              let inserted = 0
-              const dirs = new Set(files.map(f => path.dirname(f)))
-              for (const sessionDir of dirs) {
-                const events = buildGrokSessionEvents(sessionDir, {
-                  originHost: hostId,
-                  pricing: pricingService,
-                  resolveProjectId,
-                  floorMs,
-                  sourceKind: root.sourceKind || 'cli',
-                  sourceApp: root.sourceApp || 'grok_cli',
-                })
-                if (events.length > 0) inserted += hostDb.appendEventsBatch(events)?.inserted ?? 0
+            onFile: filePath => {
+              const sessionDir = path.dirname(filePath)
+              const events = buildGrokSessionEvents(sessionDir, {
+                originHost: hostId,
+                pricing: pricingService,
+                resolveProjectId,
+                floorMs,
+                sourceKind: root.sourceKind || 'cli',
+                sourceApp: root.sourceApp || 'grok_cli',
+              })
+              if (events.length > 0 && (hostDb.appendEventsBatch(events)?.inserted ?? 0) > 0) {
+                onEventsCommitted?.()
               }
-              if (inserted > 0) onEventsCommitted?.()
             },
+            onOverflow: () => { syncRoot(root) },
           })
           watchers.push(w)
         }
