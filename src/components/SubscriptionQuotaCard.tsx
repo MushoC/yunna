@@ -71,11 +71,11 @@ export const SubscriptionQuotaCard = memo(function SubscriptionQuotaCard({ shown
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <VendorBadge sourceApp={spec.sourceApps[0] ?? spec.id} compact />
                 <span className="text-12 font-medium" title={entry?.detail ?? undefined}>
-                  {view.percent === null ? t.quota[view.state] : t.quota[view.state](view.percent)}
+                  {view.percent === null ? t.quota[view.state] : t.quota[view.state](view.percent, view.period && t.quota.periods[view.period])}
                 </span>
               </div>
               <div className="quota-track" aria-hidden="true">
-                {view.percent !== null && <i style={{ width: `${view.percent}%` }} />}
+                {view.percent !== null && <i style={{ width: `${Math.min(100, view.percent)}%` }} />}
               </div>
               <div className="flex flex-wrap items-center justify-between gap-x-2 text-11 text-muted-foreground">
                 <span>{view.reset && t.quota.reset(view.reset)}</span>

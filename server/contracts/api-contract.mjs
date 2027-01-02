@@ -6,7 +6,7 @@
 
 import { SUBSCRIPTION_QUOTA_PROVIDERS, isQuotaReading } from './subscription-quota.mjs'
 export { SUBSCRIPTION_QUOTA_PROVIDERS }
-export { isWeeklyWindow, pickWeeklyWindow } from '../lib/quota-window.mjs'
+export { isWeeklyWindow, pickDisplayWindow, pickWeeklyWindow } from '../lib/quota-window.mjs'
 
 /** @param {unknown} v @returns {v is Record<string, any>} */
 export function isRecord(v) {

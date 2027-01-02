@@ -2,7 +2,7 @@ import { stripVTControlCharacters } from 'node:util'
 import { DISTINCT_USAGE_SQL, UNCOSTED_CALL } from '../cache-analytics.mjs'
 import { SUBSCRIPTION_QUOTA_PROVIDERS, isQuotaReading } from '../contracts/subscription-quota.mjs'
 import { redactEgressText, redactPrivatePaths } from '../lib/egress-redact.mjs'
-import { WEEK_MS, isWeeklyWindow, weeklyWindowStart } from '../lib/quota-window.mjs'
+import { WEEK_MS, pickDisplayWindow, weeklyWindowStart } from '../lib/quota-window.mjs'
 
 export const QUOTA_PLUGIN_ID = '_system.quota'
 export const QUOTA_SNAPSHOT_KEY = 'snapshot'
@@ -133,11 +133,11 @@ export function projectSubscriptionQuota({
       source: null, plan: null, error_code: disabled ? 'disabled' : null, detail: null, fetched_at_ms: null,
     }
     const windows = entry.windows.map(w => ({ ...w, expired: Date.parse(w.resets_at) <= nowMs }))
-    const weekly = windows.filter(w => isWeeklyWindow(w, spec))
-    const start = weeklyWindowStart(weekly, spec, nowMs)
+    const displayed = pickDisplayWindow(windows, spec, nowMs)
+    const start = weeklyWindowStart(windows, spec, nowMs)
     return {
       ...entry, windows,
-      expired: windows.length > 0 && (weekly.length ? weekly : windows).every(w => w.expired),
+      expired: displayed?.expired ?? (windows.length > 0 && windows.every(w => w.expired)),
       snapshot_age_ms: entry.fetched_at_ms == null ? null : Math.max(0, nowMs - entry.fetched_at_ms),
       window_start_ms: start ?? nowMs - WEEK_MS,
       window_kind: start === null ? 'rolling_7d' : 'reset_aligned',

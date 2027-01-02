@@ -48,6 +48,7 @@ const SECRET_KEY_NAMES = new Set([
 // Text also carries environment assignments and serialized JSON. Match quoted values as a whole.
 const FIELD = String.raw`\b(?:[a-z][\w-]{0,62}[-_])?(?:(?:csrf|access|refresh|auth|sync|id|api|session)[_-]?token|(?:api|access|session)[_-]?key|token|authorization|password|passwd|db[_-]?pass|credentials?|set-cookie|cookie|(?:client[_-]?|aws[_-]?)?secret(?:[_-]?(?:access[_-]?)?key)?)["']?\s*[:=]\s*`
 const RULES = [
+  { type: 'secret', field: true, re: /(\b(?:https?|socks(?:4a?|5h?)?):\/\/)(?!\[REDACTED_SECRET\]@)[^\s/?#"'<>]+(?=@)/gi },
   { type: 'secret', field: true, re: new RegExp(String.raw`(${FIELD}")(?!(?:\[REDACTED_SECRET\])")(?:(?:\\.|[^"\\\r\n])+)(?="|$)`, 'gim') },
   { type: 'secret', field: true, re: new RegExp(String.raw`(${FIELD}')(?!(?:\[REDACTED_SECRET\])')(?:\\.|[^'\\\r\n])+(?='|$)`, 'gim') },
   { type: 'secret', field: true, re: new RegExp(String.raw`(${FIELD})(?!\[REDACTED_SECRET\])(?:Bearer\s+|Basic\s+)?[^\s"',}\]]+`, 'gi') },

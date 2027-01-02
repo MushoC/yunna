@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -39,7 +40,7 @@ async function stack(t, probe, { clock = () => now, seed = undefined, hostId = '
     probes: { now: clock, networkPricing: false, allowSystemHostProbe: false, probeSubscriptionQuota: probe },
   })
   t.after(async () => {
-    await app.close()
+    if (app.hostDb.db.isOpen) await app.close()
     fs.rmSync(home, { recursive: true, force: true })
   })
   return app
@@ -315,6 +316,31 @@ test('an explicit logout beats a numeric CLI window and network errors never cla
   assert.equal((await probe('claude')).error_code, 'probe_failed')
 })
 
+test('CodexBar login diagnostics survive generic stderr or a generic JSON error', async t => {
+  const { replies, install, probe } = fakeCli(t)
+  install('tools', 'CodexBarCLI')
+  replies.push(
+    { code: 1, data: { provider: 'claude', error: { message: 'Claude Code is signed out.' } } },
+    { code: 1, data: { provider: 'codex', error: 'No usage' }, stderr: 'Codex account authentication required to read rate limits' },
+    { code: 1, chunks: ['Authentication required'], stderr: 'CLI failed' },
+    { data: { provider: 'claude', usage: {} }, stderr: 'Claude Code is signed out.' },
+  )
+  for (const id of ['claude', 'codex', 'codex', 'claude']) assert.equal((await probe(id)).error_code, 'logged_out')
+})
+
+test('logout survives timeouts and probe failures until a valid reading arrives', async t => {
+  const steps = [reading(), { error_code: 'logged_out' }, { error_code: 'timeout' }, { error_code: 'probe_failed' }, reading()]
+  const { quota } = engine(t, () => steps.shift())
+  const refresh = async () => byId(await quota.refresh({ provider: 'codex' }), 'codex')
+  assert.equal((await refresh()).windows[0].used_percent, 42)
+  for (let i = 0; i < 3; i++) {
+    const p = await refresh()
+    assert.deepEqual([p.error_code, p.auth_status, p.stale], ['logged_out', 'logged_out', true])
+  }
+  const ok = await refresh()
+  assert.deepEqual([ok.error_code, ok.auth_status, ok.stale], [null, undefined, false])
+})
+
 test('one reset at the earliest future boundary + 5s, no periodic polling, shutdown cancels the next timer', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now })
   let calls = 0
@@ -408,7 +434,7 @@ function fakeCli(t) {
       for (const chunk of reply.chunks ?? [JSON.stringify(reply.data)]) child.stdout.write(chunk)
       child.stderr.write(reply.stderr ?? '')
       if (!reply.hold) exit(reply.code ?? 0, null)
-      reply.started?.()
+      reply.started?.(child)
     })
     return child
   }
@@ -500,6 +526,106 @@ test('Kimi direct usage reads only a loopback banner, keeps the token private an
   assert.equal(logs.at(-1).bin, bar)
   assert.ok(logs.at(-1).args.includes('auto'))
 })
+
+test('Kimi retains an over-limit month and expires it independently of the rolling reference and other windows', async t => {
+  const { replies, install, probe } = fakeCli(t)
+  install('tools', 'kimi')
+  replies.push({ hold: true, chunks: ['Local: http://127.0.0.1:2345/#token=temporary\n'] })
+  const usages = {
+    limit5h: { usedRatio: 0, resetAt: iso(now + 60_000) },
+    monthTotal: { usedRatio: 1.15, resetAt: iso(now) }, monthCode: { usedRatio: -1 },
+  }
+  const request = () => Response.json({ code: 0, data: { kind: 'ok', quota: { usages } } })
+  const { quota } = engine(t, () => probe('kimi', { request }))
+  const kimi = byId(await quota.refresh({ provider: 'kimi' }), 'kimi')
+  assert.deepEqual(kimi.windows.map(w => [w.key, w.used_percent, w.expired]), [['limit5h', 0, false], ['monthTotal', 100, true]])
+  assert.deepEqual([kimi.expired, kimi.window_kind, kimi.window_start_ms], [true, 'rolling_7d', now - WEEK_MS])
+})
+
+test('CLI inherits only defined proxy variables and a diagnostic cannot expose URL credentials', async t => {
+  const { env, logs, replies, install, probe } = fakeCli(t)
+  install('tools', 'codexbar')
+  const proxy = 'https://fixture:my%40pass@localhost:8888'
+  Object.assign(env, { HTTPS_PROXY: proxy, NO_PROXY: 'localhost', all_proxy: 'socks4a://fixture:other@localhost:8080', UNRELATED: 'private' })
+  replies.push({ code: 1, chunks: [], stderr: `failed to connect through ${proxy} or ${env.all_proxy}` })
+  const { quota, hostDb } = engine(t, () => probe('codex'))
+  const p = byId(await quota.refresh({ provider: 'codex' }), 'codex')
+  const child = logs[0].env
+  assert.deepEqual([child.HTTPS_PROXY, child.NO_PROXY, child.all_proxy], [proxy, 'localhost', env.all_proxy])
+  assert.ok(!('UNRELATED' in child) && !('HTTP_PROXY' in child))
+  assert.match(p.detail, /REDACTED_SECRET/)
+  assert.doesNotMatch(JSON.stringify(hostDb.pluginKvGet('_system.quota', 'snapshot')), /fixture|my%40pass/)
+})
+
+test('a hung direct CLI leaves time for CodexBar within the outer deadline', { timeout: 3000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { logs, replies, install, probe } = fakeCli(t)
+  install('tools', 'codexbar')
+  for (const [provider, cli] of [['kimi', 'kimi'], ['antigravity', 'agy']]) {
+    install('tools', cli)
+    const launched = Promise.withResolvers()
+    const chunks = cli === 'kimi' ? ['Local: http://127.0.0.1:2345/#token=temporary\n'] : []
+    replies.push({ hold: true, chunks, started: launched.resolve },
+      { data: { provider, source: 'cli', usage: { primary: { usedPercent: 25 } } } })
+    const request = t.mock.fn(() => new Promise(() => {}))
+    const pending = probe(provider, { request })
+    await launched.promise
+    await turn()
+    assert.equal(request.mock.callCount(), cli === 'kimi' ? 1 : 0)
+    t.mock.timers.tick(20_000)
+    assert.deepEqual(logs.at(-1).signals, ['SIGTERM'])
+    const result = await pending
+    assert.deepEqual([result.status, result.source], ['ok', 'CodexBar'])
+  }
+})
+
+test('the hard stop releases both pipes even if the CLI never emits close', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { replies, install, probe } = fakeCli(t)
+  install('tools', 'codexbar')
+  const started = Promise.withResolvers()
+  replies.push({ hold: true, chunks: [], started: started.resolve })
+  const pending = probe('codex', { timeoutMs: 100 })
+  const child = await started.promise
+  t.mock.method(child, 'kill', () => true)
+  t.mock.timers.tick(100)
+  t.mock.timers.tick(1000)
+  assert.ok(child.stdout.destroyed && child.stderr.destroyed)
+  assert.equal((await pending).error_code, 'timeout')
+})
+
+for (const mode of ['timeout', 'close']) {
+  test(`${mode} reaps a detached grandchild holding stderr within the grace period`, { skip: process.platform === 'win32', timeout: 6000 }, async t => {
+    const { install, probe } = fakeCli(t)
+    install('tools', 'codexbar')
+    const ready = Promise.withResolvers()
+    const sleeper = "process.on('SIGTERM', () => {}); console.error(process.pid); setTimeout(() => {}, 4000)"
+    const launch = (_bin, _args, options) => {
+      const child = spawn(process.execPath, ['-e', `
+        require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(sleeper)}],
+          { detached: true, stdio: ['ignore', 'ignore', 'inherit'] })
+      `], options)
+      child.stderr.once('data', chunk => ready.resolve(Number(chunk)))
+      return child
+    }
+    const timeoutMs = mode === 'timeout' ? 600 : 10_000
+    const app = await stack(t, ({ provider, signal }) => probe(provider, { launch, timeoutMs }, signal))
+    const start = performance.now()
+    app.subscriptionQuota.markDirty('codex')
+    const pid = await ready.promise
+    assert.ok(Number.isInteger(pid) && pid > 1)
+    if (mode === 'close') {
+      const closing = performance.now()
+      await app.close()
+      assert.ok(performance.now() - closing < 1500)
+    } else {
+      const snapshot = await app.subscriptionQuota.refresh({ provider: 'codex' })
+      assert.equal(byId(snapshot, 'codex').error_code, 'timeout')
+      assert.ok(performance.now() - start < timeoutMs + 1500)
+    }
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+  })
+}
 
 test('timeout and engine abort send TERM, wait a second and wait for close after KILL', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })

@@ -1,5 +1,5 @@
 import {
-  isWeeklyWindow, pickWeeklyWindow, type QuotaErrorCode, type QuotaProviderSpec, type SubscriptionQuotaEntry,
+  pickDisplayWindow, type QuotaErrorCode, type QuotaProviderSpec, type SubscriptionQuotaEntry,
 } from '../../server/contracts/api-contract.mjs'
 import { formatUsd } from './format.ts'
 
@@ -21,13 +21,13 @@ export function quotaView(spec: QuotaProviderSpec, entry: SubscriptionQuotaEntry
   if (entry.status === 'pending') return unavailable(failed ? 'probe_failed' : entry.refreshing ? 'refreshing' : 'pending')
   if (entry.status === 'disabled') return unavailable('disabled')
   if (entry.status === 'error') return unavailable(entry.error_code ?? 'probe_failed')
-  if (entry.expired) return unavailable('expired')
-  const window = pickWeeklyWindow(entry.windows, spec, nowMs)
-  if (window === null) return unavailable(entry.windows.some(w => isWeeklyWindow(w, spec)) ? 'expired' : 'no_windows')
+  const window = pickDisplayWindow(entry.windows, spec, nowMs)
+  if (window === null) return unavailable(entry.expired ? 'expired' : 'no_windows')
+  if (window.expired || Date.parse(window.resets_at ?? '') <= nowMs) return unavailable('expired')
   const percent = Number(window.used_percent.toFixed(1))
   const stale = entry.stale || failed
   return {
-    state: stale ? 'stale' : 'used', percent, reset: window.resets_at ? resetTime(window.resets_at) : null,
+    state: stale ? 'stale' : 'used', percent, period: window.period, reset: window.resets_at ? resetTime(window.resets_at) : null,
     tone: stale ? 'muted' : percent >= 100 ? 'full' : percent >= 75 ? 'warning' : 'ok',
   } as const
 }

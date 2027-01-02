@@ -10,6 +10,7 @@ export interface QuotaProviderSpec {
   source: 'cli' | 'auto'
   sourceApps: readonly string[]
   vendors: readonly string[]
+  displayWindow: 'weekly' | 'monthly'
   weeklyLabel: string
   weeklyMinutes: number | null
 }
@@ -25,6 +26,7 @@ export interface QuotaWindow {
 }
 export declare function isWeeklyWindow(window: QuotaWindow, spec: QuotaProviderSpec): boolean
 export declare function pickWeeklyWindow(windows: readonly QuotaWindow[], spec: QuotaProviderSpec, nowMs: number): QuotaWindow | null
+export declare function pickDisplayWindow(windows: readonly QuotaWindow[], spec: QuotaProviderSpec, nowMs: number): (QuotaWindow & { period?: 'monthly' | '5h' }) | null
 export interface SubscriptionQuotaEntry {
   provider: string
   status: 'pending' | 'disabled' | 'ok' | 'error'

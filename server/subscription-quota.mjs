@@ -10,9 +10,10 @@ const RESET_GRACE_MS = 5_000
 const MAX_TIMER_MS = 2_147_483_647
 
 function mergeReading(provider, previous, next, nowMs) {
-  const loggedOut = next?.auth_status === 'logged_out' || next?.error_code === 'logged_out'
-  const success = !loggedOut && next?.status === 'ok' && Array.isArray(next.windows) &&
+  const signedOut = next?.auth_status === 'logged_out' || next?.error_code === 'logged_out'
+  const success = !signedOut && next?.status === 'ok' && Array.isArray(next.windows) &&
     next.windows.length > 0 && next.windows.every(isQuotaWindow)
+  const loggedOut = signedOut || (!success && previous?.auth_status === 'logged_out')
   const code = loggedOut ? 'logged_out' : QUOTA_ERROR_CODES.includes(next?.error_code) ? next.error_code
     : next?.status === 'ok' && next.windows?.length === 0 ? 'no_windows' : 'probe_failed'
   const keep = !success && previous?.status === 'ok'

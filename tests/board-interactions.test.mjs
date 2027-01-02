@@ -32,6 +32,21 @@ test('quota card distinguishes a verified zero, stale and expired readings, unav
   assert.equal(quotaAmount({ ...entry, weekly_est_usd: null }), '—')
 })
 
+test('Kimi prefers monthly total, including CodexBar labels and durations, then falls back to a usable 5h window', () => {
+  const spec = SUBSCRIPTION_QUOTA_PROVIDERS.find(p => p.id === 'kimi')
+  const short = { key: 'limit5h', used_percent: 0, window_minutes: 300 }
+  const monthly = { key: 'monthTotal', used_percent: 25.13, resets_at: new Date(1000).toISOString() }
+  const code = { key: 'primary', label: 'Monthly code', used_percent: 19.29, window_minutes: 43200 }
+  const view = (windows, time = 0) => quotaView(spec, { status: 'ok', windows, expired: false }, time)
+  for (const w of [monthly, { key: 'secondary', label: 'Monthly total' }, { key: 'tertiary', window_minutes: 40320 }]) {
+    const v = view([short, code, { ...monthly, ...w }])
+    assert.deepEqual([v.percent, v.period], [25.1, 'monthly'])
+  }
+  assert.equal(view([short, monthly], 1000).state, 'expired')
+  assert.deepEqual([view([short]).percent, view([short]).period], [0, '5h'])
+  assert.equal(view([{ key: 'primary', label: '5h', used_percent: 0 }]).period, '5h')
+})
+
 test('formatTokens uses two decimals for billions and preserves smaller units and missing values', () => {
   assert.equal(formatTokens(null), '—')
   assert.equal(formatTokens(Number.NaN), '—')

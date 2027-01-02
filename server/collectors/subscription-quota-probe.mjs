@@ -1,8 +1,11 @@
-import { ChildProcess, spawn } from 'node:child_process'
+import { ChildProcess, execFile, spawn } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
+import { aborted, promisify } from 'node:util'
 import { SUBSCRIPTION_QUOTA_PROVIDERS } from '../contracts/subscription-quota.mjs'
+import { redactEgressText } from '../lib/egress-redact.mjs'
 import { WEEK_MINUTES } from '../lib/quota-window.mjs'
 
 function isoOrNull(value) {
@@ -146,12 +149,12 @@ export function parseResetDescription(text, now = new Date()) {
 function needsLogin(text) {
   if (/timeout|timed out|offline|network (?:error|unreachable|unavailable)|ENOTFOUND|ECONN|断网|网络异常|连接超时/i.test(String(text ?? ''))) return false
   if (/\b(?:429|5\d\d|too many requests|rate limit(?:ed)?|service unavailable|bad gateway|internal server error)\b|限流|服务暂不可用/i.test(String(text ?? ''))) return false
-  return /\b(?:not (?:logged|signed) in|please (?:log|sign) in|login required|unauthenticated|credentials? (?:is |are )?(?:invalid|expired))\b|(?:^|\s)\/login\b|(?:未登录|请登录|登录已过期)/i.test(String(text ?? ''))
+  return /\b(?:signed out|not (?:logged|signed) in|please (?:log|sign) in|(?:login|authentication) required|unauthenticated|credentials? (?:is |are )?(?:invalid|expired))\b|(?:^|\s)\/login\b|(?:未登录|请登录|登录已过期)/i.test(String(text ?? ''))
 }
 
 function failure(error_code, detail = null) {
   return {
-    status: 'error', error_code, detail, windows: [],
+    status: 'error', error_code, detail: detail ? redactEgressText(detail).text : null, windows: [],
     ...(error_code === 'logged_out' ? { auth_status: 'logged_out' } : {}),
   }
 }
@@ -173,9 +176,10 @@ function fromCodexBar(spec, output, now) {
   const parsed = parsePayload(output.stdout)
   const item = Array.isArray(parsed) ? parsed.find(p => p?.provider === spec.id) : parsed
   if (item?.provider === spec.id && item.auth_status === 'logged_out') return failure('logged_out')
+  if (needsLogin(output.stderr)) return failure('logged_out', output.stderr)
   if (item?.provider !== spec.id || item.error || !output.ok) {
     const detail = item?.provider === spec.id ? item.error?.message ?? item.error ?? output.stderr : output.stderr
-    if (needsLogin(detail) || (!parsed && !detail && needsLogin(output.stdout))) return failure('logged_out', detail)
+    if (needsLogin(detail) || (!parsed && needsLogin(output.stdout))) return failure('logged_out', detail)
     return failure('probe_failed', detail || 'Invalid CodexBar response')
   }
   // Offline conversation counts can report a fictitious 0% for Antigravity.
@@ -261,8 +265,8 @@ async function kimiUsage(stream, signal, request) {
     for (const [key, label, window_minutes] of KIMI_WINDOWS) {
       const entry = usages?.[key]
       const ratio = entry?.usedRatio
-      if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1) continue
-      windows.push({ key, label, window_minutes, used_percent: Number((ratio * 100).toFixed(8)), resets_at: isoOrNull(entry.resetAt) })
+      if (!Number.isFinite(ratio) || ratio < 0) continue
+      windows.push({ key, label, window_minutes, used_percent: Number((Math.min(1, ratio) * 100).toFixed(8)), resets_at: isoOrNull(entry.resetAt) })
     }
     return reading(windows)
   }
@@ -282,6 +286,8 @@ async function findExecutable(candidates) {
   return null
 }
 
+const PROXY_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'].flatMap(key => [key, key.toLowerCase()])
+
 function commandEnv(env) {
   const home = env.HOME || env.USERPROFILE || os.homedir()
   const dirs = [env.PATH, path.join(home, '.local', 'bin'), path.join(home, '.kimi-code', 'bin'),
@@ -289,6 +295,7 @@ function commandEnv(env) {
   return {
     PATH: dirs.filter(Boolean).join(path.delimiter), HOME: home, USER: env.USER || path.basename(home),
     SHELL: env.SHELL || '/bin/sh', TERM: 'xterm-256color', LANG: 'en_US.UTF-8',
+    ...Object.fromEntries(PROXY_KEYS.filter(key => env[key] !== undefined).map(key => [key, env[key]])),
     ...(process.platform === 'win32' ? { SystemRoot: env.SystemRoot, USERPROFILE: home, LOCALAPPDATA: env.LOCALAPPDATA } : {}),
   }
 }
@@ -297,72 +304,132 @@ const MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 const liveChildren = new Map()
 const ownProcessGroup = process.platform !== 'win32'
 
-// A grandchild can inherit the pipes and outlive the CLI. Only address the
-// private process group created below, never the server's own process group.
-function signalGroup(child, signal) {
-  if (!ownProcessGroup || !(child instanceof ChildProcess) || !(child.pid > 1)) return false
+const runFile = promisify(execFile)
+async function processTable() {
+  const table = new Map()
   try {
-    return process.kill(-child.pid, signal)
+    const { stdout } = await runFile('/bin/ps', ['-axo', 'pid=,ppid=,pgid=,lstart='], {
+      env: { LC_ALL: 'C' }, timeout: 150, killSignal: 'SIGKILL',
+    })
+    for (const [, pid, ppid, pgid, start] of stdout.matchAll(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/gm)) {
+      table.set(+pid, { pid: +pid, ppid: +ppid, pgid: +pgid, start: start.trim() })
+    }
   } catch (err) {
-    if (err.code !== 'ESRCH') console.warn('[yunna-quota] unable to signal probe group', err.code)
+    console.warn('[yunna-quota] unable to inspect probe tree', err.code)
+  }
+  return table
+}
+
+function signalProcess(pid, signal) {
+  try {
+    return process.kill(pid, signal)
+  } catch (err) {
+    if (err.code !== 'ESRCH') console.warn('[yunna-quota] unable to signal probe process', err.code)
     return false
   }
 }
 
-// CodexBar needs TERM to reap its own Claude subprocess. A successful kill()
-// only means the signal was sent; always wait for close and escalate if needed.
-function stop(child) {
-  if (liveChildren.get(child) !== null) return
-  const { promise, resolve } = Promise.withResolvers()
+// Capture ancestry before TERM reparents detached CLIs. The original group
+// can also hold a pipe after its leader has already exited.
+async function captureDescendants(pid) {
+  const table = await processTable()
+  const root = table.get(pid)
+  if (root && (root.ppid !== process.pid || root.pgid !== pid)) return []
+  const family = new Set([pid])
+  for (const parent of family) {
+    for (const p of table.values()) if (p.ppid === parent || p.pgid === pid) family.add(p.pid)
+  }
+  family.delete(pid)
+  return Array.from(family, id => table.get(id))
+}
+
+async function reapDescendants(descendants, deadline) {
+  for (const signal of ['SIGTERM', 'SIGKILL']) {
+    const table = await processTable()
+    descendants = descendants.filter(({ pid, pgid, start }) => {
+      const current = table.get(pid)
+      return current?.start === start && current.pgid === pgid
+    })
+    const leaders = new Set(descendants.filter(p => p.pid === p.pgid).map(p => p.pid))
+    for (const pid of leaders) signalProcess(-pid, signal)
+    for (const p of descendants) if (!leaders.has(p.pgid)) signalProcess(p.pid, signal)
+    const until = signal === 'SIGTERM' ? deadline : deadline + 300
+    do {
+      if (!descendants.some(p => signalProcess(p.pid, 0))) return
+      await wait(15)
+    } while (performance.now() < until)
+  }
+}
+
+async function terminate(child, closed) {
+  const isolated = ownProcessGroup && child instanceof ChildProcess && child.pid > 1
+  const running = () => child.exitCode == null && child.signalCode == null
+  const exited = new Promise(resolve => child.once('exit', resolve))
+  const waitForExit = () => Promise.race([exited, wait(150, null, { ref: false })])
+  const deadline = performance.now() + 1000
   const force = setTimeout(() => {
-    if (!signalGroup(child, 'SIGKILL') && child.exitCode == null && child.signalCode == null) child.kill('SIGKILL')
-    resolve()
+    child.stdout?.destroy()
+    child.stderr?.destroy()
+    if (running() && !(isolated && signalProcess(-child.pid, 'SIGKILL'))) child.kill('SIGKILL')
+    closed.resolve()
   }, 1000)
-  liveChildren.set(child, { force, done: promise })
-  if (child.exitCode == null && child.signalCode == null) child.kill('SIGTERM')
+  try {
+    const descendants = isolated ? await captureDescendants(child.pid) : []
+    if (running()) child.kill('SIGTERM')
+    if (descendants.length) {
+      if (running()) await waitForExit()
+      await reapDescendants(descendants, deadline)
+    }
+    await closed.promise
+    if (isolated && running()) await waitForExit()
+  } finally {
+    clearTimeout(force)
+  }
 }
 
 async function execute(bin, args, env, signal, launch, readStream = undefined) {
   signal.throwIfAborted()
   const child = launch(bin, args, { cwd: os.tmpdir(), env, stdio: ['ignore', 'pipe', 'pipe'], detached: ownProcessGroup })
+  const closed = Promise.withResolvers()
   liveChildren.set(child, null)
-  const abort = () => stop(child)
-  signal.addEventListener('abort', abort, { once: true })
-  const closed = new Promise(resolve => child.once('close', code => {
-    const stopping = liveChildren.get(child)
-    liveChildren.delete(child)
-    signal.removeEventListener('abort', abort)
-    if (stopping && signalGroup(child, 0)) return stopping.done.then(() => resolve(code))
-    clearTimeout(stopping?.force)
-    resolve(code)
-  }))
+  const stop = () => {
+    if (liveChildren.get(child) === null) liveChildren.set(child, terminate(child, closed))
+  }
+  signal.addEventListener('abort', stop, { once: true })
+  child.once('close', code => {
+    if (liveChildren.get(child) === null) liveChildren.delete(child)
+    closed.resolve(code)
+  })
   let error = null
   child.on('error', err => { error = err })
-  child.stderr.on('error', err => { error = err; stop(child) })
+  child.stderr.on('error', err => { error = err; stop() })
   let stderr = ''
   let stdout = ''
   child.stderr.setEncoding('utf8').on('data', chunk => {
     if (stderr.length <= MAX_OUTPUT_BYTES) stderr += chunk
-    if (stderr.length > MAX_OUTPUT_BYTES) stop(child)
+    if (stderr.length > MAX_OUTPUT_BYTES) stop()
   })
   child.stdout.setEncoding('utf8')
   try {
     if (readStream) {
-      const result = await readStream(child.stdout)
+      const result = await Promise.race([readStream(child.stdout), aborted(signal, child)])
+      signal.throwIfAborted()
       return !error && result.status !== 'ok' && needsLogin(stderr) ? failure('logged_out') : result
     }
     for await (const chunk of child.stdout) {
       stdout += chunk
       if (stdout.length > MAX_OUTPUT_BYTES) throw new Error('Quota output too large')
     }
-    const code = await closed
+    const code = await closed.promise
     signal.throwIfAborted()
     if (error) throw error
     if (stderr.length > MAX_OUTPUT_BYTES) throw new Error('Quota output too large')
     return { ok: code === 0, stdout, stderr }
   } finally {
-    stop(child)
-    await closed
+    signal.removeEventListener('abort', stop)
+    stop()
+    await liveChildren.get(child)
+    liveChildren.delete(child)
   }
 }
 
@@ -389,15 +456,22 @@ export async function probeSubscriptionQuota(
       cli = await findExecutable(candidates)
       cancel.throwIfAborted()
       if (cli) {
+        const deadline = new AbortController()
+        const directTimer = setTimeout(() => deadline.abort(), Math.min(20_000, timeoutMs / 3))
+        directTimer.unref()
+        const directSignal = AbortSignal.any([cancel, deadline.signal])
         try {
           direct = spec.cliName === 'agy'
-            ? await agyUsage(args => execute(cli, args, childEnv, cancel, launch))
+            ? await agyUsage(args => execute(cli, args, childEnv, directSignal, launch))
             : await execute(cli, ['web', '--no-open', '--host', '127.0.0.1', '--port', '0'],
               { ...childEnv, KIMI_DISABLE_TELEMETRY: '1', KIMI_CLI_NO_AUTO_UPDATE: '1' },
-              cancel, launch, stream => kimiUsage(stream, cancel, request))
+              directSignal, launch, stream => kimiUsage(stream, directSignal, request))
+          directSignal.throwIfAborted()
         } catch (err) {
           if (cancel.aborted) throw err
-          direct = failure('probe_failed')
+          direct = failure(deadline.signal.aborted ? 'timeout' : 'probe_failed')
+        } finally {
+          clearTimeout(directTimer)
         }
         cancel.throwIfAborted()
         if (direct.status === 'ok' || direct.auth_status === 'logged_out') return { ...direct, source: spec.cliName }

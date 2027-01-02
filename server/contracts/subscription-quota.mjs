@@ -5,14 +5,14 @@ export const CLAUDE_USAGE_APPS = Object.freeze(['claude_code', 'claude_cli'])
 function provider(id, sourceApps, vendors, overrides = {}) {
   return Object.freeze({
     id, cliName: id, source: 'cli', sourceApps: Object.freeze(sourceApps), vendors: Object.freeze(vendors),
-    weeklyLabel: 'weekly', weeklyMinutes: WEEK_MINUTES, ...overrides,
+    displayWindow: 'weekly', weeklyLabel: 'weekly', weeklyMinutes: WEEK_MINUTES, ...overrides,
   })
 }
 
 export const SUBSCRIPTION_QUOTA_PROVIDERS = Object.freeze([
   provider('codex', ['codex_cli'], ['openai']),
   provider('claude', CLAUDE_USAGE_APPS, ['anthropic']),
-  provider('kimi', ['kimi_cli'], ['moonshot'], { source: 'auto' }),
+  provider('kimi', ['kimi_cli'], ['moonshot'], { source: 'auto', displayWindow: 'monthly' }),
   provider('antigravity', ['antigravity'], ['google'], {
     cliName: 'agy', weeklyLabel: 'gemini weekly', weeklyMinutes: null,
   }),
