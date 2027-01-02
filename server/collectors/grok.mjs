@@ -159,7 +159,11 @@ export const grokCollector = Object.freeze({
       },
       async close() {
         for (const w of watchers) {
-          try { await w.close() } catch { /* ignore */ }
+          try {
+            await w.close()
+          } catch (err) {
+            console.warn(`[yunna-grok] watcher close failed: ${err instanceof Error ? err.message : String(err)}`)
+          }
         }
       },
     }
