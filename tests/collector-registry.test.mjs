@@ -62,7 +62,7 @@ test('grokCollector reads meta.json + usage.json into deterministic llm.call eve
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yunna-grok-session-'))
   try {
     fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({
-      sessionId: 'g-test-1', title: 'Grok test session', workspacePaths: ['/Users/musho/Projects/yunna'],
+      sessionId: 'g-test-1', title: 'Grok test session', workspacePaths: ['/workspace/demo-project'],
     }))
     fs.writeFileSync(path.join(dir, 'usage.json'), JSON.stringify({
       sessionId: 'g-test-1',
