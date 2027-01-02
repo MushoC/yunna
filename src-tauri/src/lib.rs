@@ -145,6 +145,11 @@ fn enriched_path(home: Option<&Path>) -> String {
     if let Some(h) = home {
         dirs.push(h.join(".local").join("bin"));
     }
+    if cfg!(windows) {
+        if let Some(appdata) = env::var_os("APPDATA") {
+            dirs.push(PathBuf::from(appdata).join("npm"));
+        }
+    }
     if cfg!(target_os = "macos") {
         dirs.push(PathBuf::from("/opt/homebrew/bin"));
         dirs.push(PathBuf::from("/usr/local/bin"));
@@ -171,6 +176,63 @@ fn find_executable(names: &[&str], search_path: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim().trim_start_matches('v');
+    let mut parts = trimmed.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn read_pkg_version(entry: &Path) -> Option<(u64, u64, u64)> {
+    let pkg_path = entry.parent()?.parent()?.join("package.json");
+    let raw = std::fs::read_to_string(pkg_path).ok()?;
+    let parsed: Value = serde_json::from_str(&raw).ok()?;
+    parse_semver(parsed.get("version")?.as_str()?)
+}
+
+fn find_global_yunna_entry(search_path: &str) -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["yunna.cmd", "yunna.ps1", "yunna"]
+    } else {
+        &["yunna"]
+    };
+    let bin = find_executable(names, search_path)?;
+    if let Ok(resolved) = std::fs::canonicalize(&bin)
+        && resolved.file_name().and_then(|n| n.to_str()) == Some("yunna.mjs")
+        && resolved.is_file()
+    {
+        return Some(resolved);
+    }
+    let sibling = bin
+        .parent()?
+        .join("node_modules")
+        .join("yunna")
+        .join("bin")
+        .join("yunna.mjs");
+    sibling.is_file().then_some(sibling)
+}
+
+pub fn select_daemon_entry(bundled: Option<PathBuf>, global: Option<PathBuf>) -> Option<PathBuf> {
+    match (bundled, global) {
+        (Some(b), Some(g)) => {
+            if let (Some(bv), Some(gv)) = (read_pkg_version(&b), read_pkg_version(&g))
+                && gv > bv
+            {
+                return Some(g);
+            }
+            Some(b)
+        }
+        (Some(b), None) => Some(b),
+        (None, Some(g)) => Some(g),
+        (None, None) => None,
+    }
 }
 
 fn find_bundled_or_dev_entry(app: &AppHandle) -> Option<PathBuf> {
@@ -201,7 +263,14 @@ fn ensure_daemon(app: &AppHandle, port: u16) -> Option<Child> {
     let path_env = enriched_path(home.as_deref());
     let port_str = port.to_string();
 
-    let mut cmd = if let Some(entry) = find_bundled_or_dev_entry(app)
+    let bundled = find_bundled_or_dev_entry(app);
+    let chosen_entry = if cfg!(debug_assertions) {
+        bundled
+    } else {
+        select_daemon_entry(bundled, find_global_yunna_entry(&path_env))
+    };
+
+    let mut cmd = if let Some(entry) = chosen_entry
         && let Some(node) = find_executable(
             if cfg!(windows) { &["node.exe"] } else { &["node"] },
             &path_env,
@@ -218,6 +287,12 @@ fn ensure_daemon(app: &AppHandle, port: u16) -> Option<Child> {
     } else {
         return None;
     };
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
 
     // `Child` keeps the write end of stdin: when this process ends for any reason, the daemon sees EOF and exits.
     cmd.args(["--no-open", "--parent-stdin", "--port", &port_str])
@@ -454,7 +529,7 @@ fn hang_tray(app: &App, port: u16, wake: Arc<(Mutex<u64>, Condvar)>) -> tauri::R
         .item(&usage_item)
         .separator()
         .text("show", "打开主看板")
-        .text("teleport", "打开瞬移舱 (⌥Y)")
+        .text("teleport", "快速跳转 (⌥Y)")
         .text("refresh", "立即刷新状态")
         .text("browser", "在浏览器中打开")
         .separator()
@@ -464,7 +539,7 @@ fn hang_tray(app: &App, port: u16, wake: Arc<(Mutex<u64>, Condvar)>) -> tauri::R
     let tray_icon = Image::new_owned(TRAY_TEMPLATE_RGBA.to_vec(), 44, 44);
     TrayIconBuilder::new()
         .icon_templated(tray_icon)
-        .tooltip("Yunna — 多 AI 追溯与算力调度")
+        .tooltip("Yunna — 设备、Agent 与资源雷达")
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(move |app, event| match event.id().as_ref() {
@@ -569,5 +644,38 @@ mod tests {
         });
         let (sp, _, _) = format_tray_summaries_with_presence(true, 18900, Some(&fleet), Some(&board), Some(&presence));
         assert_eq!(sp, "● Yunna 在线 · 2 执行中 · 1 等拍板");
+    }
+
+    #[test]
+    fn parses_semver_and_prefers_newer_global_entry() {
+        assert_eq!(parse_semver("0.4.0"), Some((0, 4, 0)));
+        assert_eq!(parse_semver("v1.12.3"), Some((1, 12, 3)));
+        assert_eq!(parse_semver("0.4.0-beta.1"), None);
+        assert_eq!(parse_semver("bad"), None);
+
+        let root = env::temp_dir().join(format!("yunna-entry-test-{}", std::process::id()));
+        let bundled_pkg = root.join("bundled");
+        let global_pkg = root.join("global");
+        let bundled_entry = bundled_pkg.join("bin").join("yunna.mjs");
+        let global_entry = global_pkg.join("bin").join("yunna.mjs");
+        std::fs::create_dir_all(bundled_entry.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(global_entry.parent().unwrap()).unwrap();
+        std::fs::write(&bundled_entry, "").unwrap();
+        std::fs::write(&global_entry, "").unwrap();
+
+        std::fs::write(bundled_pkg.join("package.json"), r#"{"version":"0.4.0"}"#).unwrap();
+        std::fs::write(global_pkg.join("package.json"), r#"{"version":"0.4.1"}"#).unwrap();
+        assert_eq!(
+            select_daemon_entry(Some(bundled_entry.clone()), Some(global_entry.clone())),
+            Some(global_entry.clone())
+        );
+
+        std::fs::write(global_pkg.join("package.json"), r#"{"version":"0.4.0"}"#).unwrap();
+        assert_eq!(
+            select_daemon_entry(Some(bundled_entry.clone()), Some(global_entry.clone())),
+            Some(bundled_entry.clone())
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

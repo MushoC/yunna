@@ -1,16 +1,16 @@
 {
   "radius": {
     "policy": "scale",
-    "scale": [0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 9999],
+    "scale": [0, 2, 4, 5, 6, 7, 8, 9, 10, 12, 999, 9999],
     "tolerance": 1
   },
   "shadow": { "policy": "neutral" },
-  "glass": { "allow": true },
+  "glass": { "allow": false },
   "gradients": { "allow": false },
   "fonts": {
-    "display": ["PingFang SC", "Noto Sans SC"],
-    "body": ["PingFang SC", "Noto Sans SC"],
-    "mono": ["JetBrains Mono"],
+    "display": ["SF Pro Text", "PingFang SC", "Noto Sans SC"],
+    "body": ["SF Pro Text", "PingFang SC", "Noto Sans SC"],
+    "mono": ["JetBrains Mono", "SF Mono"],
     "allowSystemStack": true
   },
   "motion": {

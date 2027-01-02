@@ -40,6 +40,8 @@ import { createSubscriptionQuota } from './subscription-quota.mjs'
  *     probeSubscriptionQuota?: (opts: {provider: string, now: Date, signal: AbortSignal, yunnaHome: string}) => Promise<object>,
  *     probeStorage?: (opts: object, signal: AbortSignal) => Promise<object>,
  *     probeProcesses?: (() => Promise<string>) | null,
+ *     museLabDir?: string | null,
+ *     openMuseShowcase?: (() => Promise<{ ok: boolean, opened: boolean }>) | null,
  *   },
  * }} [opts]
  */
@@ -157,6 +159,8 @@ export async function startYunnaStack({
     probeStorage: probes.probeStorage,
     probeProcesses: probes.probeProcesses ?? null,
     upgradeService: probes.upgradeService,
+    museLabDir: probes.museLabDir ?? null,
+    openMuseShowcase: probes.openMuseShowcase ?? null,
   })
 
   async function restartCollectors(currentCfg) {

@@ -33,6 +33,8 @@ export const SSE_CONNECTED_EVENT_NAME = 'connected'
 export const SSE_QUOTA_UPDATED_EVENT_NAME = 'quota.updated'
 
 export const RETENTION_MODES = Object.freeze(['ledger_only', 'cold_archive'])
+export const UI_ASSET_PACKS = Object.freeze(['braun', 'te', 'vector'])
+export const MUSE_PHASES = Object.freeze(['active', 'idle', 'paused', 'unavailable'])
 export const CAUSAL_STATES = Object.freeze(['running', 'awaiting_owner', 'long_compute', 'interrupted', 'idle'])
 export const PRESENCE_MOODS = Object.freeze(['idle', 'focused', 'awaiting', 'heavy_compute', 'alert'])
 
@@ -66,6 +68,9 @@ export const API_PATHS = Object.freeze({
   syncHandshake: '/api/v1/sync/handshake',
   syncPull: '/api/v1/sync/pull',
   syncPush: '/api/v1/sync/push',
+  museStatus: '/api/v1/muse/status',
+  musePause: '/api/v1/muse/pause',
+  museOpen: '/api/v1/muse/open',
 })
 
 export function hasWarmCapacity(target, transferBytes) {
@@ -546,6 +551,55 @@ export const API_ROUTES = Object.freeze([
     auth: 'sync_token',
     validateResponse(d) {
       expect(isRecord(d) && typeof d.inserted === 'number' && typeof d.ignored === 'number', 'sync.push', 'expected { inserted, ignored }')
+    },
+  },
+  {
+    id: 'muse.status',
+    methods: ['GET'],
+    path: API_PATHS.museStatus,
+    auth: 'loopback',
+    validateResponse(d) {
+      expect(
+        isRecord(d)
+          && typeof d.available === 'boolean'
+          && typeof d.paused === 'boolean'
+          && MUSE_PHASES.includes(d.phase)
+          && (d.active_run_id === null || typeof d.active_run_id === 'string')
+          && (d.latest_run_title === null || typeof d.latest_run_title === 'string')
+          && (d.latest_run_status === null || typeof d.latest_run_status === 'string')
+          && Number.isSafeInteger(d.shown_count) && d.shown_count >= 0
+          && Number.isSafeInteger(d.active_providers) && d.active_providers >= 0
+          && (d.updated_at === null || typeof d.updated_at === 'string')
+          && typeof d.showcase_available === 'boolean',
+        'muse.status',
+        'expected sanitized Sparkling Muse status snapshot'
+      )
+    },
+  },
+  {
+    id: 'muse.pause',
+    methods: ['POST'],
+    path: API_PATHS.musePause,
+    auth: 'loopback',
+    validateResponse(d) {
+      expect(
+        isRecord(d)
+          && typeof d.available === 'boolean'
+          && typeof d.paused === 'boolean'
+          && MUSE_PHASES.includes(d.phase)
+          && typeof d.showcase_available === 'boolean',
+        'muse.pause',
+        'expected updated Sparkling Muse status snapshot'
+      )
+    },
+  },
+  {
+    id: 'muse.open',
+    methods: ['POST'],
+    path: API_PATHS.museOpen,
+    auth: 'loopback',
+    validateResponse(d) {
+      expect(isRecord(d) && typeof d.ok === 'boolean' && typeof d.opened === 'boolean', 'muse.open', 'expected { ok, opened }')
     },
   },
 ])

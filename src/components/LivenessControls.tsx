@@ -25,22 +25,18 @@ export const CausalLamp = memo(function CausalLamp({
 }) {
   const { t } = useI18n()
   const label = t.liveness.states[state] ?? t.liveness.states.idle
-  const phiText = typeof phi === 'number' && Number.isFinite(phi) && state !== 'idle'
-    ? ` · ${t.liveness.phiFresh(phi)}`
-    : ''
-  const hollow = typeof phi === 'number' && phi >= 1.4 && state !== 'idle'
   const opacity = typeof phi === 'number' && state !== 'idle'
-    ? Math.max(0.42, Math.min(1, 1.12 - phi * 0.14))
+    ? Math.max(0.55, Math.min(1, 1.1 - phi * 0.12))
     : 1
 
   return (
     <span
       className="causal-lamp-wrap"
       data-causal={state}
-      title={`${label}${phiText}`}
+      title={label}
       style={{ opacity }}
     >
-      <span className="causal-lamp-dot" data-hollow={hollow || undefined} aria-hidden="true" />
+      <span className="causal-lamp-dot" aria-hidden="true" />
       {showLabel && <span className="causal-lamp-text">{label}</span>}
     </span>
   )

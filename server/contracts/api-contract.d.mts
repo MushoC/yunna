@@ -58,12 +58,36 @@ export interface SubscriptionQuotaSnapshot {
 }
 
 export type RetentionMode = 'ledger_only' | 'cold_archive'
+export type UiAssetPack = 'braun' | 'te' | 'vector'
+export type MusePhase = 'active' | 'idle' | 'paused' | 'unavailable'
 export type CausalState = 'running' | 'awaiting_owner' | 'long_compute' | 'interrupted' | 'idle'
 export type PresenceMood = 'idle' | 'focused' | 'awaiting' | 'heavy_compute' | 'alert'
 
 export declare const RETENTION_MODES: readonly RetentionMode[]
+export declare const UI_ASSET_PACKS: readonly UiAssetPack[]
+export declare const MUSE_PHASES: readonly MusePhase[]
 export declare const CAUSAL_STATES: readonly CausalState[]
 export declare const PRESENCE_MOODS: readonly PresenceMood[]
+
+export interface UiPreferences {
+  safety_line_pct: number
+  allow_apple_swap: boolean
+  apple_swap_max_gb: number
+  asset_pack: UiAssetPack
+}
+
+export interface MuseStatus {
+  available: boolean
+  paused: boolean
+  phase: MusePhase
+  active_run_id: string | null
+  latest_run_title: string | null
+  latest_run_status: string | null
+  shown_count: number
+  active_providers: number
+  updated_at: string | null
+  showcase_available: boolean
+}
 
 export interface PresenceSnapshot {
   ok: true
@@ -134,6 +158,9 @@ export declare const API_PATHS: Readonly<{
   syncHandshake: '/api/v1/sync/handshake'
   syncPull: '/api/v1/sync/pull'
   syncPush: '/api/v1/sync/push'
+  museStatus: '/api/v1/muse/status'
+  musePause: '/api/v1/muse/pause'
+  museOpen: '/api/v1/muse/open'
 }>
 
 export interface ApiRouteContract {

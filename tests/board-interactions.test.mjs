@@ -7,6 +7,11 @@ import { formatTokens, singleLine } from '../src/lib/format.ts'
 import { openHostDb } from '../server/core-db/host-db.mjs'
 import { buildBoardSummary } from '../server/projections/board-summary.mjs'
 import { filterTopics, projectIndex, resolveScope, UNASSIGNED } from '../src/lib/topic-filters.ts'
+import { buildProgressItems, isMuseActivity } from '../src/lib/event-noise.ts'
+import { readMuseStatus, setMusePaused } from '../server/lib/muse-bridge.mjs'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
 test('quota card distinguishes a verified zero, stale and expired readings, unavailable windows and unpriced calls', () => {
   const spec = SUBSCRIPTION_QUOTA_PROVIDERS.find(p => p.id === 'antigravity')
@@ -171,4 +176,63 @@ test('500 SSE messages render in one 100 ms batch, keep the newest 200, deduplic
   batch.close()
   t.mock.timers.tick(1000)
   assert.equal(rendered.length, 2)
+})
+
+test('buildProgressItems folds consecutive internal plumbing steps while preserving intent, tool actions, switches and errors', () => {
+  const base = {
+    id: 1, trace_id: 'tr', span_id: 'sp', parent_span_id: null, origin_host: 'book', source_kind: 'cli',
+    source_app: 'claude_code', project_id: 'yunna', session_id: 's1', actor: 'assistant', provider: 'anthropic',
+    model: 'claude-sonnet-4-5', status: 'ok', duration_ms: 400, billing_source: 'subscription',
+    tokens_in: 100, tokens_out: 40, tokens_cache_rd: 500, tokens_cache_wr: 0, tokens_reasoning: 0,
+    cost_usd: null, attrs_json: null,
+  }
+  const steps = [
+    { ...base, event_id: 'e1', kind: 'turn.user', ts_ms: 1000, summary_text: 'Check SSE replay cursor' },
+    { ...base, event_id: 'e2', kind: 'turn.assistant', ts_ms: 2000, summary_text: '' },
+    { ...base, event_id: 'e3', kind: 'turn.user', ts_ms: 3000, summary_text: '01JHG8X3K9P2R4T6V8W0Y2Z4AB' },
+    { ...base, event_id: 'e4', kind: 'turn.assistant', ts_ms: 4000, summary_text: '[tool:Bash]', attrs_json: JSON.stringify({ command: 'npm test' }) },
+    { ...base, event_id: 'e5', kind: 'llm.call', ts_ms: 5000, model: 'claude-opus-4-5', summary_text: 'All tests passed' },
+    { ...base, event_id: 'e6', kind: 'tool.call', ts_ms: 6000, status: 'error', summary_text: 'HTTP 401 expired' },
+  ]
+  const stubT = {
+    events: {
+      sem: {
+        intent: '用户意图', prompt: '用户提问', toolReturn: '工具回传', toolCall: '关键动作',
+        assistant: '助手响应', output: '进展输出', modelSwitch: '切换模型', errorStep: '异常中断',
+        thinking: '思考过程', llmCall: '模型推理',
+        callTool: name => `执行 ${name}`,
+        modelTokens: (m, i, o) => `${m} · ${i}/${o}`,
+        toolContextReturn: '工具回传', internalThinking: '思考过程',
+      },
+    },
+  }
+  const items = buildProgressItems(steps, 'zh', stubT)
+  assert.deepEqual(items.map(i => i.type), ['step', 'fold', 'step', 'step', 'step'])
+  assert.equal(items[0].sem.tone, 'intent')
+  assert.equal(items[1].events.length, 2)
+  assert.equal(items[1].thinkingCount, 1)
+  assert.equal(items[1].toolReturnCount, 1)
+  assert.equal(items[2].sem.tone, 'tool')
+  assert.equal(items[3].modelSwitchedFrom, 'claude-sonnet-4-5')
+  assert.equal(items[4].sem.tone, 'error')
+  assert.equal(isMuseActivity(['sparkling-muse']), true)
+  assert.equal(isMuseActivity(['yunna', '~/Projects/yunna']), false)
+})
+
+test('muse-bridge reads sanitized status and toggles pause.flag cleanly', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yunna-muse-test-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(dir, 'showcase'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'showcase', 'index.html'), '<!doctype html>', 'utf8')
+  const st0 = await readMuseStatus(dir)
+  assert.equal(st0.available, true)
+  assert.equal(st0.paused, false)
+  assert.equal(st0.phase, 'idle')
+  assert.equal(st0.showcase_available, true)
+  const st1 = await setMusePaused(dir, true, 1_700_000_000_000)
+  assert.equal(st1.paused, true)
+  assert.equal(st1.phase, 'paused')
+  const st2 = await setMusePaused(dir, false, 1_700_000_001_000)
+  assert.equal(st2.paused, false)
+  assert.equal(st2.phase, 'idle')
 })

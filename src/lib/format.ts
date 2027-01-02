@@ -20,18 +20,18 @@ const TOOL_ROUTE_INDEX: Record<string, number> = {
 }
 
 const TOOL_LABELS: Record<string, string> = {
-  claude_code: 'Claude Code',
+  claude_code: 'Claude',
   claude: 'Claude',
   codex_cli: 'Codex',
   codex: 'Codex',
-  kimi_cli: 'Kimi CLI',
+  kimi_cli: 'Kimi',
   kimi: 'Kimi',
   antigravity: 'Antigravity',
   agy: 'Antigravity',
   pi_cli: 'Pi CLI',
   pi: 'Pi',
-  grok_cli: 'Grok CLI',
-  grok_build: 'Grok Build',
+  grok_cli: 'Grok',
+  grok_build: 'Grok',
   grok: 'Grok',
   otlp: 'OTLP',
   yunna: 'Yunna',

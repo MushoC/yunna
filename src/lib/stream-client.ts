@@ -11,12 +11,16 @@ import {
   type CausalState,
   type LedgerCompactResponse,
   type LedgerStatusResponse,
+  type MusePhase,
+  type MuseStatus,
   type PresenceMood,
   type PresenceSnapshot,
   type RetentionMode,
   type StorageAudit,
   type StorageTotals,
   type SubscriptionQuotaSnapshot,
+  type UiAssetPack,
+  type UiPreferences,
   assertRouteResponse,
   isRecord,
   isTraceEventEnvelope,
@@ -30,12 +34,23 @@ export type {
   CausalState,
   LedgerCompactResponse,
   LedgerStatusResponse,
+  MusePhase,
+  MuseStatus,
   PresenceMood,
   PresenceSnapshot,
   RetentionMode,
+  SubscriptionQuotaSnapshot,
+  UiAssetPack,
+  UiPreferences,
 }
 
-export type PageId = 'board' | 'events' | 'usage' | 'sync' | 'settings'
+export type PageId = 'board' | 'events' | 'usage' | 'settings'
+
+export interface EventFocus {
+  session_id: string
+  title: string
+  until_ms: number | null
+}
 
 export interface CollectorRootInfo {
   path: string
@@ -105,6 +120,7 @@ export interface YunnaConfigResponse {
       mode: RetentionMode
       hot_days: number
     }
+    ui?: UiPreferences
   }
   collectors: CollectorInfo[]
 }
@@ -525,7 +541,8 @@ export const yunnaApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  getRelease: () => apiJson<ReleaseStatus>('upgrade.status', API_PATHS.upgrade),
+  getRelease: (fresh = false) =>
+    apiJson<ReleaseStatus>('upgrade.status', fresh ? `${API_PATHS.upgrade}?fresh=1` : API_PATHS.upgrade),
   installRelease: (version: string) => apiJson<{ ok: boolean; code: string }>('upgrade.install', API_PATHS.upgrade, {
     method: 'POST', body: JSON.stringify({ version }),
   }),
@@ -625,6 +642,17 @@ export const yunnaApi = {
     }),
   getSyncStatus: () => apiJson<SyncStatusResponse>('sync.status', API_PATHS.syncStatus),
   triggerSyncNow: () => apiJson<Record<string, unknown>>('sync.now', API_PATHS.syncNow, { method: 'POST' }),
+  getMuseStatus: () => apiJson<MuseStatus>('muse.status', API_PATHS.museStatus),
+  setMusePaused: (paused: boolean) =>
+    apiJson<MuseStatus>('muse.pause', API_PATHS.musePause, {
+      method: 'POST',
+      body: JSON.stringify({ paused }),
+    }),
+  openMuseShowcase: () =>
+    apiJson<{ ok: boolean; opened: boolean }>('muse.open', API_PATHS.museOpen, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
 }
 
 // Keep arrival order across SSE reconnects. A replay replaces its entry without consuming a second slot.

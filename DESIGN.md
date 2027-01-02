@@ -1,30 +1,43 @@
-# Yunna Design System — Bone Post & Night Desk (Kintsugi Observatory)
+# Yunna Design System — Modern Apple Precision × Braun/TE Industrial
 
 ## 1. Visual World & Mode
 
-- **Surface Mode**: `Operate` (precision observability, zero-proxy multi-AI ledger, and cross-device compute routing).
-- **Material World**: **Bone Post** (daylight warm mineral paper `#FAF9F5` / `hsl(67 50% 96.9%)`) and **Night Desk** (low-glare kiln charcoal `#1C1A17` / `hsl(36 9.8% 10%)`), joined by **Kintsugi Gold** (`hsl(35 66.7% 47.1%)` light / `hsl(36 75% 56.1%)` dark) marking active compute dispatch routes and cross-tool handoff relays.
+- **Surface Mode**: `Operate` (local-first multi-machine hardware monitor, live AI agent runtime status, unified 8-pool resource radar, and minimal intervention controls).
+- **Material World**: Clean 2026 macOS Sequoia / iStat-grade precision surfaces fused with Braun/Leica & Teenage Engineering industrial craft:
+  - **Light · Studio Alabaster**: `#f5f5f7` canvas, `#ffffff` crisp elevated panels, `#ededf0` secondary surfaces, `rgba(0, 0, 0, 0.08)` hairlines, signal vermilion `#e04819`.
+  - **Dark · Space Graphite**: `#0f1012` canvas, `#17181c` elevated panels, `#22242a` secondary surfaces, `rgba(255, 255, 255, 0.085)` hairlines, signal vermilion `#ff5e2b`.
+- **Switchable Industrial Asset Packs (`Settings → 工业资产与材质风格`, persisted in `config.ui.asset_pack`)**:
+  - `braun` (default): Matte anodized aluminum header micro-grain (`tex-braun-*.webp`, strictly confined to top bar, never behind numbers) + Braun circular dial emblem + Tripo HD matte device miniatures (~11 KB static WebP per active pack).
+  - `te`: Tighter `5px` corners, subtle radial micro-dot header trim, TE CNC knob emblem + orange-accent Tripo HD miniatures.
+  - `vector`: Zero texture bitmaps, pure SVG hardware silhouettes.
 
-## 2. Core Layout Decisions
+## 2. Core Layout & Information Architecture
 
-1. **Concentric Star-Ring Fleet Stage (`R3-B`, `src/components/FleetPanel.tsx`)**:
-   - **Center**: 2D Triangular Personal Device Mesh (apex Hub, bottom-left active laptop, bottom-right GPU workstation) showing bilateral sync, LAN compute trunk, and cross-tier SVG dispatch vectors.
-   - **Left & Right Cloud Workbays**: Cloud GPU/Sandbox bays on the left (`Google Colab`, `Claude Cloud`) and Studio/Parallel bays on the right (`Google Flow`, `Codex Cloud`). Each bay displays an explicit live job slot or a dashed `0-burn` standby slot plus an inline 1-click `[+ 派活 ↗]` Agent Prompt / CLI dispatch guide.
-   - **Ecosystem Shelf**: Full-width lower shelf preserving `Google Drive`, `Tripo`, `Nano Banana`, `GitHub` ports, egress domains, and `空间巡检` deep audit.
-2. **3-Tier Semantic Zoom Project Flow (`R2-A`, `src/components/ProjectFlow.tsx`)**:
-   - `Macro` (`宏观密度`): CHI'09 2-band folded Horizon density strips across 48 time bins.
-   - `Mid` (`中观换乘`): Kintsugi transit capsules, cross-device golden relay arcs, and an idle-sleeping 2D damped shallow-water ripple canvas (`WaterCanvas.tsx`).
-   - `Micro` (`极客步进`): Context token ridge curves, golden compaction cliffs, and sub-agent lanes.
-3. **De-Boxed Attribution & Shape Grammar**:
-   - **Circles (`border-radius: 50%`)** are strictly reserved for dynamic liveness (`CausalLamp`: `running`, `awaiting_owner`, `long_compute`, `interrupted`, `idle`) with Hayashibara $\varphi$-accrual ring hollowing (`phi >= 1.4`).
-   - **Rectangles (`4px–6px` radius)** are used for static metadata (projects, models, hosts, `2B/2A` retention mode, `cache_bust` drop tags).
-   - **No Nested Cards**: Inner session slices (`BoardPage.tsx`) and inner trace steps (`EventStreamPage.tsx`) use horizontal hairline dividers (`divide-y`) and fold group-invariant `vendor · model · host` labels into the parent header.
+1. **Slim 4-Tab Navigation + 1-Line Sparkling Muse Boundary Capsule (`src/App.tsx`)**:
+   - Top bar houses brand dial, segmented 4-tab nav (`总览` / `事件流` / `花费与缓存` / `设置` — cross-device Sync merged into `设置`), compact two-ledger summary (`API` / `订阅折算` / `缓存`), `时间轴` & `算力建议` drawer triggers, `快速跳转 ⌥Y`, theme toggle, and version badge.
+   - Directly beneath sits a single 38px `SPARKLING MUSE` status capsule (`GET /api/v1/muse/status`, `POST /api/v1/muse/open`, `POST /api/v1/muse/pause`). Creative showcase UI stays strictly external to Yunna.
+2. **Overview Dual-Column Instrument Desk (`src/components/BoardPage.tsx`)**:
+   - **Left Column (`三机状态` + `运行与任务`)**:
+     - C-style vertical stacked calibrated meters per machine inside a 54×54 hardware showcase tile.
+     - **Windows / GPU hosts** always render 3 rows: `显存` + `内存` + `磁盘`.
+     - **macOS / Apple Silicon hosts** render `内存` + `磁盘` and automatically surface `Swap` when active or above the safety line; when `config.ui.allow_apple_swap` is enabled and within `apple_swap_max_gb` (`4 / 8 / 16 GB`), temporary burst tasks display amber `Swap 承接` instead of overload alerts.
+     - Active tasks sort by urgency (`异常中断` > `等确认` > `执行中` > `长计算` > `已完成`), tagged directly by source Agent (`Claude / Codex / Antigravity / Kimi / Grok`) plus an explicit `Muse` pill only for Sparkling Muse runs.
+   - **Right Column (`资源余额` — 8 Unified Pools)**:
+     - 5 LLM subscriptions (`Codex / Claude / Kimi / Antigravity / Grok`) unified on remaining percentage (`余 XX%`) + 3 cloud/creative pools (`Google Colab CU`, `Google Flow Credits`, `Tripo Credits`).
+3. **Modern Apple Bars & Secondary `<dialog>` Drawers**:
+   - All meters use pill-rounded (`9999px`) translucent tracks with flat Apple-calibrated fills (`#30d158` / `#248a3d`, `#ff9f0a` / `#c97a00`, `#ff5e2b` / `#e04819`, `#ff453a` / `#d70015`) and a razor-thin dynamic safety-line needle at `var(--ind-safe)` (`60%–95%`, user-adjustable in Settings).
+   - **Multi-Machine Swimlane Timeline (`src/components/SwimlaneDrawer.tsx`)**: Wide `980px` native `<dialog>` with `6h / 近 24h / 近 7 天` horizontal swimlanes per host; every pill displays `[Agent] 任务 Title`, and clicking any pill reveals its noise-folded `每一步在干什么` trail inline below.
+   - **Compute Advice & Dispatch (`src/components/ComputeAdviceDrawer.tsx`)**: `720px` native `<dialog>` with 7 workload types, Pareto multi-segment `等待 / 同步 / 执行` bar, clickable candidate switching, 1-click AI Prompt & Direct CLI copy + preview, and excluded-node reasons.
+   - **Noise-Folded Event Stream (`src/components/EventStreamPage.tsx`, `src/lib/event-noise.ts`)**: Defaults to `进展视图（降噪）`, collapsing consecutive internal thinking blocks, tool returns, and ULID placeholders into in-place anchored fold bars; 1-click toggle to `原始日志`.
 
-## 3. Typography & Ergonomics
+## 3. Runtime Footprint & Ergonomics Floor
 
-- **Body**: System UI sans + `PingFang SC` / `Noto Sans SC` with `font-feature-settings: "tnum" on`.
-- **Monospace**: Self-hosted `JetBrains Mono` (`400`, `500`) strictly for metrics, timestamps, token counts, costs, IDs, and CLI commands.
+- **Zero Idle Resource Tax**:
+  - **0% idle animation CPU**: Zero `<canvas>` loops (`WaterCanvas` removed), zero infinite CSS `@keyframes`, zero `backdrop-filter: blur()`.
+  - **Static WebP Micro-Assets**: 12 pre-baked WebPs (~11 KB active pack), zero runtime 3D rendering.
+  - **Bounded Rendering & I/O**: `content-visibility: auto` on event groups, 100 ms SSE frame batching (capped at newest 200), SQLite `total_changes()` + `data_version` 1-minute summary cache, and lazy on-demand drawer fetching.
+  - **Zero New Backend Runtime Deps**: Pure Node.js ≥ 24 built-ins (`node:sqlite`, async `fs.promises`).
 - **Ergonomics Floor**:
-  - Every keyboard shortcut (`⌥Y` Teleport HUD, arrow navigation, `Escape` dismissal) guards `isComposing || keyCode === 229`.
-  - Expand/collapse triggers (`[明细]`, `[+ 派活 ↗]`, `[立即瘦身]`) lock width and preserve screen anchor coordinates.
-  - All interactive controls maintain visible `:focus-visible` rings (`2px solid hsl(var(--ring))`) and respect `prefers-reduced-motion: reduce`.
+  - `⌥Y` / `⌘K` Quick Jump and dialog navigation guard `isComposing || keyCode === 229`.
+  - Fixed-width circuit-breaker toggle (`min-width: 88px`) and in-place fold bars preserve screen anchor coordinates.
+  - Every control maintains visible `:focus-visible` outlines (`2px solid var(--ind-sig)`), respects `prefers-reduced-motion: reduce`, and passes `ui-ergonomics-check` at `1440 / 760 / 480` with zero errors.

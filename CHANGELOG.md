@@ -2,6 +2,16 @@
 
 All notable changes to Yunna are listed here.
 
+## [0.4.0] - 2027-01-02
+
+### What's New
+- **Focused 3-Question Overview & Slim-Down**: Replaced dense star-ring and canvas visuals (~93 KB TSX removed) with a crisp 2-column Modern Apple × Braun/TE precision dashboard answering three questions above the fold: per-machine load (unified VRAM/RAM/Disk rows for GPU workstations, RAM/Disk + configurable Apple Swap headroom for macOS), urgency-sorted active agents tagged directly by source Agent, and all 8 resource pools (`Claude`, `Codex`, `Kimi`, `Antigravity`, `Grok`, `Google Colab CU`, `Google Flow Credits`, `Tripo Credits`) under one unified remaining-quota radar.
+- **Full Compute Advice & Multi-Machine Swimlane Drawers**: Moved compute routing and timeline inspection into dedicated native `<dialog>` drawers (`ComputeAdviceDrawer` with 7 workloads, Pareto wait/sync/exec multi-segment breakdown, clickable candidate targets, and 1-click AI Prompt / CLI copy; `SwimlaneDrawer` with `6h / 24h / 7d` multi-machine swimlanes and inline step-by-step progress inspection).
+- **Noise-Folded Event Stream & Unified Terminology**: Rebuilt `EventStreamPage` to default to a human-readable progress view that folds low-level tool plumbing, internal reasoning blocks, and raw IDs in place while keeping raw logs one toggle away; unified bilingual Chinese/English vocabulary across UI and desktop tray menus.
+- **Configurable Safety Line, Apple Swap & Switchable Industrial Packs**: Added persisted `config.ui` preferences (`safety_line_pct`, `allow_apple_swap`, `apple_swap_max_gb`, and `braun` / `te` / `vector` static WebP asset packs with zero runtime 3D, zero `<canvas>`, zero `backdrop-filter`, and zero idle animation CPU).
+- **Visible GitHub Release Update Flow**: Highlighted new GitHub Releases directly in the topbar (`Update vX.Y.Z` pill) and Settings (`Check Updates`), added automatic unauthenticated GitHub Releases API fallback when `gh` CLI is unavailable (with strict SHA-256 verification intact), and updated the Tauri desktop shell to automatically prefer newer globally upgraded `yunna` packages on restart.
+- **Lightweight Creative Bridge Capsule**: Added a strict 1-line external status capsule and pause-flag toggle (`/api/v1/muse/{status,pause,open}`) with zero embedded creative showcase views.
+
 ## [0.3.0] - 2026-12-31
 
 ### What's New

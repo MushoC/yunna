@@ -1,30 +1,119 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, ArrowUpRight, ChevronDown, ChevronRight, Earth, FolderGit2, Laptop, Link2, RefreshCw, Unlink } from 'lucide-react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { Check, RefreshCw, Terminal } from 'lucide-react'
+import { SUBSCRIPTION_QUOTA_PROVIDERS } from '../../server/contracts/api-contract.mjs'
+import {
+  buildProgressItems,
+  formatFoldSummary,
+  isMuseActivity,
+  type ProgressTimelineItem,
+} from '../lib/event-noise'
 import {
   formatClock,
-  formatPercent,
+  formatDurationMs,
   formatRelativeTime,
-  formatStepKind,
-  formatTokens,
+  formatStorageBytes,
   formatToolLabel,
-  formatUsd,
-  routeColorVar,
   singleLine,
 } from '../lib/format'
-import { displayProject, useI18n, type Locale, type Messages } from '../lib/i18n'
-import { yunnaApi, type BoardSummary, type BoardTopic, type FleetProject, type FleetSnapshot, type TopicCandidate, type TopicSlice, type TraceEventRow, type Workload } from '../lib/stream-client'
+import { displayProject, useI18n } from '../lib/i18n'
+import { hardwareThumbUrl, inferHardwareKind, type HardwareKind } from '../lib/industrial-assets'
+import {
+  yunnaApi,
+  type BoardSummary,
+  type BoardTopic,
+  type CausalState,
+  type EventFocus,
+  type FleetDevice,
+  type FleetSnapshot,
+  type SubscriptionQuotaSnapshot,
+  type TraceEventRow,
+  type UiPreferences,
+  type Workload,
+} from '../lib/stream-client'
+import { quotaView } from '../lib/subscription-quota'
+import { ComputeAdviceDrawer } from './ComputeAdviceDrawer'
 import { HandoffButton } from './HandoffButton'
-import { FleetPanel } from './FleetPanel'
-import { SubscriptionQuotaCard } from './SubscriptionQuotaCard'
-import { CacheBustBadge, CausalLamp, LedgerRetentionBar, TeleportButton } from './LivenessControls'
-import { filterTopics, projectIndex, resolveScope, UNASSIGNED, type Scope } from '../lib/topic-filters'
-import { TopicFilters } from './TopicFilters'
-import { ProjectFlow, type EventFocus } from './ProjectFlow'
-import { LedgerPair, VendorBadge } from './VendorMark'
+import { CacheBustBadge } from './LivenessControls'
+import { SlideDrawer } from './SlideDrawer'
+import { StorageAuditModal } from './StorageAuditModal'
+import { SwimlaneDrawer } from './SwimlaneDrawer'
 
-// Codex does not name its sessions
-const titleOf = (title: string, app: string | undefined, max: number, lang: Locale, t: Messages) =>
-  singleLine(title, max) || t.common.sessionSuffix(formatToolLabel(app, lang))
+const STATE_ORDER: Record<CausalState, number> = {
+  interrupted: 0,
+  awaiting_owner: 1,
+  running: 2,
+  long_compute: 3,
+  idle: 4,
+}
+
+const PROVIDER_DISPLAY: Record<string, string> = {
+  claude: 'Claude',
+  antigravity: 'Antigravity',
+  codex: 'Codex',
+  kimi: 'Kimi',
+  grok: 'Grok',
+}
+
+type LampTone = 'ok' | 'warn' | 'sig' | 'err' | 'swap' | 'dim'
+
+function VectorHardwareIcon({ kind }: { kind: HardwareKind }) {
+  if (kind === 'macmini') {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3" y="8" width="18" height="8" rx="1.5" />
+        <circle cx="7" cy="12" r="1" />
+        <line x1="13" y1="12" x2="18" y2="12" />
+      </svg>
+    )
+  }
+  if (kind === 'macbook') {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="4" y="5" width="16" height="11" rx="1" />
+        <path d="M2 18h20" />
+      </svg>
+    )
+  }
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="5" y="3" width="14" height="18" rx="1" />
+      <circle cx="12" cy="9" r="2.5" />
+      <circle cx="12" cy="16" r="2.5" />
+    </svg>
+  )
+}
+
+function clampPct(n: number | null | undefined): number {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return 0
+  return Math.max(0, Math.min(100, Math.round(n)))
+}
+
+function formatEtaShort(sec: number | null | undefined, lang: 'zh' | 'en'): string {
+  if (typeof sec !== 'number' || !Number.isFinite(sec) || sec <= 0) return ''
+  if (sec < 60) return lang === 'en' ? `${Math.round(sec)}s` : `${Math.round(sec)} 秒`
+  return lang === 'en' ? `${Math.ceil(sec / 60)}m` : `${Math.ceil(sec / 60)}m`
+}
+
+function primaryDisk(device: FleetDevice): { freeGb: number; totalGb: number; usedPct: number; mount: string } | null {
+  if (!Array.isArray(device.disks) || device.disks.length === 0) return null
+  const preferred = device.disks.find(d => d.mount === '/' || d.mount.toUpperCase().startsWith('C')) ?? device.disks[0]
+  if (!preferred || !Number.isFinite(preferred.total_gb) || preferred.total_gb <= 0) return null
+  const freeGb = Math.max(0, preferred.free_gb)
+  const usedPct = clampPct(((preferred.total_gb - freeGb) / preferred.total_gb) * 100)
+  return { freeGb, totalGb: preferred.total_gb, usedPct, mount: preferred.mount }
+}
+
+function shortReset(isoText: string | null): string {
+  if (!isoText) return ''
+  return isoText.slice(0, 5)
+}
+
+export type OverviewDrawer =
+  | null
+  | { kind: 'task'; topic: BoardTopic }
+  | { kind: 'machine'; deviceId: string }
+  | { kind: 'timeline' }
+  | { kind: 'advice' }
 
 interface BoardPageProps {
   shown: boolean
@@ -34,642 +123,817 @@ interface BoardPageProps {
   loading: boolean
   error: string | null
   windowHours: number
+  liveConnected: boolean
+  uiPrefs: UiPreferences
+  drawerRequest: 'timeline' | 'advice' | 'storage' | null
+  onDrawerRequestHandled: () => void
+  onShowEvents: (focus: EventFocus | null) => void
+  onOpenSettings: () => void
   onChangeWindowHours: (hours: number) => void
   onRefresh: () => void
-  liveEvents: TraceEventRow[]
-  liveConnected: boolean
-  onShowEvents: (focus?: EventFocus) => void
-  geek: boolean
-  onGeek: (on: boolean) => void
-  waterRipple: boolean
-  onWaterRipple: (on: boolean) => void
+  onToast: (msg: string) => void
 }
 
-const FLEET_REFRESH_MS = 60_000
-
-function TopicLedger({ item }: { item: BoardTopic | TopicSlice }) {
-  const tokens = (item.tokens_in ?? 0) + (item.tokens_cache_rd ?? 0) + (item.tokens_cache_wr ?? 0) + (item.tokens_out ?? 0)
-  return <LedgerPair apiUsd={item.api_cost_usd} subUsd={item.sub_cost_usd} tokens={tokens} />
-}
-
-function MiniTopicWave({ topic }: { topic: BoardTopic }) {
-  const minMs = topic.first_event_ms || 0
-  const maxMs = Math.max(topic.last_event_ms || minMs + 1, minMs + 1)
-  const span = Math.max(maxMs - minMs, 1)
-  return (
-    <span className="relative mt-1.5 block h-2 w-full overflow-hidden rounded-sm bg-secondary/70">
-      {topic.slices.map((s, i) => {
-        const left = Math.max(0, Math.min(94, ((s.first_event_ms - minMs) / span) * 100))
-        const end = Math.max(left + 6, Math.min(100, ((Math.max(s.last_event_ms, s.first_event_ms + 1) - minMs) / span) * 100))
-        return (
-          <span
-            key={`${s.session_id}-${i}`}
-            className="absolute inset-y-0 rounded-sm opacity-90"
-            style={{
-              left: `${left}%`,
-              width: `${Math.max(6, end - left)}%`,
-              backgroundColor: routeColorVar(s.source_app),
-            }}
-          />
-        )
-      })}
-    </span>
-  )
-}
-
-// While it waits behind the event stream it takes no new data and asks for nothing
 export const BoardPage = memo(function BoardPage({
-  shown, board, fleetRevision, quotaRevision,
+  shown,
+  board,
+  fleetRevision,
+  quotaRevision,
   loading,
   error,
   windowHours,
+  liveConnected,
+  uiPrefs,
+  drawerRequest,
+  onDrawerRequestHandled,
+  onShowEvents,
+  onOpenSettings,
   onChangeWindowHours,
   onRefresh,
-  liveEvents,
-  liveConnected,
-  onShowEvents,
-  geek,
-  onGeek,
-  waterRipple,
-  onWaterRipple,
+  onToast,
 }: BoardPageProps) {
   const { lang, t } = useI18n()
   const [fleet, setFleet] = useState<FleetSnapshot | null>(null)
+  const [fleetBusy, setFleetBusy] = useState(false)
   const [workload, setWorkload] = useState<Workload>('blender_3d')
-  const [project, setProject] = useState<string | null>(null)
-  const [fleetLoading, setFleetLoading] = useState(true)
-  const [fleetFailed, setFleetFailed] = useState(false)
-  const [history, setHistory] = useState<TraceEventRow[]>([])
-  const [historyFailed, setHistoryFailed] = useState(false)
-  const request = useRef(0)
-  const loadFleet = async (job: Workload, refresh = false, quiet = false) => {
-    const id = ++request.current
-    if (!quiet) {
-      setFleetLoading(true)
-      setFleetFailed(false)
-    }
+  const [quota, setQuota] = useState<SubscriptionQuotaSnapshot | null>(null)
+  const [quotaFailed, setQuotaFailed] = useState(false)
+  const [quotaRefreshing, setQuotaRefreshing] = useState(false)
+  const [taskFilter, setTaskFilter] = useState<'all' | 'alert' | 'muse'>('all')
+  const [drawer, setDrawer] = useState<OverviewDrawer>(null)
+  const [storageOpen, setStorageOpen] = useState(false)
+
+  // Lazy task step loader for Task Progress drawer
+  const [taskSteps, setTaskSteps] = useState<TraceEventRow[]>([])
+  const [stepsLoading, setStepsLoading] = useState(false)
+  const [expandedFolds, setExpandedFolds] = useState<Record<string, boolean>>({})
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+
+  const loadFleet = useCallback(async (refresh = false) => {
+    setFleetBusy(true)
     try {
-      const result = await yunnaApi.getFleet(job, refresh, project, lang)
-      if (request.current === id) {
-        setFleet(result)
-        setFleetFailed(false)
-      }
-    } catch {
-      if (request.current === id) setFleetFailed(true)
+      const snap = await yunnaApi.getFleet(workload, refresh, undefined, lang)
+      setFleet(snap)
+    } catch (err) {
+      console.warn('[yunna-board] fleet probe failed:', err)
     } finally {
-      if (request.current === id) setFleetLoading(false)
+      setFleetBusy(false)
     }
-  }
+  }, [workload, lang])
+
+  const loadQuota = useCallback(async (triggerRefresh = false) => {
+    try {
+      const snap = await yunnaApi.getSubscriptionQuota(triggerRefresh)
+      setQuota(snap)
+      setQuotaFailed(false)
+    } catch (err) {
+      console.warn('[yunna-board] subscription quota failed:', err)
+      setQuotaFailed(true)
+    }
+  }, [])
+
   useEffect(() => {
     if (!shown) return
-    void loadFleet(workload)
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void loadFleet(workload, false, true)
-    }, FLEET_REFRESH_MS)
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') void loadFleet(workload, false, true)
-    }
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => {
-      window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', onVisibility)
-      request.current++
-    }
-  }, [fleetRevision, workload, project, shown, lang])
+    void loadFleet(false)
+  }, [shown, fleetRevision, loadFleet])
+
   useEffect(() => {
-    void yunnaApi.getEvents({ limit: 2 }).then(res => setHistory(res.events), () => setHistoryFailed(true))
-  }, [])
-  const latest = [...new Map([...history, ...liveEvents.slice(0, 2)].map(ev => [ev.event_id, ev])).values()]
-    .sort((a, b) => b.ts_ms - a.ts_ms).slice(0, 2)
-  const maxWave = useMemo(() => {
-    if (!board?.waveform?.length) return 1
-    return Math.max(1, ...board.waveform.map(b => b.total))
+    if (!shown) return
+    void loadQuota(false)
+  }, [shown, quotaRevision, loadQuota])
+
+  // External drawer triggers from Topbar (时间轴 / 算力建议 / 空间体检)
+  useEffect(() => {
+    if (!drawerRequest) return
+    if (drawerRequest === 'storage') setStorageOpen(true)
+    else if (drawerRequest === 'timeline') setDrawer({ kind: 'timeline' })
+    else if (drawerRequest === 'advice') setDrawer({ kind: 'advice' })
+    onDrawerRequestHandled()
+  }, [drawerRequest, onDrawerRequestHandled])
+
+  // Load task steps when task drawer opens
+  useEffect(() => {
+    if (drawer?.kind !== 'task') return
+    const sid = drawer.topic.latest_session_id ?? drawer.topic.slices.at(-1)?.session_id ?? null
+    if (!sid) {
+      setTaskSteps([])
+      return
+    }
+    let alive = true
+    setStepsLoading(true)
+    void yunnaApi.getEvents({ session_id: sid, limit: 80 }).then(
+      res => {
+        if (!alive) return
+        setTaskSteps(res.events.slice().sort((a, b) => a.ts_ms - b.ts_ms))
+        setStepsLoading(false)
+      },
+      err => {
+        console.warn('[yunna-board] failed to load task steps:', err)
+        if (alive) {
+          setTaskSteps([])
+          setStepsLoading(false)
+        }
+      },
+    )
+    return () => { alive = false }
+  }, [drawer])
+
+  // Sorted topics by urgency (interrupted > awaiting_owner > running > long_compute > idle)
+  const sortedTopics = useMemo(() => {
+    const raw = board?.topics ?? []
+    return raw.slice().sort((a, b) => {
+      const sa = STATE_ORDER[a.causal_state ?? 'idle'] ?? 4
+      const sb = STATE_ORDER[b.causal_state ?? 'idle'] ?? 4
+      if (sa !== sb) return sa - sb
+      return (b.last_event_ms || 0) - (a.last_event_ms || 0)
+    })
   }, [board])
 
-  return (
-    <div className="board-page space-y-4">
-      <div className="board-header">
-        <span className="board-header-art" aria-hidden="true" />
-        <h1 className="text-20 font-semibold tracking-tight text-foreground">{t.board.title}</h1>
-        <LedgerPair apiUsd={board?.totals.api_cost_usd} subUsd={board?.totals.sub_cost_usd} tokens={board?.totals.total_tokens} />
-        <div className="board-header-actions flex items-center gap-2">
-          <div className="inline-flex rounded-md border border-border bg-card/85 p-0.5 text-12 backdrop-blur-sm">
-            {[
-              { h: 24, label: t.board.last24h },
-              { h: 168, label: t.board.last7d },
-            ].map(opt => (
-              <button
-                key={opt.h}
-                onClick={() => onChangeWindowHours(opt.h)}
-                className={`rounded px-2.5 py-1 transition-colors ${
-                  windowHours === opt.h
-                    ? 'bg-secondary font-medium text-foreground'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-          <button
-            onClick={() => { onRefresh(); void loadFleet(workload, true) }}
-            disabled={loading || fleetLoading}
-            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card/85 px-3 py-1.5 text-12 font-medium text-foreground backdrop-blur-sm hover:bg-secondary disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading || fleetLoading ? 'animate-spin' : ''}`} />
-            <span>{t.common.refresh}</span>
-          </button>
-        </div>
-      </div>
+  const alertCount = useMemo(
+    () => sortedTopics.filter(tp => tp.causal_state === 'interrupted' || tp.causal_state === 'awaiting_owner').length,
+    [sortedTopics],
+  )
+  const museCount = useMemo(
+    () => sortedTopics.filter(tp => isMuseActivity([tp.project_id, tp.cwd, tp.title])).length,
+    [sortedTopics],
+  )
+  const visibleTopics = useMemo(() => {
+    const list = sortedTopics.filter(tp => {
+      if (taskFilter === 'alert') return tp.causal_state === 'interrupted' || tp.causal_state === 'awaiting_owner'
+      if (taskFilter === 'muse') return isMuseActivity([tp.project_id, tp.cwd, tp.title])
+      return true
+    })
+    return list.slice(0, 24)
+  }, [sortedTopics, taskFilter])
 
+  const handleRefreshQuota = async () => {
+    setQuotaRefreshing(true)
+    try {
+      const snap = await yunnaApi.refreshSubscriptionQuota()
+      setQuota(snap)
+      setQuotaFailed(false)
+      await loadFleet(true)
+      onToast(t.overview.refreshQuota)
+    } catch (err) {
+      console.warn('[yunna-board] refresh quota failed:', err)
+      setQuotaFailed(true)
+    } finally {
+      setQuotaRefreshing(false)
+    }
+  }
+
+  const copyCommand = async (key: string, text: string) => {
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedId(key)
+      onToast(t.common.copied)
+      window.setTimeout(() => setCopiedId(cur => (cur === key ? null : cur)), 1600)
+    } catch (err) {
+      void err
+      onToast(t.fleet.prompt.copyManual)
+    }
+  }
+
+  const evaluateDeviceStatus = (device: FleetDevice): { label: string; tone: LampTone; ramTone: LampTone } => {
+    if (!device.online) return { label: t.fleet.states.offline, tone: 'dim', ramTone: 'dim' }
+    const ramUsedPct = device.memory_free_pct != null
+      ? clampPct(100 - device.memory_free_pct)
+      : (device.ram_total_gb && device.ram_free_gb != null
+        ? clampPct(((device.ram_total_gb - device.ram_free_gb) / device.ram_total_gb) * 100)
+        : 0)
+    const vramUsedPct = device.gpu && device.gpu.total_gb > 0
+      ? clampPct(((device.gpu.total_gb - device.gpu.free_gb) / device.gpu.total_gb) * 100)
+      : null
+    const swapGb = device.swap_used_gb ?? 0
+    const isApple = device.os === 'macos'
+    const ramHot = ramUsedPct >= uiPrefs.safety_line_pct
+    const vramHot = vramUsedPct != null && vramUsedPct >= uiPrefs.safety_line_pct
+
+    if (device.eta_s != null && device.eta_s > 0) {
+      return {
+        label: t.overview.releasingEta(formatEtaShort(device.eta_s, lang)),
+        tone: 'sig',
+        ramTone: ramHot ? 'sig' : 'ok',
+      }
+    }
+    if (isApple && ramHot && uiPrefs.allow_apple_swap && swapGb <= uiPrefs.apple_swap_max_gb) {
+      return {
+        label: t.overview.swapAbsorb(swapGb),
+        tone: 'swap',
+        ramTone: 'swap',
+      }
+    }
+    if (vramHot) return { label: t.overview.vramHot, tone: 'sig', ramTone: ramHot ? 'sig' : 'ok' }
+    if (ramHot) return { label: t.overview.overLimit, tone: 'sig', ramTone: 'sig' }
+    if (device.state === 'busy' || device.state === 'owner_gaming_or_active') {
+      return { label: t.fleet.states[device.state], tone: 'warn', ramTone: 'warn' }
+    }
+    return { label: t.fleet.states[device.state] ?? t.fleet.states.active, tone: 'ok', ramTone: 'ok' }
+  }
+
+  const renderProgressBlock = (items: ProgressTimelineItem[]) => {
+    if (items.length === 0) {
+      return <div className="ind-mono text-12 text-muted-foreground">{t.overview.noStepsYet}</div>
+    }
+    return items.map(item => {
+      if (item.type === 'fold') {
+        const open = Boolean(expandedFolds[item.id])
+        const summary = formatFoldSummary(item, t)
+        return (
+          <div key={item.id}>
+            <button
+              type="button"
+              className="fold-bar"
+              aria-expanded={open}
+              onClick={() => setExpandedFolds(prev => ({ ...prev, [item.id]: !prev[item.id] }))}
+            >
+              <span>{open ? '▾' : '▸'} {t.events.fold.bar(item.events.length, summary)}</span>
+              {item.totalDurationMs > 0 && <span>{formatDurationMs(item.totalDurationMs)}</span>}
+            </button>
+            {open && (
+              <div className="fold-raw">
+                {item.events.map(ev => (
+                  <div key={ev.event_id}>
+                    {formatClock(ev.ts_ms)} · {ev.kind} · {singleLine(ev.summary_text || ev.model || '—', 120)}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )
+      }
+      return (
+        <div key={item.id} className="step-item" data-tone={item.sem.tone}>
+          <div className="step-top">
+            <span>{item.sem.label}{item.modelSwitchedFrom ? ` · ${item.modelSwitchedFrom} → ${item.event.model}` : ''}</span>
+            <span>
+              {formatClock(item.event.ts_ms)}
+              {item.event.duration_ms ? ` · ${formatDurationMs(item.event.duration_ms)}` : ''}
+            </span>
+          </div>
+          <div className="step-detail">{item.detail}</div>
+        </div>
+      )
+    })
+  }
+
+  const nowMs = Date.now()
+  const devices = fleet?.devices ?? []
+  const macAuditDevices = devices
+    .filter(d => d.os === 'macos' && d.online)
+    .map(d => ({ id: d.id, name: d.label || d.id, local: d.local }))
+
+  // Unified 3 Cloud & Creative Pools: Google Colab (CU), Google Flow (Credits), Tripo (Credits)
+  const colabPool = fleet?.pools.find(p => p.id === 'colab') ?? null
+  const flowPool = fleet?.pools.find(p => p.id === 'flow') ?? null
+  const tripoService = fleet?.services.find(s => s.kind === 'tripo' || s.id === 'tripo') ?? null
+
+  const cloudRows = useMemo(() => {
+    const colabBal = colabPool?.balance_ccu
+    const colabFloor = colabPool?.safe_watermark ?? 50
+    const colabPct = typeof colabBal === 'number' && Number.isFinite(colabBal)
+      ? clampPct((colabBal / Math.max(200, colabFloor * 4)) * 100)
+      : 0
+    const colabLow = typeof colabBal === 'number' && colabBal <= colabFloor
+
+    const flowBal = flowPool?.balance_credits
+    const flowFloor = flowPool?.safe_watermark ?? 200
+    const flowPct = typeof flowBal === 'number' && Number.isFinite(flowBal)
+      ? clampPct((flowBal / Math.max(1000, flowFloor * 5)) * 100)
+      : 0
+    const flowLow = typeof flowBal === 'number' && flowBal <= flowFloor
+
+    const tripoBal = tripoService?.balance ?? tripoService?.metrics?.balance ?? null
+    const tripoFrozen = tripoService?.frozen ?? tripoService?.metrics?.frozen ?? 0
+    const tripoPct = typeof tripoBal === 'number' && Number.isFinite(tripoBal)
+      ? clampPct((tripoBal / Math.max(1000, tripoBal)) * 100)
+      : 0
+    const tripoLow = typeof tripoBal === 'number' && tripoBal <= 100
+
+    return [
+      {
+        id: 'colab',
+        name: t.overview.colabName,
+        val: typeof colabBal === 'number' ? `${colabBal.toFixed(1)} ${t.overview.cuUnit}` : (colabPool?.online ? t.fleet.cloudStates.ready : t.fleet.cloudStates.disconnected),
+        pct: colabPct,
+        tone: !colabPool?.online ? 'dim' : colabLow ? 'sig' : 'ok',
+        meta: colabPool?.online
+          ? `${(colabPool.active_sessions ?? 0) > 0 ? t.fleet.cloudStates.running : t.fleet.states.idle} · ${t.overview.floorNote(`${colabFloor} ${t.overview.cuUnit}`)}`
+          : t.fleet.cloudStates.disconnected,
+      },
+      {
+        id: 'flow',
+        name: t.overview.flowName,
+        val: typeof flowBal === 'number' ? `${Math.round(flowBal)} ${t.overview.creditsUnit}` : (flowPool?.online ? t.fleet.cloudStates.ready : t.fleet.cloudStates.disconnected),
+        pct: flowPct,
+        tone: !flowPool?.online ? 'dim' : flowLow ? 'sig' : 'ok',
+        meta: flowPool?.online
+          ? `${t.fleet.states.idle} · ${t.overview.floorNote(String(flowFloor))}`
+          : t.fleet.cloudStates.disconnected,
+      },
+      {
+        id: 'tripo',
+        name: t.overview.tripoName,
+        val: typeof tripoBal === 'number' ? `${Math.round(tripoBal)} ${t.overview.creditsUnit}` : (tripoService?.online ? t.fleet.service.available : t.fleet.cloudStates.disconnected),
+        pct: tripoPct,
+        tone: !tripoService?.online ? 'dim' : tripoLow ? 'sig' : 'ok',
+        meta: tripoService?.online
+          ? `${t.fleet.service.available} · ${t.overview.frozenNote(Math.round(tripoFrozen))}`
+          : t.fleet.cloudStates.disconnected,
+      },
+    ] as const
+  }, [colabPool, flowPool, tripoService, t])
+
+  const taskProgressItems = useMemo(
+    () => buildProgressItems(taskSteps, lang, t),
+    [taskSteps, lang, t],
+  )
+
+  const activeMachine = drawer?.kind === 'machine'
+    ? devices.find(d => d.id === drawer.deviceId) ?? null
+    : null
+
+  return (
+    <>
       {error && (
-        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-13 text-destructive">
-          {t.board.loadError(error)}
+        <div className="audit-warning mx-5 mt-3 flex items-center justify-between gap-3" role="alert">
+          <span>{t.board.loadError(error)}</span>
+          <button type="button" className="ind-btn" onClick={onRefresh}>{t.common.refresh}</button>
         </div>
       )}
 
-      <SubscriptionQuotaCard shown={shown} revision={quotaRevision} />
-
-      <FleetPanel fleet={fleet} workload={workload} onChange={setWorkload}
-        loading={fleetLoading} failed={fleetFailed} projectName={project} />
-
-      <LedgerRetentionBar variant="compact" onCompacted={onRefresh} />
-
-      <div className="board-pulse">
-        <div className="min-w-0">
-          <div className="flex items-center justify-between gap-2 text-11 text-muted-foreground">
-            <h2 className="text-13 font-semibold text-foreground">{t.board.waveTitle}</h2>
-            <span>{t.board.hit} {formatPercent(board?.totals.cache_hit_rate)}
-              {board?.totals.net_savings_usd != null && (
-                <span className="ml-2 text-ok">{t.board.saved} {formatUsd(board.totals.net_savings_usd)}</span>
-              )}
+      <div className="ind-overview">
+        {/* LEFT COLUMN: C-Style Fine 3-Machine Stack + Direct Source-Agent Tasks */}
+        <div className="ind-col-main">
+          <div className="ind-sec-head">
+            <span className="ind-sec-title">{t.overview.machinesTitle}</span>
+            <span className="ind-sec-meta">
+              {t.overview.safetyBadge(uiPrefs.safety_line_pct, uiPrefs.allow_apple_swap, uiPrefs.apple_swap_max_gb)}
             </span>
           </div>
-          <div className="mt-3 flex h-10 items-end gap-0.5">
-            {(board?.waveform ?? []).map(bucket => {
-              const entries = Object.entries(bucket.by_tool)
-              const totalPct = Math.max(bucket.total > 0 ? 12 : 4, (bucket.total / maxWave) * 100)
-              return (
-                <div
-                  key={bucket.index}
-                  title={`${new Date(bucket.start_ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${t.board.waveEvents(bucket.total)}`}
-                  className="flex flex-1 flex-col justify-end overflow-hidden rounded-t-sm bg-secondary/40"
-                  style={{ height: '100%' }}
-                >
-                  <div className="flex w-full flex-col justify-end" style={{ height: `${totalPct}%` }}>
-                    {entries.length === 0 ? (
-                      <div className="h-full w-full bg-border/40" />
-                    ) : (
-                      entries.map(([tool, cnt]) => (
-                        <div
-                          key={tool}
-                          style={{
-                            height: `${(cnt / bucket.total) * 100}%`,
-                            backgroundColor: routeColorVar(tool),
-                          }}
-                        />
-                      ))
-                    )}
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        </div>
-        <section className="min-w-0">
-          <button className="flex min-h-7 w-full items-center gap-2 py-1 text-13 font-semibold hover:text-primary" onClick={() => onShowEvents()}>
-            <Activity size={15} className={liveConnected ? 'text-ok' : 'text-muted-foreground'} />
-            {t.board.liveStream}
-            <ArrowUpRight size={15} className="ml-auto" />
-          </button>
-          <div className="mt-2 space-y-1 text-12">
-            {!latest.length && <span className="text-muted-foreground">{historyFailed ? t.board.historyFailed : t.board.noEvents}</span>}
-            {latest.map(ev => {
-              const headline = singleLine(
-                ev.session_title
-                  ? `${ev.session_title} · ${ev.summary_text || ev.model || formatStepKind(ev.kind, lang)}`
-                  : (ev.summary_text || ev.model || formatStepKind(ev.kind, lang)),
-                160,
-              )
-              return (
-                <div key={ev.event_id} className="pulse-event flex min-w-0 items-center gap-2">
-                  <time className="shrink-0 whitespace-nowrap font-mono text-11 tabular-nums text-muted-foreground">{formatClock(ev.ts_ms)}</time>
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: routeColorVar(ev.source_app) }} />
-                  <span className="min-w-0 max-w-[25%] shrink-0 truncate text-muted-foreground">{singleLine(ev.origin_host || formatToolLabel(ev.source_app, lang), 48)}</span>
-                  <span className="min-w-0 truncate" title={headline}>{headline}</span>
-                </div>
-              )
-            })}
-          </div>
-        </section>
-      </div>
 
-      <TopicHistory board={board} onRefresh={onRefresh} fleet={fleet} onProject={setProject}
-        geek={geek} onGeek={onGeek} waterRipple={waterRipple} onWaterRipple={onWaterRipple}
-        onShowEvents={onShowEvents} pulseKey={liveEvents[0]?.event_id ?? null} />
-    </div>
-  )
-}, (before, after) => !before.shown && !after.shown)
+          <div className="hw-stack">
+            {devices.length === 0 ? (
+              <div className="px-6 py-7 text-12 text-muted-foreground">
+                {fleetBusy ? t.fleet.probing : t.overview.noMachines}
+              </div>
+            ) : (
+              devices.map(device => {
+                const kind = inferHardwareKind(device)
+                const st = evaluateDeviceStatus(device)
+                const ramUsedPct = device.memory_free_pct != null
+                  ? clampPct(100 - device.memory_free_pct)
+                  : (device.ram_total_gb && device.ram_free_gb != null
+                    ? clampPct(((device.ram_total_gb - device.ram_free_gb) / device.ram_total_gb) * 100)
+                    : 0)
+                const vramUsedPct = device.gpu && device.gpu.total_gb > 0
+                  ? clampPct(((device.gpu.total_gb - device.gpu.free_gb) / device.gpu.total_gb) * 100)
+                  : null
+                const disk = primaryDisk(device)
+                const swapGb = device.swap_used_gb ?? 0
+                const isWindowsOrGpu = device.os === 'windows' || device.gpu !== null
+                const showSwapRow = device.os === 'macos' && (swapGb >= 0.5 || ramUsedPct >= uiPrefs.safety_line_pct)
+                const swapPct = clampPct((swapGb / Math.max(1, uiPrefs.apple_swap_max_gb)) * 100)
+                const modelSubtitle = isWindowsOrGpu && device.gpu
+                  ? `${device.gpu.name} · ${Math.round(device.gpu.total_gb)}G`
+                  : `${device.os === 'macos' ? (kind === 'macmini' ? 'Mac mini' : 'MacBook') : 'Windows'}${device.ram_total_gb ? ` · ${Math.round(device.ram_total_gb)}G` : ''}`
 
-function ProjectBadges({ info }: { info?: FleetProject }) {
-  if (!info?.code_port && !info?.domains.length) return null
-  return <span className="project-badges">
-    {info.code_port && <span className="project-port">{{ github:'GitHub', gitee:'Gitee', gitcode:'GitCode', gitlab:'GitLab', cnb:'CNB' }[info.code_port]}</span>}
-    {info.domains.length > 0 && <span className="project-domain" title={info.domains.join(' · ')}>
-      <Earth size={11} /><span className="truncate">{info.domains[0]}</span>
-      {info.domains.length > 1 && '+' + (info.domains.length - 1)}
-    </span>}
-  </span>
-}
-
-const TopicHistory = memo(function TopicHistory({
-  board, onRefresh, fleet, onProject, geek, onGeek, waterRipple, onWaterRipple, onShowEvents, pulseKey,
-}: Pick<BoardPageProps, 'board' | 'onRefresh' | 'geek' | 'onGeek' | 'waterRipple' | 'onWaterRipple' | 'onShowEvents'> & {
-  fleet: FleetSnapshot | null; onProject: (name: string | null) => void; pulseKey: string | null
-}) {
-  const { lang, t } = useI18n()
-  const projects = fleet?.projects
-  const lookup = useMemo(() => new Map(projects?.map(p => [p.project_id.toLowerCase(),p])), [projects])
-  const info = (id: string | null) => lookup.get(id?.replace(/-wt(?:-.*)?$/i,'').toLowerCase() ?? '')
-  // A project may have compute jobs before it has a conversation
-  const index = useMemo(() => {
-    const jobs = [...(fleet?.devices ?? []), ...(fleet?.pools ?? []), ...(fleet?.services ?? [])].flatMap(node => node.jobs ?? [])
-    return projectIndex([...(board?.projects ?? []), ...jobs.filter(job => job.project_id).map(job => ({ project_id: job.project_id, hosts: [], active_count: 0 }))],
-      board?.known_hosts ?? [])
-  }, [board, fleet])
-  const [scope, setScope] = useState<Scope>({ project: null, host: null })
-  const current = useMemo(() => resolveScope(index, scope), [index, scope])
-  useEffect(() => {
-    if (scope.project !== current.project || scope.host !== current.host) setScope(current)
-  }, [scope, current])
-  const pickScope = useCallback((next: Scope) => setScope(resolveScope(index, next)), [index])
-  const [search, setSearch] = useState('')
-  const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null)
-  const [showSingletons, setShowSingletons] = useState(false)
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
-  const [candidatesBySession, setCandidatesBySession] = useState<Record<string, TopicCandidate[]>>({})
-  const [busySession, setBusySession] = useState<string | null>(null)
-
-  const filteredTopics = useMemo(() => filterTopics(board?.topics ?? [], index, current, search),
-    [board, index, current, search])
-
-  // Split multi-slice / active / cross-tool topics (grouped by project) from single-shot sessions
-  const { groupedMain, singletons } = useMemo(() => {
-    const main: BoardTopic[] = []
-    const ones: BoardTopic[] = []
-    for (const t of filteredTopics) {
-      if (t.session_count > 1 || t.state === 'active' || t.cross_device || t.cross_tool) {
-        main.push(t)
-      } else {
-        ones.push(t)
-      }
-    }
-    // If there are very few main topics, promote singletons so the list isn't empty
-    const effectiveMain = main.length >= 3 ? main : [...main, ...ones.slice(0, 12)]
-    const effectiveOnes = main.length >= 3 ? ones : ones.slice(12)
-
-    const map = new Map<string, BoardTopic[]>()
-    for (const topic of effectiveMain) {
-      const proj = topic.project_id || UNASSIGNED
-      const arr = map.get(proj) ?? []
-      arr.push(topic)
-      map.set(proj, arr)
-    }
-    const groups = [...map.entries()].sort((a, b) => {
-      if (a[0] === UNASSIGNED) return 1
-      if (b[0] === UNASSIGNED) return -1
-      return (b[1][0]?.last_event_ms ?? 0) - (a[1][0]?.last_event_ms ?? 0)
-    })
-    return { groupedMain: groups, singletons: effectiveOnes }
-  }, [filteredTopics])
-
-  // Keep a valid topic selected at all times
-  const selectedTopic = useMemo(() => {
-    if (!filteredTopics.length) return null
-    if (selectedTopicId) {
-      const hit = filteredTopics.find(t => t.topic_id === selectedTopicId)
-      if (hit) return hit
-    }
-    return groupedMain[0]?.[1]?.[0] ?? filteredTopics[0] ?? null
-  }, [filteredTopics, selectedTopicId, groupedMain])
-
-  useEffect(() => {
-    if (selectedTopic && selectedTopic.topic_id !== selectedTopicId) {
-      setSelectedTopicId(selectedTopic.topic_id)
-    }
-  }, [selectedTopic, selectedTopicId])
-
-  const activeProject = selectedTopic?.project_id ?? null
-  const name = info(activeProject)?.project_id ?? activeProject
-  useEffect(() => {
-    onProject(name && !/[\\/]/.test(name) ? name : null)
-  }, [name, onProject])
-
-  const loadCandidates = async (sessionId: string) => {
-    setBusySession(sessionId)
-    try {
-      const res = await yunnaApi.getTopicCandidates(sessionId)
-      setCandidatesBySession(prev => ({ ...prev, [sessionId]: res.candidates }))
-    } finally {
-      setBusySession(null)
-    }
-  }
-
-  const linkTopic = async (sessionId: string, parentId: string | null) => {
-    setBusySession(sessionId)
-    try {
-      await yunnaApi.linkSessionTopic(sessionId, parentId)
-      onRefresh()
-    } finally {
-      setBusySession(null)
-    }
-  }
-
-  return (
-    <div className="min-w-0 space-y-4">
-      <div className="flex flex-wrap items-baseline gap-3 pt-1">
-        <h2 className="text-14 font-semibold">{t.board.topicsTitle}</h2>
-        {(board?.totals.cross_device_topics ?? 0) > 0 && <span className="text-12 text-muted-foreground">{t.board.crossDeviceCount(board?.totals.cross_device_topics ?? 0)}</span>}
-      </div>
-      <TopicFilters index={index} scope={current} onScope={pickScope} search={search} onSearch={setSearch} />
-      {board && <ProjectFlow board={board} topics={filteredTopics} search={search} fleet={fleet} index={index} scope={current} onScope={pickScope}
-        geek={geek} onGeek={onGeek} waterRipple={waterRipple} onWaterRipple={onWaterRipple}
-        onTopic={setSelectedTopicId} onShowEvents={onShowEvents} pulseKey={pulseKey} />}
-
-      {/* A7 Master-Detail Dual-Pane Workspace */}
-      {filteredTopics.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-border bg-card/50 px-6 py-12 text-center text-13 text-muted-foreground">
-          {t.board.noTopics}
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(310px,34%)_minmax(0,1fr)]">
-          {/* Left Pane: Project-Grouped Topic List */}
-          <div className="min-w-0 space-y-3 lg:max-h-[calc(100vh-220px)] lg:overflow-y-auto lg:pr-1">
-            {groupedMain.map(([projName, topics]) => {
-              const collapsed = Boolean(collapsedGroups[projName])
-              const projLabel = displayProject(projName, lang)
-              return (
-                <section key={projName} className="space-y-1">
+                return (
                   <button
+                    key={device.id}
                     type="button"
-                    onClick={() => setCollapsedGroups(prev => ({ ...prev, [projName]: !prev[projName] }))}
-                    className="flex w-full items-center justify-between px-1.5 py-1 text-11 font-medium text-muted-foreground hover:text-foreground"
+                    className="hw-row"
+                    onClick={() => setDrawer({ kind: 'machine', deviceId: device.id })}
                   >
-                    <span className="project-heading">
-                      {collapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                      <FolderGit2 className="h-3.5 w-3.5" />
-                      <span className="truncate" title={projLabel}>{projLabel}</span>
-                      <ProjectBadges info={info(projName)} />
+                    <span className="hw-bay">
+                      {uiPrefs.asset_pack === 'vector'
+                        ? <VectorHardwareIcon kind={kind} />
+                        : <img src={hardwareThumbUrl(uiPrefs.asset_pack, kind)} alt={device.label || device.id} width={44} height={44} />}
                     </span>
-                    <span className="font-mono">{topics.length}</span>
-                  </button>
+                    <span className="hw-body">
+                      <span className="hw-top">
+                        <i className="ind-lamp" data-tone={st.tone} aria-hidden="true" />
+                        <span className="hw-name">{device.label || device.id}</span>
+                        <span className="hw-model">{modelSubtitle}</span>
+                        <span className="ind-badge" data-tone={st.tone}>{st.label}</span>
+                      </span>
 
-                  {!collapsed && (
-                    <div className="space-y-1">
-                      {topics.map(topic => {
-                        const isSelected = selectedTopic?.topic_id === topic.topic_id
-                        return (
-                          <button
-                            key={topic.topic_id}
-                            type="button"
-                            onClick={() => setSelectedTopicId(topic.topic_id)}
-                            className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${
-                              isSelected
-                                ? 'border-primary bg-secondary/80'
-                                : 'border-border bg-card hover:bg-secondary/40'
-                            }`}
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <span className="inline-flex min-w-0 items-center gap-2">
-                                <CausalLamp state={topic.causal_state} phi={topic.freshness_phi} />
-                                <span className="min-w-0 truncate text-13 font-medium text-foreground">
-                                  {titleOf(topic.title, topic.tools[0], 64, lang, t)}
-                                </span>
-                              </span>
-                              <span className="shrink-0 font-mono text-10 text-muted-foreground">
-                                {formatRelativeTime(topic.last_event_ms, lang)}
-                              </span>
-                            </div>
+                      <span className="hw-metrics">
+                        {/* Row 1 (Windows/GPU): VRAM */}
+                        {isWindowsOrGpu && (
+                          <span className="hw-mrow">
+                            <span>{t.overview.vram}</span>
+                            <span className="ind-ruler">
+                              <i
+                                className="ind-ruler-fill"
+                                data-tone={!device.online ? 'dim' : (vramUsedPct != null && vramUsedPct >= uiPrefs.safety_line_pct ? 'sig' : 'ok')}
+                                style={{ width: `${vramUsedPct ?? 0}%` }}
+                              />
+                            </span>
+                            <b>
+                              {device.gpu
+                                ? t.overview.vramFreeOf(device.gpu.free_gb, device.gpu.total_gb)
+                                : '—'}
+                            </b>
+                          </span>
+                        )}
 
-                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-11 text-muted-foreground">
-                              <span className="inline-flex items-center gap-1">
-                                {topic.tools.map(tl => (
-                                  <span
-                                    key={tl}
-                                    title={formatToolLabel(tl, lang)}
-                                    className="inline-block h-2 w-2 rounded-[2px]"
-                                    style={{ backgroundColor: routeColorVar(tl) }}
-                                  />
-                                ))}
-                              </span>
-                              <span>{t.board.segments(topic.session_count)}</span>
-                              {topic.cross_device && <span className="text-info">· {t.board.crossDevice}</span>}
-                              {topic.cross_tool && <span className="text-primary">· {t.board.multiTool}</span>}
-                              <CacheBustBadge bust={topic.cache_bust} />
-                              <span className="ml-auto font-mono">{formatPercent(topic.cache_hit_rate)}</span>
-                            </div>
+                        {/* Row (All Machines): RAM */}
+                        <span className="hw-mrow">
+                          <span>{t.overview.ram}</span>
+                          <span className="ind-ruler">
+                            <i className="ind-ruler-fill" data-tone={st.ramTone} style={{ width: `${device.online ? ramUsedPct : 0}%` }} />
+                          </span>
+                          <b>{device.ram_free_gb != null ? t.overview.freeValue(device.ram_free_gb) : '—'}</b>
+                        </span>
 
-                            <div className="mt-2"><TopicLedger item={topic} /></div>
-                            <MiniTopicWave topic={topic} />
-                          </button>
-                        )
-                      })}
-                    </div>
-                  )}
-                </section>
-              )
-            })}
+                        {/* Row (Apple Silicon when Swap active or RAM hot): Swap */}
+                        {showSwapRow && (
+                          <span className="hw-mrow">
+                            <span>{t.overview.swap}</span>
+                            <span className="ind-ruler">
+                              <i
+                                className="ind-ruler-fill"
+                                data-tone={swapGb > uiPrefs.apple_swap_max_gb ? 'sig' : 'swap'}
+                                style={{ width: `${swapPct}%` }}
+                              />
+                            </span>
+                            <b>{t.overview.swapOfMax(swapGb, uiPrefs.apple_swap_max_gb)}</b>
+                          </span>
+                        )}
 
-            {/* Folded Single-Shot Sessions */}
-            {singletons.length > 0 && (
-              <section className="border-t border-border pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowSingletons(s => !s)}
-                  className="flex w-full items-center justify-between px-1.5 py-1 text-11 text-muted-foreground hover:text-foreground"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    {showSingletons ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                    <span>{t.board.singletons}</span>
-                  </span>
-                  <span className="font-mono">{singletons.length}</span>
-                </button>
-                {showSingletons && (
-                  <div className="mt-1 space-y-1">
-                    {singletons.map(topic => {
-                      const isSelected = selectedTopic?.topic_id === topic.topic_id
-                      return (
-                        <button
-                          key={topic.topic_id}
-                          type="button"
-                          onClick={() => setSelectedTopicId(topic.topic_id)}
-                          className={`flex w-full items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left text-12 transition-colors ${
-                            isSelected
-                              ? 'border-primary bg-secondary/80'
-                              : 'border-border/70 bg-card/70 hover:bg-secondary/40'
-                          }`}
-                        >
-                          <span className="inline-flex min-w-0 items-center gap-1.5">
-                            <span
-                              className="h-2 w-2 shrink-0 rounded-full"
-                              style={{ backgroundColor: routeColorVar(topic.tools[0]) }}
+                        {/* Row (All Machines including Windows 3rd row!): Disk */}
+                        <span className="hw-mrow">
+                          <span>{t.overview.disk}</span>
+                          <span className="ind-ruler">
+                            <i
+                              className="ind-ruler-fill"
+                              data-tone={!device.online ? 'dim' : (disk && disk.usedPct >= uiPrefs.safety_line_pct ? 'warn' : 'ok')}
+                              style={{ width: `${device.online && disk ? disk.usedPct : 0}%` }}
                             />
-                            <span className="truncate text-foreground">{titleOf(topic.title, topic.tools[0], 44, lang, t)}</span>
                           </span>
-                          <span className="shrink-0 font-mono text-10 text-muted-foreground">
-                            {displayProject(topic.project_id, lang, true)}
-                          </span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
-              </section>
+                          <b>{disk ? t.overview.diskFreeValue(disk.freeGb) : '—'}</b>
+                        </span>
+                      </span>
+                    </span>
+                  </button>
+                )
+              })
             )}
           </div>
 
-          {/* Right Pane: Sticky Detail Workspace */}
-          {selectedTopic && (
-            <div className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-3.5 sm:p-5 lg:sticky lg:top-4">
-              {/* Topic Header */}
-              <div className="space-y-2">
-                <div className="topic-heading flex min-w-0 flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 flex-[1_1_240px]">
-                    <div className="flex min-w-0 flex-wrap items-center gap-2 text-11 text-muted-foreground">
-                      <CausalLamp state={selectedTopic.causal_state} phi={selectedTopic.freshness_phi} showLabel />
-                      <span className="inline-flex items-center gap-1 rounded bg-secondary px-2 py-0.5 font-medium text-foreground">
-                        <FolderGit2 className="h-3 w-3" /> {displayProject(selectedTopic.project_id, lang)}
+          {/* Active Tasks Section */}
+          <div className="ind-sec-head">
+            <div className="flex items-center gap-3">
+              <span className="ind-sec-title">{t.overview.tasksTitle}</span>
+              <div className="ind-filters">
+                <button
+                  type="button"
+                  className="ind-chip"
+                  aria-pressed={windowHours === 24}
+                  onClick={() => onChangeWindowHours(24)}
+                >
+                  {t.board.last24h}
+                </button>
+                <button
+                  type="button"
+                  className="ind-chip"
+                  aria-pressed={windowHours === 168}
+                  onClick={() => onChangeWindowHours(168)}
+                >
+                  {t.board.last7d}
+                </button>
+              </div>
+            </div>
+            <div className="ind-filters">
+              <button type="button" className="ind-chip" aria-pressed={taskFilter === 'all'} onClick={() => setTaskFilter('all')}>
+                {t.overview.filterAll(sortedTopics.length)}
+              </button>
+              <button type="button" className="ind-chip" aria-pressed={taskFilter === 'alert'} onClick={() => setTaskFilter('alert')}>
+                {t.overview.filterAlert(alertCount)}
+              </button>
+              <button type="button" className="ind-chip" aria-pressed={taskFilter === 'muse'} onClick={() => setTaskFilter('muse')}>
+                {t.overview.filterMuse(museCount)}
+              </button>
+            </div>
+          </div>
+
+          <div className="task-stack">
+            {visibleTopics.length === 0 ? (
+              <div className="ind-mono px-6 py-10 text-center text-12 text-muted-foreground">
+                {loading ? t.usage.loading : t.overview.emptyTasks}
+              </div>
+            ) : (
+              visibleTopics.map(topic => {
+                const state = topic.causal_state ?? 'idle'
+                const tone: LampTone = state === 'interrupted' ? 'err' : state === 'awaiting_owner' ? 'warn' : state === 'running' ? 'ok' : state === 'long_compute' ? 'sig' : 'dim'
+                const agentLabel = formatToolLabel(topic.tools[0], lang)
+                const isMuse = isMuseActivity([topic.project_id, topic.cwd, topic.title])
+                const titleText = singleLine(topic.title, 92) || t.common.sessionSuffix(agentLabel)
+                const hostText = topic.hosts.join(' / ') || '—'
+                const projectText = displayProject(topic.project_id, lang, true)
+
+                return (
+                  <button
+                    key={topic.topic_id}
+                    type="button"
+                    className="task-row"
+                    data-state={state}
+                    onClick={() => setDrawer({ kind: 'task', topic })}
+                  >
+                    <i className="ind-lamp" data-tone={tone} aria-hidden="true" />
+                    <span className="task-main">
+                      <span className="task-line1">
+                        <span className="ind-badge">{agentLabel}</span>
+                        {isMuse && <span className="ind-badge" data-tone="muse">Muse</span>}
+                        <span className="task-title">{titleText}</span>
+                        <CacheBustBadge bust={topic.cache_bust} />
                       </span>
-                      <ProjectBadges info={info(selectedTopic.project_id)} />
-                      <span className="inline-flex min-w-0 max-w-full items-center gap-1">
-                        <Laptop className="h-3 w-3 shrink-0" /> <span className="truncate">{singleLine(selectedTopic.hosts.join(' / '), 90)}</span>
+                      <span className="task-sub">
+                        {projectText} · {t.liveness.states[state]}
+                        {topic.session_count > 1 ? ` · ${t.board.segments(topic.session_count)}` : ''}
                       </span>
-                      {selectedTopic.cross_device && (
-                        <span className="rounded bg-info/15 px-2 py-0.5 font-medium text-info">{t.board.crossDevice}</span>
-                      )}
-                      {selectedTopic.cross_tool && (
-                        <span className="rounded bg-primary/15 px-2 py-0.5 font-medium text-primary">{t.board.multiToolRelay}</span>
-                      )}
-                      <CacheBustBadge bust={selectedTopic.cache_bust} />
+                    </span>
+                    <span className="task-host">{hostText}</span>
+                    <span className="task-ago">{formatRelativeTime(topic.last_event_ms, lang)}</span>
+                    <span className="task-chev" aria-hidden="true">›</span>
+                  </button>
+                )
+              })
+            )}
+          </div>
+
+          <div className="ind-foot">
+            <div className="ind-foot-links">
+              <button type="button" onClick={() => setStorageOpen(true)}>
+                {fleet && fleet.reclaim_bytes > 0
+                  ? t.overview.storageFoot(formatStorageBytes(fleet.reclaim_bytes))
+                  : t.overview.storageFootIdle}
+              </button>
+              <button type="button" onClick={() => setDrawer({ kind: 'timeline' })}>
+                {t.overview.timelineFoot}
+              </button>
+              <button type="button" onClick={onOpenSettings}>
+                {t.overview.settingsFoot}
+              </button>
+            </div>
+            <span className="inline-flex items-center gap-1.5">
+              <i className="ind-lamp" data-tone={liveConnected ? 'ok' : 'dim'} aria-hidden="true" />
+              <span>{liveConnected ? t.nav.liveOnline : t.nav.reconnecting}</span>
+            </span>
+          </div>
+        </div>
+
+        {/* RIGHT COLUMN: Unified 8-Pool Resource Balances (资源余额) */}
+        <aside className="ind-col-side">
+          <div className="ind-sec-head ind-side-head">
+            <span className="ind-sec-title">{t.overview.balancesTitle}</span>
+            <div className="flex items-center gap-2">
+              <span className="ind-sec-meta">{t.overview.redlineBadge(uiPrefs.safety_line_pct)}</span>
+              <button
+                type="button"
+                className="ind-btn"
+                disabled={quotaRefreshing}
+                onClick={() => void handleRefreshQuota()}
+              >
+                <RefreshCw size={12} className={quotaRefreshing ? 'motion-safe:animate-spin' : ''} />
+                <span>{quotaRefreshing ? t.quota.refreshing : t.overview.refreshQuota}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="pool-body">
+            <div className="pool-group-head">
+              <span>{t.overview.llmGroup(SUBSCRIPTION_QUOTA_PROVIDERS.length)}</span>
+              <span>{t.overview.colRemaining}</span>
+            </div>
+
+            <div className="pool-list">
+              {SUBSCRIPTION_QUOTA_PROVIDERS.map(spec => {
+                const entry = quota?.providers.find(p => p.provider === spec.id)
+                const view = quotaView(spec, entry, nowMs, quotaFailed)
+                const usedPct = view.percent
+                const remPct = usedPct != null ? Math.max(0, Math.round(100 - usedPct)) : null
+                const tone: LampTone = usedPct == null
+                  ? 'dim'
+                  : usedPct >= uiPrefs.safety_line_pct
+                    ? 'sig'
+                    : usedPct >= uiPrefs.safety_line_pct - 12
+                      ? 'warn'
+                      : 'ok'
+                const reset = shortReset(view.reset)
+                const metaText = view.percent !== null
+                  ? (reset ? t.overview.usedWithReset(Math.round(view.percent), reset) : t.overview.usedOnly(Math.round(view.percent)))
+                  : t.quota[view.state]
+
+                return (
+                  <div key={spec.id} className="pool-row">
+                    <div>
+                      <div className="pool-name">{PROVIDER_DISPLAY[spec.id] ?? spec.id}</div>
+                      <div className="pool-meta">{metaText}</div>
                     </div>
-                    <h2 className="topic-title mt-2 min-w-0 text-14 font-semibold leading-snug text-foreground">
-                      {titleOf(selectedTopic.title, selectedTopic.tools[0], 240, lang, t)}
-                    </h2>
+                    <div className="ind-ruler">
+                      <i
+                        className="ind-ruler-fill"
+                        data-tone={tone}
+                        style={{ width: `${usedPct != null ? clampPct(usedPct) : 0}%` }}
+                      />
+                    </div>
+                    <div className="pool-val" data-tone={tone}>
+                      {remPct != null ? t.overview.remainingPct(remPct) : '—'}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <TeleportButton cmd={selectedTopic.teleport_cmd} />
-                    {selectedTopic.tools.map(tl => (
-                      <VendorBadge key={tl} sourceApp={tl} />
+                )
+              })}
+            </div>
+
+            <div className="pool-group-head mt-1">
+              <span>{t.overview.cloudGroup(cloudRows.length)}</span>
+              <span>{t.overview.colLiveBalance}</span>
+            </div>
+
+            <div className="pool-list">
+              {cloudRows.map(pool => (
+                <div key={pool.id} className="pool-row">
+                  <div>
+                    <div className="pool-name">{pool.name}</div>
+                    <div className="pool-meta">{pool.meta}</div>
+                  </div>
+                  <div className="ind-ruler">
+                    <i className="ind-ruler-fill" data-tone={pool.tone} style={{ width: `${pool.pct}%` }} />
+                  </div>
+                  <div className="pool-val" data-tone={pool.tone}>{pool.val}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="ind-foot">
+            <span>{quota?.observed_at_ms ? formatClock(quota.observed_at_ms) : '—'}</span>
+            <button type="button" className="ind-btn" onClick={() => setDrawer({ kind: 'advice' })}>
+              {t.nav.advice}
+            </button>
+          </div>
+        </aside>
+      </div>
+
+      {/* Native Slide-Over Drawer: Task Progress / Machine Spec */}
+      <SlideDrawer
+        open={drawer?.kind === 'task' || drawer?.kind === 'machine'}
+        title={
+          drawer?.kind === 'task'
+            ? `${formatToolLabel(drawer.topic.tools[0], lang)} · ${t.overview.taskDrawerTitle}`
+            : `${activeMachine?.label || activeMachine?.id || ''} · ${t.overview.machineDrawerTitle}`
+        }
+        onClose={() => setDrawer(null)}
+      >
+        {drawer?.kind === 'task' && (() => {
+          const topic = drawer.topic
+          const sid = topic.latest_session_id ?? topic.slices.at(-1)?.session_id ?? topic.topic_id
+          const cmd = topic.teleport_cmd || topic.slices.at(-1)?.teleport_cmd || ''
+          const agent = formatToolLabel(topic.tools[0], lang)
+          const isMuse = isMuseActivity([topic.project_id, topic.cwd, topic.title])
+          return (
+            <>
+              <div>
+                <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                  <span className="ind-badge">{agent}</span>
+                  {isMuse && <span className="ind-badge" data-tone="muse">Muse</span>}
+                  <span className="ind-mono text-11 text-muted-foreground">
+                    {displayProject(topic.project_id, lang, true)} · {topic.hosts.join('/')}
+                  </span>
+                </div>
+                <strong className="text-14 font-semibold">{singleLine(topic.title, 140) || t.common.sessionSuffix(agent)}</strong>
+              </div>
+
+              {stepsLoading ? (
+                <div className="ind-mono text-12 text-muted-foreground">{t.overview.loadingSteps}</div>
+              ) : (
+                renderProgressBlock(taskProgressItems)
+              )}
+
+              <div className="mt-auto flex flex-wrap gap-2 border-t pt-3">
+                {cmd && (
+                  <button type="button" className="ind-btn" onClick={() => void copyCommand('task-cmd', cmd)}>
+                    {copiedId === 'task-cmd' ? <Check size={12} /> : <Terminal size={12} />}
+                    <span>{copiedId === 'task-cmd' ? t.common.copied : t.overview.copyResumeCmd}</span>
+                  </button>
+                )}
+                <HandoffButton sessionId={sid} />
+                <button
+                  type="button"
+                  className="ind-btn ind-btn-sig"
+                  onClick={() => {
+                    setDrawer(null)
+                    onShowEvents({ session_id: sid, title: topic.title, until_ms: null })
+                  }}
+                >
+                  {t.overview.openInEvents}
+                </button>
+              </div>
+            </>
+          )
+        })()}
+
+        {drawer?.kind === 'machine' && activeMachine && (() => {
+          const kind = inferHardwareKind(activeMachine)
+          const st = evaluateDeviceStatus(activeMachine)
+          return (
+            <>
+              <div className="flex items-center gap-3">
+                <span className="hw-bay">
+                  {uiPrefs.asset_pack === 'vector'
+                    ? <VectorHardwareIcon kind={kind} />
+                    : <img src={hardwareThumbUrl(uiPrefs.asset_pack, kind)} alt={activeMachine.label || activeMachine.id} width={44} height={44} />}
+                </span>
+                <div>
+                  <strong className="text-15 font-semibold">{activeMachine.label || activeMachine.id}</strong>
+                  <div className="ind-mono text-11 text-muted-foreground">
+                    {activeMachine.os} · {st.label}
+                  </div>
+                </div>
+              </div>
+
+              <div className="step-item">
+                <div className="step-top">
+                  <span>{t.overview.ram}</span>
+                  <span>{activeMachine.ram_free_gb != null ? `${t.overview.freeValue(activeMachine.ram_free_gb)} / ${activeMachine.ram_total_gb ?? '—'}G` : '—'}</span>
+                </div>
+                <div className="step-detail ind-mono text-11 text-muted-foreground">
+                  {activeMachine.os === 'macos'
+                    ? `${t.fleet.deviceDetail.swapUsed}: ${(activeMachine.swap_used_gb ?? 0).toFixed(1)} GB (${uiPrefs.allow_apple_swap ? `≤ ${uiPrefs.apple_swap_max_gb} GB` : t.settings.off})`
+                    : activeMachine.role}
+                </div>
+              </div>
+
+              {activeMachine.gpu && (
+                <div className="step-item">
+                  <div className="step-top">
+                    <span>{t.overview.vram}</span>
+                    <span>{t.overview.vramFreeOf(activeMachine.gpu.free_gb, activeMachine.gpu.total_gb)}</span>
+                  </div>
+                  <div className="step-detail">
+                    {activeMachine.gpu.name}
+                    {activeMachine.gpu.utilization_pct != null ? ` · GPU ${Math.round(activeMachine.gpu.utilization_pct)}%` : ''}
+                  </div>
+                </div>
+              )}
+
+              {activeMachine.disks.map(d => (
+                <div key={d.mount} className="step-item">
+                  <div className="step-top">
+                    <span>{t.fleet.deviceDetail.mountFree(d.mount)}</span>
+                    <span>{Math.round(d.free_gb)} / {Math.round(d.total_gb)} GB</span>
+                  </div>
+                </div>
+              ))}
+
+              {activeMachine.processes.length > 0 && (
+                <div className="step-item">
+                  <div className="step-top"><span>{t.fleet.deviceDetail.jobsSessions}</span><span>{activeMachine.processes.length}</span></div>
+                  <div className="fold-raw mt-1">
+                    {activeMachine.processes.slice(0, 6).map(p => (
+                      <div key={p.pid}>
+                        {p.name} ({p.workload}){p.vram_gb ? ` · VRAM ${p.vram_gb.toFixed(1)}G` : p.ram_gb ? ` · RAM ${p.ram_gb.toFixed(1)}G` : ''}
+                      </div>
                     ))}
                   </div>
                 </div>
+              )}
+            </>
+          )
+        })()}
+      </SlideDrawer>
 
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <TopicLedger item={selectedTopic} />
-                  <div className="flex items-center gap-3 font-mono text-11 text-muted-foreground">
-                    <span>
-                      {t.board.totalIn} {formatTokens(selectedTopic.tokens_in + selectedTopic.tokens_cache_rd + selectedTopic.tokens_cache_wr)}
-                    </span>
-                    <span>{t.board.out} {formatTokens(selectedTopic.tokens_out)}</span>
-                    <span className="font-medium text-foreground">
-                      {t.board.cacheHit} {formatPercent(selectedTopic.cache_hit_rate)}
-                    </span>
-                  </div>
-                </div>
-              </div>
+      {/* Real Multi-Machine Swimlane Timeline Drawer (泳道 + 任务 Title + 每一步在干什么) */}
+      <SwimlaneDrawer
+        open={drawer?.kind === 'timeline'}
+        board={board}
+        fleet={fleet}
+        sortedTopics={sortedTopics}
+        windowHours={windowHours}
+        assetPack={uiPrefs.asset_pack}
+        onChangeWindowHours={onChangeWindowHours}
+        onShowEvents={onShowEvents}
+        onClose={() => setDrawer(null)}
+        onToast={onToast}
+      />
 
-              {/* Chronological Slices & Topic Merging */}
-              <div className="space-y-2 border-t border-border pt-4">
-                <div className="flex items-center justify-between text-12 font-medium text-foreground">
-                  <span>{t.board.slicesTitle(selectedTopic.slices.length)}</span>
-                </div>
+      {/* Full Compute Advice & Dispatch Drawer (Pareto 耗时拆解 + 一键派活 Prompt/CLI + 排除原因) */}
+      <ComputeAdviceDrawer
+        open={drawer?.kind === 'advice'}
+        fleet={fleet}
+        workload={workload}
+        projectName={sortedTopics[0]?.project_id ?? 'yunna'}
+        onChangeWorkload={setWorkload}
+        onClose={() => setDrawer(null)}
+        onToast={onToast}
+      />
 
-                <div className="max-h-72 divide-y divide-border/60 overflow-y-auto pr-1">
-                  {selectedTopic.slices.map((slice, idx) => {
-                    const cands = candidatesBySession[slice.session_id]
-                    return (
-                      <div key={`${slice.session_id}-${idx}`} className="py-2.5 text-12 first:pt-1 last:pb-1">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex min-w-0 flex-wrap items-center gap-2">
-                            <CausalLamp state={slice.causal_state} phi={slice.freshness_phi} />
-                            <span className="font-mono text-11 text-muted-foreground">#{idx + 1}</span>
-                            <VendorBadge sourceApp={slice.source_app} compact />
-                            <span className="font-mono text-11 text-muted-foreground">{slice.origin_host}</span>
-                            <span className="font-mono text-11 text-muted-foreground">
-                              {formatClock(slice.first_event_ms)}–{formatClock(slice.last_event_ms)}
-                            </span>
-                            <CacheBustBadge bust={slice.cache_bust} />
-                          </div>
-
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-mono text-11 text-muted-foreground">
-                              {t.board.hit} {formatPercent(slice.cache_hit_rate)}
-                            </span>
-                            <TeleportButton cmd={slice.teleport_cmd} compact />
-                            <HandoffButton sessionId={slice.session_id} />
-                            {slice.manually_linked ? (
-                              <button
-                                onClick={() => linkTopic(slice.session_id, null)}
-                                disabled={busySession === slice.session_id}
-                                className="inline-flex min-h-6 items-center gap-1 rounded border border-border px-2 py-1 text-11 text-muted-foreground hover:text-foreground"
-                              >
-                                <Unlink className="h-3 w-3" /> {t.board.unlink}
-                              </button>
-                            ) : (
-                              <button
-                                onClick={() => loadCandidates(slice.session_id)}
-                                disabled={busySession === slice.session_id}
-                                className="inline-flex min-h-6 items-center gap-1 rounded border border-border px-2 py-1 text-11 text-muted-foreground hover:text-foreground"
-                              >
-                                <Link2 className="h-3 w-3" /> {t.board.findLink}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                          <span className="truncate text-12 text-foreground">{titleOf(slice.title, slice.source_app, 80, lang, t)}</span>
-                          <TopicLedger item={slice} />
-                        </div>
-
-                        {cands && (
-                          <div className="mt-2 space-y-1.5 border-t border-border/60 pt-2">
-                            {cands.length === 0 ? (
-                              <div className="text-11 text-muted-foreground">{t.board.noCandidates}</div>
-                            ) : (
-                              cands.map(c => (
-                                <div key={c.session_id} className="flex flex-wrap items-center justify-between gap-2 text-11">
-                                  <div className="flex min-w-0 items-center gap-2">
-                                    {c.is_strong && (
-                                      <span className="shrink-0 rounded bg-primary/20 px-1.5 py-0.5 font-medium text-primary">
-                                        {t.board.likelySame}
-                                      </span>
-                                    )}
-                                    <span className="truncate text-foreground">{singleLine(c.title, 54)}</span>
-                                    <span className="shrink-0 font-mono text-muted-foreground">
-                                      {formatToolLabel(c.source_app, lang)} · {c.origin_host} · {c.score.toFixed(1)}
-                                    </span>
-                                  </div>
-                                  <button
-                                    onClick={() => linkTopic(slice.session_id, c.session_id)}
-                                    className="shrink-0 rounded bg-primary px-2 py-0.5 font-medium text-primary-foreground hover:opacity-90"
-                                  >
-                                    {t.board.merge}
-                                  </button>
-                                </div>
-                              ))
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
+      {storageOpen && (
+        <StorageAuditModal devices={macAuditDevices} onClose={() => setStorageOpen(false)} />
       )}
-    </div>
+    </>
   )
 })

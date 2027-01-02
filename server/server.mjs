@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import pkg from '../package.json' with { type: 'json' }
 import { queryCacheAnalytics } from './cache-analytics.mjs'
 import { ensureSyncToken, getConfigWarning, readConfig, readSettings, sanitizeConfigForClient, saveSettings, writeConfig } from './config.mjs'
-import { isRecord, matchApiRoute, RETENTION_MODES } from './contracts/api-contract.mjs'
+import { isRecord, matchApiRoute, RETENTION_MODES, UI_ASSET_PACKS } from './contracts/api-contract.mjs'
 import { SUBSCRIPTION_QUOTA_IDS } from './contracts/subscription-quota.mjs'
 import { customNodes, providerFlags, providerSetup, setupCollectors } from './collectors/providers.mjs'
 import { ingestNormalized } from './collectors/normalizers-common.mjs'
@@ -22,6 +22,7 @@ import { createFleet, createStorageAudit, fleetForBoard } from './fleet.mjs'
 import { readFleetActivity } from './projections/fleet.mjs'
 import { createProjectResolver } from './lib/canonical-project.mjs'
 import { redactEgressJson } from './lib/egress-redact.mjs'
+import { openMuseShowcaseFile, readMuseStatus, setMusePaused } from './lib/muse-bridge.mjs'
 import { resolveLedgerArchivesDir } from './lib/paths.mjs'
 import { randomSpanId, randomTraceId } from './lib/trace-ids.mjs'
 import { ulid } from './lib/ulid.mjs'
@@ -54,6 +55,7 @@ const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.webp': 'image/webp',
   '.jpg': 'image/jpeg',
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
@@ -174,7 +176,11 @@ export function createYunnaServer({
   probeStorage = undefined,
   probeProcesses = null,
   upgradeService = createUpgrade(),
+  museLabDir = null,
+  openMuseShowcase = null,
 } = {}) {
+  const effectiveMuseLabDir = museLabDir ?? path.join(homeDir, 'muse-lab')
+  const effectiveOpenMuseShowcase = openMuseShowcase ?? (() => openMuseShowcaseFile(effectiveMuseLabDir))
   const startedAtMs = now()
   const getFleet = probeFleet ?? createFleet({
     yunnaHome, homeDir, hostId: hostDb.hostId, now, probeTailscale,
@@ -430,7 +436,23 @@ export function createYunnaServer({
       const routeId = matched?.route.id ?? null
       const routeParams = matched?.params ?? {}
 
-      if (routeId === 'upgrade.status') return sendJson(res, 200, await upgradeService.check())
+      if (routeId === 'muse.status') {
+        return sendJson(res, 200, await readMuseStatus(effectiveMuseLabDir), cors)
+      }
+      if (routeId === 'muse.pause') {
+        const body = await readJsonBody(req, 1024)
+        if (!body || typeof body.paused !== 'boolean') {
+          return sendJson(res, 400, { error: 'Expected { paused: boolean }' }, cors)
+        }
+        return sendJson(res, 200, await setMusePaused(effectiveMuseLabDir, body.paused, now()), cors)
+      }
+      if (routeId === 'muse.open') {
+        return sendJson(res, 200, await effectiveOpenMuseShowcase(), cors)
+      }
+
+      if (routeId === 'upgrade.status') {
+        return sendJson(res, 200, await upgradeService.check(false, { fresh: url.searchParams.get('fresh') === '1' }))
+      }
       if (routeId === 'upgrade.install') {
         if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '') || url.search) {
           return sendJson(res, 400, { error: 'Expected local release version' })
@@ -519,6 +541,29 @@ export function createYunnaServer({
             return sendJson(res, 400, { error: 'hot_days must be an integer between 7 and 3650' }, cors)
           }
         }
+        if (body.ui !== undefined) {
+          if (!body.ui || typeof body.ui !== 'object' || Array.isArray(body.ui)) {
+            return sendJson(res, 400, { error: 'Invalid ui settings' }, cors)
+          }
+          if (
+            body.ui.safety_line_pct !== undefined
+            && (typeof body.ui.safety_line_pct !== 'number' || !Number.isSafeInteger(body.ui.safety_line_pct) || body.ui.safety_line_pct < 60 || body.ui.safety_line_pct > 95)
+          ) {
+            return sendJson(res, 400, { error: 'safety_line_pct must be an integer between 60 and 95' }, cors)
+          }
+          if (body.ui.allow_apple_swap !== undefined && typeof body.ui.allow_apple_swap !== 'boolean') {
+            return sendJson(res, 400, { error: 'allow_apple_swap must be a boolean' }, cors)
+          }
+          if (
+            body.ui.apple_swap_max_gb !== undefined
+            && (typeof body.ui.apple_swap_max_gb !== 'number' || !Number.isSafeInteger(body.ui.apple_swap_max_gb) || body.ui.apple_swap_max_gb < 1 || body.ui.apple_swap_max_gb > 64)
+          ) {
+            return sendJson(res, 400, { error: 'apple_swap_max_gb must be an integer between 1 and 64' }, cors)
+          }
+          if (body.ui.asset_pack !== undefined && !UI_ASSET_PACKS.includes(body.ui.asset_pack)) {
+            return sendJson(res, 400, { error: 'Invalid asset_pack' }, cors)
+          }
+        }
         const cur = await readSettings(yunnaHome)
         let nextSync = cur.sync
         if (body.sync && typeof body.sync === 'object') {
@@ -552,6 +597,10 @@ export function createYunnaServer({
           retention: {
             ...cur.retention,
             ...(body.retention && typeof body.retention === 'object' ? body.retention : {}),
+          },
+          ui: {
+            ...cur.ui,
+            ...(body.ui && typeof body.ui === 'object' ? body.ui : {}),
           },
         }
         const saved = await saveSettings(yunnaHome, next)

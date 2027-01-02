@@ -8,8 +8,12 @@ import {
   type TailscaleStatusResponse,
 } from '../lib/stream-client'
 
-export const SyncDevicesPage = memo(function SyncDevicesPage({ onBoardRefresh }: {
+export const SyncDevicesPage = memo(function SyncDevicesPage({
+  onBoardRefresh,
+  embedded = false,
+}: {
   onBoardRefresh: () => void
+  embedded?: boolean
 }) {
   const { lang, t } = useI18n()
   const [tsStatus, setTsStatus] = useState<TailscaleStatusResponse | null>(null)
@@ -94,9 +98,11 @@ export const SyncDevicesPage = memo(function SyncDevicesPage({ onBoardRefresh }:
   }
 
   return (
-    <div className="space-y-5">
+    <div className={embedded ? 'space-y-4' : 'ind-subpage space-y-5'}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-20 font-semibold tracking-tight text-foreground">{t.sync.title}</h1>
+        {embedded
+          ? <h2 className="text-14 font-semibold text-foreground">{t.sync.title}</h2>
+          : <h1 className="text-20 font-semibold tracking-tight text-foreground">{t.sync.title}</h1>}
         <div className="flex items-center gap-2">
           {syncStatus?.role === 'spoke' && (
             <button

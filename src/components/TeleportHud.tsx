@@ -2,9 +2,8 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, Check, FolderGit2, Laptop, Search, Terminal, X } from 'lucide-react'
 import { formatRelativeTime, formatToolLabel, singleLine } from '../lib/format'
 import { displayProject, useI18n } from '../lib/i18n'
-import type { BoardTopic, CausalState } from '../lib/stream-client'
+import type { BoardTopic, CausalState, EventFocus } from '../lib/stream-client'
 import { CacheBustBadge, CausalLamp } from './LivenessControls'
-import type { EventFocus } from './ProjectFlow'
 
 interface TeleportHudProps {
   open: boolean

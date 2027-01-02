@@ -8,27 +8,98 @@ import { boundedProbe, commandPath, runCommand } from './collectors/fleet-probe.
 import { redactEgressJson } from './lib/egress-redact.mjs'
 
 const upstream = pkg.repository.url.replace(/^https:\/\//, '').replace(/\.git$/, '')
+const repoSlug = upstream.replace(/^github\.com\//, '')
 const ghEnv = { GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' }
 const exec = promisify(execFile)
 const stable = /^v(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/
+const releaseAssetFile = /^yunna-(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.tgz(?:\.sha256)?$/
+
+export function normalizeReleaseMeta(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  if (typeof raw.tagName === 'string') return raw
+  if (typeof raw.tag_name !== 'string') return null
+  return {
+    tagName: raw.tag_name,
+    isDraft: Boolean(raw.draft),
+    isPrerelease: Boolean(raw.prerelease),
+    assets: Array.isArray(raw.assets)
+      ? raw.assets.map(asset => ({
+          name: typeof asset?.name === 'string' ? asset.name : '',
+          digest: typeof asset?.digest === 'string' ? asset.digest : null,
+        }))
+      : [],
+  }
+}
+
+async function fetchPublicLatestRelease(signal) {
+  const res = await fetch(`https://api.github.com/repos/${repoSlug}/releases/latest`, {
+    headers: {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'yunna-updater',
+    },
+    signal,
+  })
+  if (res.status === 404) {
+    throw Object.assign(new Error('release not found'), { stderr: 'release not found' })
+  }
+  if (!res.ok) throw new Error(`github_http_${res.status}`)
+  return normalizeReleaseMeta(await res.json())
+}
 
 async function latestRelease() {
-  return JSON.parse(await boundedProbe(signal => runCommand('gh', [
-    'release', 'view', '--repo', upstream, '--json', 'tagName,isDraft,isPrerelease,assets',
-  ], signal, ghEnv)))
+  try {
+    return JSON.parse(await boundedProbe(signal => runCommand('gh', [
+      'release', 'view', '--repo', upstream, '--json', 'tagName,isDraft,isPrerelease,assets',
+    ], signal, ghEnv)))
+  } catch (ghErr) {
+    try {
+      return await boundedProbe(signal => fetchPublicLatestRelease(signal))
+    } catch (httpErr) {
+      if (httpErr && typeof httpErr === 'object' && 'stderr' in httpErr && typeof httpErr.stderr === 'string' && /release not found/i.test(httpErr.stderr)) {
+        throw httpErr
+      }
+      throw ghErr
+    }
+  }
+}
+
+async function downloadPublicAsset(tag, file) {
+  if (!stable.test(tag) || !releaseAssetFile.test(file)) {
+    throw new Error('invalid_release_asset')
+  }
+  const maxBytes = file.endsWith('.sha256') ? 4096 : 64 * 1024 ** 2
+  const res = await fetch(`https://github.com/${repoSlug}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(file)}`, {
+    headers: { 'User-Agent': 'yunna-updater' },
+    signal: AbortSignal.timeout(90_000),
+  })
+  if (!res.ok) throw new Error(`github_download_${res.status}`)
+  const contentLen = Number(res.headers.get('content-length') || '0')
+  if (contentLen > maxBytes) throw new Error('asset_too_large')
+  const bytes = Buffer.from(await res.arrayBuffer())
+  if (bytes.byteLength > maxBytes) throw new Error('asset_too_large')
+  return bytes
 }
 
 async function download(tag, file) {
-  const task = exec('gh', ['release', 'download', tag, '--repo', upstream, '--pattern', file, '--output', '-'], {
-    encoding: 'buffer', env: { ...process.env, ...ghEnv, PATH: commandPath() }, windowsHide: true,
-    timeout: 90_000, killSignal: 'SIGKILL', maxBuffer: file.endsWith('.sha256') ? 1024 : 64 * 1024 ** 2,
-  })
-  task.child.stdin?.end()
-  return (await task).stdout
+  try {
+    const task = exec('gh', ['release', 'download', tag, '--repo', upstream, '--pattern', file, '--output', '-'], {
+      encoding: 'buffer', env: { ...process.env, ...ghEnv, PATH: commandPath() }, windowsHide: true,
+      timeout: 90_000, killSignal: 'SIGKILL', maxBuffer: file.endsWith('.sha256') ? 1024 : 64 * 1024 ** 2,
+    })
+    task.child.stdin?.end()
+    return (await task).stdout
+  } catch (ghErr) {
+    try {
+      return await downloadPublicAsset(tag, file)
+    } catch {
+      throw ghErr
+    }
+  }
 }
 
-function releaseInfo(meta) {
-  if (meta?.isDraft || meta?.isPrerelease || typeof meta?.tagName !== 'string' || !stable.test(meta.tagName)) return null
+function releaseInfo(rawMeta) {
+  const meta = normalizeReleaseMeta(rawMeta)
+  if (!meta || meta.isDraft || meta.isPrerelease || typeof meta.tagName !== 'string' || !stable.test(meta.tagName)) return null
   const version = meta.tagName.slice(1)
   const file = `yunna-${version}.tgz`
   const tar = meta.assets?.find(asset => asset.name === file)
@@ -124,8 +195,8 @@ export function createUpgrade({
     const available = Boolean(latest && latest !== installed && latest.localeCompare(current, 'en', { numeric: true }) > 0)
     return { current, latest, available, code: !latest ? reason : installed === latest ? 'restart' : available ? 'available' : 'current' }
   }
-  async function check(fleet = false) {
-    const state = status(await discover())
+  async function check(fleet = false, { fresh = false } = {}) {
+    const state = status(await discover(fresh))
     if (!fleet) return state
     const online = (await peers(yunnaHome)).map(host => host.id)
     return redactEgressJson({ ...state, online }).value

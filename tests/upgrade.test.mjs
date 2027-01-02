@@ -8,7 +8,7 @@ import { promisify } from 'node:util'
 import test from 'node:test'
 import { API_PATHS, assertRouteResponse } from '../server/contracts/api-contract.mjs'
 import { startYunnaStack } from '../server/index.mjs'
-import { createUpgrade, verifyRelease } from '../server/upgrade.mjs'
+import { createUpgrade, normalizeReleaseMeta, verifyRelease } from '../server/upgrade.mjs'
 
 const version = '0.10.0'
 const file = 'yunna-' + version + '.tgz'
@@ -138,4 +138,35 @@ test('CLI check and push round-trip binary bytes via isolated gh, npm and SSH st
   await assert.rejects(readFile(log), { code: 'ENOENT' })
   assert.deepEqual((await run([])).peers, [{ id:'desktop', code:'installed' }])
   assert.equal(await readFile(log,'utf8'), (bytes.toString('hex') + '\n').repeat(2))
+})
+
+test('normalizes GitHub public REST release payload and supports fresh check bypass', async () => {
+  const restPayload = {
+    tag_name: 'v' + version,
+    draft: false,
+    prerelease: false,
+    assets: [
+      { name: file, digest: 'sha256:' + hash },
+      { name: file + '.sha256', digest: null },
+    ],
+  }
+  const normalized = normalizeReleaseMeta(restPayload)
+  assert.equal(normalized?.tagName, 'v' + version)
+  assert.equal(normalized?.isDraft, false)
+
+  let calls = 0
+  const svc = createUpgrade({
+    current: '0.4.0',
+    metadata: async () => {
+      calls += 1
+      return calls === 1 ? { ...restPayload, tag_name: 'v0.4.0', assets: [{ name: 'yunna-0.4.0.tgz' }, { name: 'yunna-0.4.0.tgz.sha256' }] } : restPayload
+    },
+  })
+  assert.equal((await svc.check()).available, false)
+  assert.equal((await svc.check()).available, false)
+  assert.equal(calls, 1)
+  const fresh = await svc.check(false, { fresh: true })
+  assert.equal(fresh.available, true)
+  assert.equal(fresh.latest, version)
+  assert.equal(calls, 2)
 })

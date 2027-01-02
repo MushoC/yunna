@@ -219,7 +219,9 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
   const fakeUserHome = path.join(workDir, 'empty-home')
   const coldDbPath = path.join(workDir, 'cold-recall.db')
   const archiveMdPath = path.join(workDir, 'sample-archive.md')
-  fs.mkdirSync(fakeUserHome, { recursive: true })
+  const fakeMuseLab = path.join(fakeUserHome, 'muse-lab')
+  fs.mkdirSync(path.join(fakeMuseLab, 'showcase'), { recursive: true })
+  fs.writeFileSync(path.join(fakeMuseLab, 'showcase', 'index.html'), '<!doctype html><title>Muse</title>\n', 'utf8')
 
   const fixedNow = () => FIXED_NOW_MS
   const fakeProbes = {
@@ -257,6 +259,8 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
       peers: [{ host_name: 'verify-storage', os: 'macos', online: true }],
       suggested_hub_urls: [],
     }),
+    museLabDir: fakeMuseLab,
+    openMuseShowcase: async () => ({ ok: true, opened: true }),
   }
   const coveredRoutes = new Set()
 
@@ -480,6 +484,30 @@ export async function runPipelineVerification({ baseRef = null } = {}) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: 'ledger_only', hot_days: 30, vacuum: false }),
     })
+
+    const museInit = await fetchContractJson(coveredRoutes, 'muse.status', `${hub.endpoint.url}${API_PATHS.museStatus}`)
+    assert.equal(museInit.available, true)
+    assert.equal(museInit.paused, false)
+    assert.equal(museInit.showcase_available, true)
+    const musePaused = await fetchContractJson(coveredRoutes, 'muse.pause', `${hub.endpoint.url}${API_PATHS.musePause}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paused: true }),
+    })
+    assert.equal(musePaused.paused, true)
+    assert.equal(musePaused.phase, 'paused')
+    const museResumed = await fetchContractJson(coveredRoutes, 'muse.pause', `${hub.endpoint.url}${API_PATHS.musePause}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paused: false }),
+    })
+    assert.equal(museResumed.paused, false)
+    const museOpened = await fetchContractJson(coveredRoutes, 'muse.open', `${hub.endpoint.url}${API_PATHS.museOpen}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    assert.equal(museOpened.opened, true)
 
     // Assert 100% route contract coverage
     const uncovered = API_ROUTES.map(r => r.id).filter(id => !coveredRoutes.has(id))

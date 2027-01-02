@@ -6,6 +6,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { UI_ASSET_PACKS } from './contracts/api-contract.mjs'
 import { writeFileAtomicAsync, writeJsonAtomic } from './lib/fs-atomic.mjs'
 
 export const CONFIG_FILENAME = 'config.json'
@@ -33,6 +34,24 @@ export function defaultConfig() {
       mode: 'ledger_only', // 'ledger_only' (2B, Owner default) | 'cold_archive' (2A)
       hot_days: 30,
     },
+    ui: {
+      safety_line_pct: 80,
+      allow_apple_swap: true,
+      apple_swap_max_gb: 8,
+      asset_pack: 'braun',
+    },
+  }
+}
+
+function normalizeUi(rawUi, fallback) {
+  const src = rawUi && typeof rawUi === 'object' ? rawUi : {}
+  const pct = Number(src.safety_line_pct)
+  const swapMax = Number(src.apple_swap_max_gb)
+  return {
+    safety_line_pct: Number.isFinite(pct) ? Math.min(95, Math.max(60, Math.trunc(pct))) : fallback.safety_line_pct,
+    allow_apple_swap: typeof src.allow_apple_swap === 'boolean' ? src.allow_apple_swap : fallback.allow_apple_swap,
+    apple_swap_max_gb: Number.isFinite(swapMax) ? Math.min(64, Math.max(1, Math.trunc(swapMax))) : fallback.apple_swap_max_gb,
+    asset_pack: UI_ASSET_PACKS.includes(src.asset_pack) ? src.asset_pack : fallback.asset_pack,
   }
 }
 
@@ -59,6 +78,7 @@ function mergeWithDefaults(raw) {
         ? Math.min(3650, Math.max(7, Math.trunc(Number(raw.retention.hot_days))))
         : base.retention.hot_days,
     },
+    ui: normalizeUi(raw?.ui, base.ui),
   }
 }
 
@@ -199,5 +219,6 @@ export function sanitizeConfigForClient(cfg) {
         ? Math.min(3650, Math.max(7, Math.trunc(Number(cfg.retention.hot_days))))
         : 30,
     },
+    ui: normalizeUi(cfg.ui, defaultConfig().ui),
   }
 }
